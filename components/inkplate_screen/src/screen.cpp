@@ -544,12 +544,14 @@ void Screen::update(bool noFull) {
   const bool blocking = !partial || PanelFrontlight::needsWindow();
   if (blocking && blockingUpdateObserver) blockingUpdateObserver(true);
   ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, -1);
-  PanelFrontlight::prepare();
+  bool ready = PanelFrontlight::prepare();
   // The original void waveform APIs return early when the PMIC misses power-good.
   // Check it here so a rejected frame never acknowledges a reading position.
-  Wire::enter();
-  const bool ready = e_ink.turn_on();
-  Wire::leave();
+  if (ready) {
+    Wire::enter();
+    ready = e_ink.turn_on();
+    Wire::leave();
+  }
   if (!ready) {
     panelBaseline = false;
     partialCount = 0;
@@ -564,10 +566,10 @@ void Screen::update(bool noFull) {
     partialCount = PARTIAL_COUNT_ALLOWED;
     ++fullUpdates;
   }
-  lastWaveCompleted = ready;
-  ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, ready ? (esp_timer_get_time() - start) / 1000 : -2);
   if (blocking && blockingUpdateObserver) blockingUpdateObserver(false);
-  PanelFrontlight::restore();
+  const bool lampRestored = PanelFrontlight::restore();
+  lastWaveCompleted = ready && lampRestored;
+  ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, lastWaveCompleted ? (esp_timer_get_time() - start) / 1000 : -2);
 }
 #endif
 

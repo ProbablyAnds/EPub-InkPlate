@@ -19,11 +19,15 @@ void feedbackTap(int x,int y) {
   deliverContact("feedback-fresh-tap");
 }
 
-void sliderTrial(const char *step,int left,int y,int span,int desired) {
+void sliderTrial(const char *step,int left,int y,int span,int desired,const char *guardStep=nullptr) {
   auto place=[&](int level) {return ReaderShell::x(left+(level*span+31)/63);};
   const auto sy=ReaderShell::y(y);
   const auto before=backLit.requestedLevel();
   if (before==desired) bootFailure("feedback-slider-baseline");
+  const auto guardBefore=PanelFrontlight::lastGuard.sequence;
+  const auto fullBefore=screen.completedFullUpdates(), partialBefore=screen.completedPartialUpdates();
+  if (guardStep && (before<=PanelFrontlight::steadyLevel || desired>PanelFrontlight::steadyLevel ||
+                    !PanelFrontlight::matches(before))) bootFailure(guardStep);
   const auto updates=feedbackUpdates();
   if (!eventMgr.injectFixtureContact(1,place(before),sy)) bootFailure(step);
   deliverContact(step);
@@ -37,6 +41,7 @@ void sliderTrial(const char *step,int left,int y,int span,int desired) {
     if (OriginalTouch::waiting()) deliverContact(step); else vTaskDelay(1);
   }
   if (backLit.requestedLevel()!=desired || feedbackUpdates()!=updates) bootFailure(step);
+  if (guardStep && !PanelFrontlight::matches(desired)) bootFailure(guardStep);
   if (!eventMgr.injectFixtureContact(0,0,0)) bootFailure(step);
   deliverContact(step);
   int8_t stored=-1;
@@ -46,6 +51,17 @@ void sliderTrial(const char *step,int left,int y,int span,int desired) {
   if (OriginalTouch::receive(unexpected,120)) bootFailure(step);
   char value[40]; snprintf(value,sizeof(value),"%u,%d,24,0,1",unsigned(before),desired);
   event(step,"PASS",value);
+  if (guardStep) {
+    const auto &guard=PanelFrontlight::lastGuard;
+    const bool mono=screen.getPixelResolution()==Screen::PixelResolution::ONE_BIT;
+    const unsigned full=screen.completedFullUpdates()-fullBefore, partial=screen.completedPartialUpdates()-partialBefore;
+    if (!screen.lastUpdateSucceeded() || guard.sequence!=guardBefore+1 || guard.level!=PanelFrontlight::refreshLevel ||
+        guard.heldMs<PanelFrontlight::settleMs || full!=unsigned(!mono) || partial!=unsigned(mono) ||
+        !PanelFrontlight::matches(desired)) bootFailure(guardStep);
+    snprintf(value,sizeof(value),"%u,%d,%u,%lu,%u,%u,1",unsigned(before),desired,unsigned(guard.level),
+             static_cast<unsigned long>(guard.heldMs),full,partial);
+    event(guardStep,"PASS",value);
+  }
 }
 
 struct BusyBurst {
@@ -108,19 +124,21 @@ void qualifyFeedback() {
   if (screen.getPixelResolution()!=Screen::PixelResolution::THREE_BITS || !readerSettings.wantsSlider(225,225))
     bootFailure("feedback-grayscale");
   sliderTrial("slider-display",28,225,701,55);
+  sliderTrial("slider-gray-drop",28,225,701,32,"guard-gray-drop");
+  sliderTrial("slider-peak",28,225,701,63);
   busyTrial("mono-input",ReaderBusy::Action::Display,176,638);
   if (screen.getPixelResolution()!=Screen::PixelResolution::ONE_BIT) bootFailure("feedback-mono");
   feedbackTap(48,75);
-  if (!readerSettings.showingDrawer() || backLit.requestedLevel()!=55) bootFailure("feedback-display-back");
+  if (!readerSettings.showingDrawer() || backLit.requestedLevel()!=63) bootFailure("feedback-display-back");
   feedbackTap(48,75);
   if (!booksDirController.openShelfBook("rr-b.epub")) bootFailure("feedback-reader-open");
   appController.finishTransitions();
   if (!waitPages() || !fixtureBookOpen()) bootFailure("feedback-reader-page");
   feedbackTap(379,512);feedbackTap(658,886);
   if (!readerOverlay.lightVisible()) bootFailure("feedback-reader-light");
-  sliderTrial("slider-reader",411,726,294,21);
+  sliderTrial("slider-reader",411,726,294,20,"guard-mono-drop");
   feedbackTap(88,885);
-  if (appController.current()!=AppController::Ctrl::DIR || backLit.requestedLevel()!=21)
+  if (appController.current()!=AppController::Ctrl::DIR || backLit.requestedLevel()!=20)
     bootFailure("feedback-reader-back");
   event("feedback-fresh-back","PASS","3");
   returnToOwner();

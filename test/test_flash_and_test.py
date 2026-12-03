@@ -164,10 +164,14 @@ class PostFlashProtocol(unittest.TestCase):
 
     def test_feedback_requires_all_raw_transitions_and_a_real_wait_frame(self):
         values = {"slider-drawer": "20,24,24,0,1", "slider-display": "24,55,24,0,1",
-                  "slider-reader": "55,21,24,0,1", "feedback-fresh-back": "3",
+                  "slider-gray-drop": "55,32,24,0,1", "guard-gray-drop": "55,32,12,1601,1,0,1",
+                  "slider-peak": "32,63,24,0,1", "slider-reader": "63,20,24,0,1",
+                  "guard-mono-drop": "63,20,12,1604,0,1,1", "feedback-fresh-back": "3",
                   "refresh-input": "18,0,1", "grayscale-input": "18,0,1", "mono-input": "18,0,1",
                   "resumeui-complete": "20,2,1,1234abcd"}
         for bad, value in [(None, None), ("slider-display", "24,27,24,3,1"),
+                           ("guard-gray-drop", "55,32,12,1599,1,0,1"), ("guard-gray-drop", "55,32,12,1610,0,1,1"),
+                           ("guard-mono-drop", "63,20,20,1604,0,1,1"), ("guard-mono-drop", "63,20,12,1604,0,1,0"),
                            ("refresh-input", "18,1,1"), ("resumeui-complete", "20,9,1,1234abcd"),
                            ("resumeui-complete", "20,2,1,00000000"), ("frame", None)]:
             with self.subTest(bad=bad, value=value):

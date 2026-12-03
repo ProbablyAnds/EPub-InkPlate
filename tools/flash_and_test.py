@@ -751,14 +751,25 @@ def qualify_interactions(link, elf):
     link.boot("feedback", elf)
     link.ready()
     results = {}
-    for step in ("slider-drawer", "refresh-input", "grayscale-input", "slider-display", "mono-input", "slider-reader", "feedback-fresh-back"):
+    steps = ("slider-drawer", "refresh-input", "grayscale-input", "slider-display", "slider-gray-drop",
+             "guard-gray-drop", "slider-peak", "mono-input", "slider-reader", "guard-mono-drop", "feedback-fresh-back")
+    for step in steps:
         value = link.wait(step, timeout=90)
         if step.startswith("slider-"):
             fields = [int(v) for v in value.split(",")]
             require(len(fields) == 5 and fields[0] != fields[1] and fields[2:] == [24, 0, 1],
                     step, "stationary input redrew the panel or release did not settle exactly once")
-            if step == "slider-display":
-                require(fields[1] == 55, step, "display slider did not exercise the high-light path")
+            expected = {"slider-display": (24, 55), "slider-gray-drop": (55, 32),
+                        "slider-peak": (32, 63), "slider-reader": (63, 20)}
+            if step in expected:
+                require(tuple(fields[:2]) == expected[step], step, "slider did not cross the required levels")
+        elif step.startswith("guard-"):
+            fields = value.split(",")
+            require(len(fields) == 7 and all(v.isdecimal() for v in fields), step, "invalid lamp guard readback")
+            before, after, cap, held_ms, full, partial, restored = map(int, fields)
+            expected = (55, 32, 1, 0) if step == "guard-gray-drop" else (63, 20, 0, 1)
+            require((before, after, full, partial) == expected and cap == 12 and held_ms >= 1600 and restored == 1,
+                    step, "requested lamp, measured low level, waveform or physical restore differs")
         elif step.endswith("-input"):
             require(value == "18,0,1", step, "busy touch or held release reached the destination")
         else:

@@ -14,8 +14,26 @@
 #if INKPLATE_6PLUS
 #include "reader_trace.hpp"
 #include "reader_paths.hpp"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "panel_frontlight.hpp"
+#include "original_panel_power.hpp"
+#include <cerrno>
+#include <cstdio>
+
+namespace {
+// The original driver's two waveform overloads use the same pixels with different strides.
+// These typed views borrow the screen's PSRAM allocation for the lifetime of the singleton.
+template <typename Format>
+class OriginalFrame final : public Format {
+public:
+  OriginalFrame(int32_t bytes, uint8_t *const &pixels)
+    : Format(EInk6PLUS::WIDTH, EInk6PLUS::HEIGHT, bytes), pixels(pixels) {}
+  uint8_t *get_data() override { return pixels; }
+private:
+  uint8_t *const &pixels;
+};
+}
 #endif
 
 #include <iomanip>
@@ -46,6 +64,7 @@ const uint8_t Screen::LUT1BIT_INV[8] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x4
 #define NIBBLE2(k, p) (((k & 1) ? ((bitmapData[p] & 0x0F) >> 1) : (bitmapData[p] >> 5)))
 
 auto Screen::drawPicture(PicturePtr &picture, Pos pos) -> void {
+  if (!frameBuffer1Bit && !frameBuffer3Bit) return;
 
   auto dim        = picture->getDim();
   auto bitmapData = picture->getBitmap();
@@ -148,6 +167,7 @@ auto Screen::drawPicture(PicturePtr &picture, Pos pos) -> void {
 #undef NIBBLE2
 
 auto Screen::drawRectangle(Dim dim, Pos pos, uint8_t color) -> void {
+  if (!frameBuffer1Bit && !frameBuffer3Bit) return;
   if (pos.x >= width || pos.y >= height || !dim.width || !dim.height) return;
   uint32_t xMax = pos.x + dim.width;
   uint32_t yMax = pos.y + dim.height;
@@ -233,6 +253,7 @@ auto Screen::drawArc(uint16_t xMid, uint16_t yMid, uint8_t radius, Corner corner
 void Screen::drawRoundRectangle(Dim dim, Pos pos,
                                 uint8_t color) //, bool show)
 {
+  if (!frameBuffer1Bit && !frameBuffer3Bit) return;
   if (pos.x >= width || pos.y >= height) return;
   dim.width = std::min<uint16_t>(width - pos.x, dim.width);
   dim.height = std::min<uint16_t>(height - pos.y, dim.height);
@@ -278,6 +299,7 @@ void Screen::drawRoundRectangle(Dim dim, Pos pos,
 #if !(INKPLATE_10 || INKPLATE_10_V2)
 
   auto Screen::lowColorize3Bit(Dim dim, Pos pos, uint8_t color) -> void {
+    if (!frameBuffer3Bit) return;
     uint32_t *temp =
       ((uint32_t *)(&(frameBuffer3Bit->get_data())[frameBuffer3Bit->get_line_size() * pos.y])) +
       (pos.x >> 3);
@@ -324,6 +346,7 @@ void Screen::drawRoundRectangle(Dim dim, Pos pos,
   }
 
   auto Screen::lowColorize1Bit(Dim dim, Pos pos, uint8_t color) -> void {
+    if (!frameBuffer1Bit) return;
     uint32_t *temp =
       ((uint32_t *)(&(frameBuffer1Bit->get_data())[frameBuffer1Bit->get_line_size() * pos.y])) +
       (pos.x >> 5);
@@ -389,6 +412,7 @@ void Screen::drawRoundRectangle(Dim dim, Pos pos,
 auto Screen::colorizeRegion(Dim dim, Pos pos,
                             uint8_t color) -> void //, bool show)
 {
+  if (!frameBuffer1Bit && !frameBuffer3Bit) return;
   if (pos.x >= width || pos.y >= height || !dim.width || !dim.height) return;
   dim.width = std::min<uint16_t>(width - pos.x, dim.width);
   dim.height = std::min<uint16_t>(height - pos.y, dim.height);
@@ -458,6 +482,7 @@ auto Screen::colorizeRegion(Dim dim, Pos pos,
 }
 
 auto Screen::drawGlyph(const unsigned char *bitmapData, Dim dim, Pos pos, uint16_t pitch) -> void {
+  if (!frameBuffer1Bit && !frameBuffer3Bit) return;
   int xMax = pos.x + dim.width;
   int yMax = pos.y + dim.height;
 
@@ -487,6 +512,55 @@ auto Screen::drawGlyph(const unsigned char *bitmapData, Dim dim, Pos pos, uint16
   }
 }
 
+#if INKPLATE_6PLUS
+bool Screen::setup(PixelResolution resolution, Orientation orient) {
+  setOrientation(orient);
+  if (setPixelResolution(resolution, true)) return true;
+  // A previously saved gray preference can exceed the currently available contiguous PSRAM.
+  return resolution != PixelResolution::ONE_BIT && setPixelResolution(PixelResolution::ONE_BIT, true);
+}
+
+void Screen::refuseNextFixtureModeAllocation() {
+  if (ReaderPaths::fixtureProfile) refuseFixtureMode = true;
+}
+
+bool Screen::setPixelResolution(PixelResolution resolution, bool force) {
+  if (resolution != PixelResolution::ONE_BIT && resolution != PixelResolution::THREE_BITS) {
+    errno = EINVAL;
+    return false;
+  }
+  if (!force && framePixels && resolution == pixelResolution) return true;
+
+  const bool mono = resolution == PixelResolution::ONE_BIT;
+  const size_t required = mono ? EInk6PLUS::BITMAP_SIZE_1BIT : EInk6PLUS::BITMAP_SIZE_3BIT;
+  const bool refuse = ReaderPaths::fixtureProfile && refuseFixtureMode && resolution != pixelResolution;
+  if (refuse) refuseFixtureMode = false;
+  if (refuse || required > frameCapacity) {
+    auto *replacement = refuse ? nullptr : static_cast<uint8_t *>(heap_caps_realloc(
+        framePixels, required, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!replacement) {
+      std::printf("RRTRACE display-buffer %d,%d,%u,%d\n", int(resolution), int(pixelResolution),
+                  unsigned(required), ENOMEM);
+      errno = ENOMEM;
+      return false;
+    }
+    framePixels = replacement;
+    frameCapacity = required;
+  }
+
+  static OriginalFrame<FrameBuffer1Bit> monoFrame(EInk6PLUS::BITMAP_SIZE_1BIT, framePixels);
+  static OriginalFrame<FrameBuffer3Bit> grayFrame(EInk6PLUS::BITMAP_SIZE_3BIT, framePixels);
+  frameBuffer1Bit = mono ? &monoFrame : nullptr;
+  frameBuffer3Bit = mono ? nullptr : &grayFrame;
+  pixelResolution = resolution;
+  clear();
+  setYOffset();
+  forceFullUpdate();
+  lastWaveCompleted = false;
+  updateFailure = UpdateFailure::None;
+  return true;
+}
+#else
 auto Screen::setup(PixelResolution resolution, Orientation orientation) -> void {
   setOrientation(orientation);
   setPixelResolution(resolution, true);
@@ -495,9 +569,6 @@ auto Screen::setup(PixelResolution resolution, Orientation orientation) -> void 
 
 auto Screen::setPixelResolution(PixelResolution resolution, bool force) -> void {
   if (force || (pixelResolution != resolution)) {
-    #if INKPLATE_6PLUS
-    panelBaseline = false;
-    #endif
     pixelResolution = resolution;
     if (pixelResolution == PixelResolution::ONE_BIT) {
 
@@ -526,6 +597,7 @@ auto Screen::setPixelResolution(PixelResolution resolution, bool force) -> void 
 
   setYOffset();
 }
+#endif
 
 #if INKPLATE_6PLUS
 const uint8_t *Screen::fixturePortraitPixels() const {
@@ -541,34 +613,47 @@ void Screen::update(bool noFull) {
   const bool mono = pixelResolution == PixelResolution::ONE_BIT;
   const bool partial = mono && panelBaseline && (noFull || (!cleanEveryPage && partialCount > 0));
   const int mode = partial ? 1 : mono ? 0 : 2;
-  const bool blocking = !partial || PanelFrontlight::needsWindow();
+  if (!framePixels) {
+    lastWaveCompleted = false;
+    updateFailure = UpdateFailure::NoBuffer;
+    std::printf("RRTRACE display-panel %d,%d\n", mode, int(updateFailure));
+    return;
+  }
+  bool blocking = !partial || PanelFrontlight::needsWindow();
   if (blocking && blockingUpdateObserver) blockingUpdateObserver(true);
   ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, -1);
   bool ready = PanelFrontlight::prepare();
-  // The original void waveform APIs return early when the PMIC misses power-good.
-  // Check it here so a rejected frame never acknowledges a reading position.
+  updateFailure = ready ? UpdateFailure::None : UpdateFailure::LampGuard;
   if (ready) {
-    Wire::enter();
-    ready = e_ink.turn_on();
-    Wire::leave();
+    ready = OriginalPanelPower::start([&] {
+      if (!blocking) {
+        blocking = true;
+        if (blockingUpdateObserver) blockingUpdateObserver(true);
+      }
+    });
+    if (!ready) updateFailure = UpdateFailure::PowerGood;
   }
   if (!ready) {
     panelBaseline = false;
     partialCount = 0;
   } else if (partial) {
     e_ink.partial_update(*frameBuffer1Bit);
+    OriginalPanelPower::finished();
     if (partialCount > 0) --partialCount;
     ++partialUpdates;
   } else {
     if (mono) e_ink.update(*frameBuffer1Bit);
     else e_ink.update(*frameBuffer3Bit);
+    OriginalPanelPower::finished();
     panelBaseline = mono;
     partialCount = PARTIAL_COUNT_ALLOWED;
     ++fullUpdates;
   }
   if (blocking && blockingUpdateObserver) blockingUpdateObserver(false);
   const bool lampRestored = PanelFrontlight::restore();
+  if (ready && !lampRestored) updateFailure = UpdateFailure::LampRestore;
   lastWaveCompleted = ready && lampRestored;
+  if (!lastWaveCompleted) std::printf("RRTRACE display-panel %d,%d\n", mode, int(updateFailure));
   ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, lastWaveCompleted ? (esp_timer_get_time() - start) / 1000 : -2);
 }
 #endif

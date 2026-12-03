@@ -12,15 +12,19 @@
 #include "controllers/wifi.hpp"
 #endif
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
 
 ReaderSettings readerSettings;
 namespace {
 using namespace ReaderShell;
 using Kind=EventMgr::EventKind;
 int8_t setting(Config::Ident key) {int8_t value{};config.get(key,&value);return value;}
-bool save(Config::Ident key,int8_t value) {
+bool save(Config::Ident key,int8_t value,int *failure=nullptr) {
   auto previous=setting(key);config.put(key,value);
+  if(failure) errno=0;
   if(config.save()) return true;
+  if(failure) *failure=errno;
   config.put(key,previous);return false;
 }
 void section(Page &p,const char *name,int top) {text(p,name,28,top+30,702,11);}
@@ -132,7 +136,9 @@ void ReaderSettings::rotate(bool portrait) {
 void ReaderSettings::draw() {
   using namespace ReaderShell;
   sliderZone=view==View::Drawer?1:(view==View::Display && !second?2:0);
-  auto p=Page::Make(appFonts);p->start(Page::Format{});
+  auto p=Page::Make(appFonts);
+  if(!p) return;
+  p->start(Page::Format{});
   if(view==View::Drawer) {
     // Keep the left edge and fixed navigation of the originating framebuffer exposed.
     box(*p,205,45,553,889,true);
@@ -283,13 +289,48 @@ void ReaderSettings::inputEvent(const EventMgr::Event &e) {
       ReaderBusy::Scope wait(ReaderBusy::Action::Orientation);retireSlider();rotate(px<379);draw();return;
     }
     else if(py>=590 && py<692) {
-      auto quality=px<379?Screen::PixelResolution::ONE_BIT:Screen::PixelResolution::THREE_BITS;
-      if(screen.getPixelResolution()==quality) return;
+      const auto quality=px<379?Screen::PixelResolution::ONE_BIT:Screen::PixelResolution::THREE_BITS;
+      const auto previous=screen.getPixelResolution();
+      if(previous==quality) return;
       ReaderBusy::Scope wait(ReaderBusy::Action::Display);
+      notice.clear();
+#if INKPLATE_6PLUS
+      auto report=[&](int phase,int detail) {
+        std::printf("RRTRACE display-quality %d,%d,%d,%d\n",int(quality),int(screen.getPixelResolution()),phase,detail);
+      };
+      appFonts.clearGlyphCaches();
+      if(!screen.setPixelResolution(quality)) {
+        const int failure=errno;
+        notice="Not enough memory for this rendering quality.";
+        report(1,failure);
+        draw();return;
+      }
+
+      const auto before=screen.completedFullUpdates();
+      draw();
+      int phase=0, detail=0;
+      if(!screen.lastUpdateSucceeded() || screen.completedFullUpdates()==before) {
+        phase=2;
+        detail=int(screen.lastUpdateFailure());
+        if(!detail) detail=5;
+        notice="Display refresh failed. Tap the quality to retry.";
+      } else if(!save(Config::Ident::PIXEL_RESOLUTION,int8_t(quality),&detail)) {
+        phase=3;
+        notice="Could not save rendering quality.";
+      }
+      if(phase) {
+        // Both layouts now fit in the retained allocation. Restore the saved mode and its glyphs.
+        screen.setPixelResolution(previous);
+        appFonts.clearGlyphCaches();
+        draw();
+      }
+      report(phase,detail);return;
+#else
       if(save(Config::Ident::PIXEL_RESOLUTION,int8_t(quality))) {
         appFonts.clearGlyphCaches();screen.setPixelResolution(quality);screen.forceFullUpdate();
       } else notice="Could not save rendering quality.";
       draw();return;
+#endif
     } else return;
     draw();
   } else if(view==View::Status) {

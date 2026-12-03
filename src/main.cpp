@@ -67,7 +67,7 @@
     extern const unsigned char r16Splash[] asm("_binary_r16_splash_bin_start");
     static void coldSplash() {
       if (esp_reset_reason() != ESP_RST_POWERON) return;
-      screen.setup(Screen::PixelResolution::ONE_BIT, Screen::Orientation::RIGHT);
+      if (!screen.setup(Screen::PixelResolution::ONE_BIT, Screen::Orientation::RIGHT)) return;
       screen.drawGlyph(r16Splash, Dim(520, 288), Pos(119, 368), 65);
       screen.update();
     }
@@ -83,7 +83,7 @@
       }
     }
     static void showDeviceError(const char *message,const char *hint) {
-      screen.setup(Screen::PixelResolution::ONE_BIT,Screen::Orientation::RIGHT);
+      if (!screen.setup(Screen::PixelResolution::ONE_BIT,Screen::Orientation::RIGHT)) return;
       romText("Startup recovery",24,68,5);
       romText(message,28,156);
       romText(hint,28,208);
@@ -303,14 +303,22 @@
         config.get(Config::Ident::PIXEL_RESOLUTION, (int8_t *)&resolution);
 
         #if INKPLATE_6PLUS
-          if (orientation != Screen::Orientation::RIGHT && orientation != Screen::Orientation::LEFT)
+          if (orientation != Screen::Orientation::RIGHT && orientation != Screen::Orientation::LEFT &&
+              orientation != Screen::Orientation::BOTTOM && orientation != Screen::Orientation::TOP)
             orientation = Screen::Orientation::RIGHT;
           if (resolution != Screen::PixelResolution::THREE_BITS) resolution = Screen::PixelResolution::ONE_BIT;
           int8_t clean = 0;
           config.get(Config::Ident::CLEAN_EVERY_PAGE, &clean);
           screen.setCleanEveryPage(clean == 1);
+          if (!screen.setup(resolution, orientation)) {
+            std::printf("RRTRACE screen-memory 0\n");
+            ReaderSelfTest::bootFailure("screen-memory");
+            inkplate_platform.deep_sleep(INT_PIN, LEVEL);
+            return;
+          }
+        #else
+          screen.setup(resolution, orientation);
         #endif
-        screen.setup(resolution, orientation);
 
         #if INKPLATE_6PLUS
           const bool inputReady = eventMgr.setup();

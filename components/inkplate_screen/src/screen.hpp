@@ -56,15 +56,18 @@ class Screen : NonCopyable {
 
     inline auto clear() -> void {
       if (pixelResolution == PixelResolution::ONE_BIT) {
-        frameBuffer1Bit->clear();
+        if (frameBuffer1Bit) frameBuffer1Bit->clear();
       } else {
-        frameBuffer3Bit->clear();
+        if (frameBuffer3Bit) frameBuffer3Bit->clear();
       }
     }
 
     #if INKPLATE_6PLUS
+    enum class UpdateFailure : uint8_t { None, NoBuffer, LampGuard, PowerGood, LampRestore };
     auto update(bool noFull = false) -> void;
     bool lastUpdateSucceeded() const { return lastWaveCompleted; }
+    UpdateFailure lastUpdateFailure() const { return updateFailure; }
+    void refuseNextFixtureModeAllocation();
     uint32_t completedFullUpdates() const { return fullUpdates; }
     void setCleanEveryPage(bool value) { cleanEveryPage = value; }
     void observeBlockingUpdates(void (*observer)(bool)) { blockingUpdateObserver = observer; }
@@ -107,8 +110,12 @@ class Screen : NonCopyable {
 
     int16_t partialCount{ 0 };
     #if INKPLATE_6PLUS
+    uint8_t *framePixels{};
+    size_t frameCapacity{};
+    bool refuseFixtureMode{};
     bool panelBaseline{false};
     bool lastWaveCompleted{};
+    UpdateFailure updateFailure{UpdateFailure::None};
     bool cleanEveryPage{};
     void (*blockingUpdateObserver)(bool) = nullptr;
     uint32_t fullUpdates{}, partialUpdates{};
@@ -233,8 +240,13 @@ class Screen : NonCopyable {
 
   public:
     static Screen &getSingleton() noexcept { return singleton; }
+    #if INKPLATE_6PLUS
+    auto setup(PixelResolution resolution, Orientation orientation) -> bool;
+    auto setPixelResolution(PixelResolution resolution, bool force = false) -> bool;
+    #else
     auto setup(PixelResolution resolution, Orientation orientation) -> void;
     auto setPixelResolution(PixelResolution resolution, bool force = false) -> void;
+    #endif
     auto setOrientation(Orientation orient) -> void;
     [[nodiscard]] inline auto getOrientation() -> Orientation { return orientation; }
     [[nodiscard]] inline auto getPixelResolution() -> PixelResolution { return pixelResolution; }

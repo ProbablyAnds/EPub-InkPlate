@@ -15,6 +15,8 @@ Touch and waiting live in `src/controllers/original_touch.cpp` and `src/helpers/
 
 The first real Library tests used the owner's then-saved level 55. A later read found the card flag set to 1, the card value at 0 and the RTC at 0. The records do not establish why the preference changed between captures. The owner-panel test now qualifies the actual saved setting, the originally reported level 55 and maximum 63. It compares the saved preference across the run and restores the current selection.
 
+Two subsequent landscape tests reproduced a panel power-up failure. The recorded tap selected grayscale, but the mono wait notice and the following gray waveform both timed out at 266 ms. The panel driver now allows time for the negative boost to discharge. After a failed power-up it checks shutdown and both fault registers before permitting one recovery attempt. Display keeps its current framebuffer if PSRAM growth fails and saves the new rendering mode only after its full waveform succeeds. The eleven-edition stress test later caught a latched VCOM fault with all panel rails off. Reading the status cleared the alarm and the following frame succeeded. Recovery now allows the fault time to reassert with the rails down, then requires power-good 0xfa and clear shutdown flags with the rails on. A thermal flag, recurring fault or incomplete startup rejects the frame and preserves the saved passage. [TPS65186, pages 17 and 21](https://www.ti.com/lit/ds/symlink/tps65186.pdf#page=17)
+
 The governing contract is the owner’s `RibbitReader_UI_Specification.md`, SHA-256 `d4ed5f018109642ab547a9474ed06b9fa726e1e9f4b3b2898d8137c9a1192217`, in `RibbitReader_UI_Design_Pack_v1.0.zip`, SHA-256 `a31615ef94e0ce58928c8aaea41876dbde3240cad29d0d6f21681c9449baee96`. The outer workspace also keeps the approved plan and screen-by-screen gap analysis in `reports/ui-v1-planning/`.
 
 ## Git milestones
@@ -32,6 +34,12 @@ These firmware commits form a direct parent chain on `ribbitreader/catalog`.
 | Keep aggregate TCP, TLS and GET evidence when a private fixture fails | `8412fc3` |
 | Verify the first frame, card journal and NVS cache independently before a test turns a page | `d3155e7` |
 | Compare owner settings across an entire run and test saved, review and maximum levels | `15b9de7` |
+| Track the repair handoff and the reference hashes for 25 host frames | `054a0c5` |
+| Run offline qualification on its own and preserve the private network verdict | `6defcd6` |
+| Retain the numeric input and waveform history preceding a fixture failure | `446f2f9` |
+| Protect panel power-up, framebuffer growth and rendering-mode persistence | `67e7dbb` |
+| Exercise allocation refusal and four consecutive physical mode changes | `8917da9` |
+| Recheck standby fault status and live panel rails after a latched VCOM fault | `a4ef806` |
 
 ## Repeat the GTK checks
 

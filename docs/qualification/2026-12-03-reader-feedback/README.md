@@ -72,6 +72,8 @@ run_dir=$(mktemp -d reports/ui-v1-repair/device/run-XXXXXXXX)
 
 `--test-only` verifies installed bytes. For an authorised app-only flash, omit that flag. The runner checks board identity, partition map and backup before writing the factory app at `0x10000`. The suite includes ten real minutes of idle time. It uses synthetic books and a temporary HTTPS catalog. The owner probe exports numeric results and keeps owner pages, identifiers and credentials private. Native Tailscale remains a feasibility gate. Kavita stays private.
 
+For an independent offline qualification, use the same verified device, backup, build, report and review-log arguments. Select `--offline-only --extended --interaction-checks --publisher-font --idle-sample --idle-timers` and omit the station, LAN and reconnect arguments. This run exercises the physical reading, panel and timer paths and records private networking as `NOT RUN`. The private test uses a separate temporary catalog and can be repeated with `--network-only --reconnects` on the same installed image.
+
 ## Final on-glass check
 
 Resume a familiar book and recognise the saved sentence. Tap during the wait notice, lift, then tap the centre once after it clears. The controls should open once. Drag, hold and release brightness in the drawer, Display and reader Light. Check the lamp and page after release. Go Back and Resume again. Record any lost passage, edge-touch miss, distracting flash, ghosting or illegibility.

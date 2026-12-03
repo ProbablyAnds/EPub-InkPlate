@@ -1,5 +1,7 @@
 """Runner protocol regression tests, including controlled loss of USB and incorrect observed state."""
 import collections
+import io
+import json
 import sys
 import tempfile
 import unittest
@@ -149,14 +151,15 @@ class SimulatedSerial:
 
 class PostFlashProtocol(unittest.TestCase):
     def exercise(self, inject=None, network=True, upload_error=None, extended=True, reconnects=False, serial=None, idle_timers=False,
-                 publisher_font=False, idle_sample=False):
-        self.report = {"events": []}
+                 publisher_font=False, idle_sample=False, offline_only=False, network_only=False, interaction_checks=False):
+        self.report = {"events": [], "offline": "NOT RUN", "network": "NOT RUN"}
         with tempfile.TemporaryDirectory() as temp:
             profile = Path(temp) / "public.json"
             profile.write_text('{"url":"https://192.168.1.1:111","ca_pem":"-----BEGIN CERTIFICATE-----","sha256":"' + ELF + '"}')
             args = SimpleNamespace(inject=inject, lan_bind=None, lan_profile=profile if network else None,
                                    station_profile=None, extended=extended, reconnects=reconnects, cleanup_run=None, idle_timers=idle_timers,
-                                   publisher_font=publisher_font, idle_sample=idle_sample)
+                                   publisher_font=publisher_font, idle_sample=idle_sample, offline_only=offline_only,
+                                   network_only=network_only, interaction_checks=interaction_checks)
             link = runner.Link(serial or SimulatedSerial(), RUN, self.report, mac="02:00:00:00:00:01")
             link.frames = SimpleNamespace(saved=runner.TOUCH_FRAMES, feed=lambda raw: False)
             with patch.object(runner.time, "sleep"), patch.object(runner, "upload", side_effect=upload_error, return_value={"state":"added","sha256":ELF}):
@@ -489,6 +492,18 @@ class PostFlashProtocol(unittest.TestCase):
                 runner.start_review(serial, report, Path("other.jsonl"))
             self.assertEqual(start.call_count, 1)
 
+    def test_review_listener_accepts_only_an_explicit_offline_run_on_the_owner_profile(self):
+        serial = SimpleNamespace(fileno=lambda: 41)
+        report = {"qualification_scope": "offline-only", "offline": "PASS", "network": "NOT RUN",
+                  "touch_loop": {"status": "PASS"}, "owner_restored": True, "dispatcher_ready": [{"boot": "owner"}]}
+        with patch("reader_trace.start_review_listener") as start:
+            runner.start_review(serial, report, Path("review.jsonl"))
+            for change in ({"qualification_scope": None}, {"network": "BLOCKED"}, {"network": "PASS"},
+                           {"offline": "FAIL"}, {"owner_restored": False}, {"dispatcher_ready": [{"boot": "demo"}]}):
+                with self.subTest(change=change), self.assertRaises(runner.Failure):
+                    runner.start_review(serial, {**report, **change}, Path("review.jsonl"))
+            start.assert_called_once_with(41, Path("review.jsonl"))
+
     def test_standard_suite_rejects_lost_physical_axis_irq(self):
         for mask in (0, 1, 2):
             with self.subTest(mask=mask):
@@ -522,6 +537,54 @@ class PostFlashProtocol(unittest.TestCase):
         self.assertEqual(self.report["offline"], "PASS")
         self.assertEqual(self.report["network"], "PASS")
         self.assertEqual(self.report["capacity"], "PASS")
+
+    def test_offline_only_finishes_selected_checks_without_touching_a_network_profile_or_socket(self):
+        stages = []
+        with (patch.object(runner, "load_station", side_effect=AssertionError("opened station profile")),
+              patch.object(runner, "load_fixture", side_effect=AssertionError("opened LAN profile")),
+              patch.object(runner.socket, "socket", side_effect=AssertionError("opened network socket")),
+              patch.object(runner, "network_params", side_effect=AssertionError("sent network parameters")),
+              patch.object(runner, "qualify_interactions", side_effect=lambda link, elf: stages.append("interactions")),
+              patch.object(runner, "qualify_owner_panel", side_effect=lambda link: stages.append(link.stage)),
+              patch.object(runner, "observe_owner_dispatcher", side_effect=lambda link: stages.append(link.stage)),
+              patch.object(runner.time, "perf_counter", side_effect=[0, 600.015])):
+            self.exercise(offline_only=True, interaction_checks=True, extended=True, publisher_font=True, idle_timers=True)
+        self.assertEqual(stages, ["interactions", "ownerpanel", "owner"])
+        self.assertEqual(self.report["network"], "NOT RUN")
+        self.assertFalse({"download_verification", "network_reconnects", "browser_upload_route", "catalog_assertions",
+                          "temporary_ap", "lan_fixture_counts"} & self.report.keys())
+        self.assertEqual(self.report["offline"], "PASS")
+        self.assertEqual(self.report["touch_loop"]["status"], "PASS")
+        self.assertEqual(self.report["capacity"], "PASS")
+        self.assertEqual(self.report["publisher_font"]["status"], "PASS")
+        self.assertEqual(self.report["idle_timers"]["host_elapsed_ms"], 600015)
+        self.assertEqual(self.report["cleanup"], "PASS")
+        self.assertTrue(self.report["owner_restored"])
+        self.assertEqual(self.report["dispatcher_ready"][-1]["boot"], "owner")
+
+    def test_network_only_still_requires_the_lan_fixture(self):
+        self.exercise(network_only=True, extended=False)
+        self.assertEqual(self.report["network"], "PASS")
+        self.assertEqual(self.report["offline"], "NOT RUN")
+        with self.assertRaises(runner.Failure) as error:
+            self.exercise(network_only=True, extended=False, network=False)
+        self.assertEqual(error.exception.status, "BLOCKED")
+
+    def test_offline_cli_marks_network_not_run_even_when_qualification_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            argv = ["runner", "--offline-only", "--build-dir", temp, "--reports", temp, "--port", "unused",
+                    "--expected-mac", "02:00:00:00:00:01", "--backup", "unused", "--backup-sha256", ELF, "--test-only"]
+            with (patch.object(sys, "argv", argv), patch("builtins.print"),
+                  patch.object(runner, "build_image", side_effect=runner.Failure("build-image", "fixture failure"))):
+                self.assertEqual(runner.main(), 1)
+            report = json.loads(next(Path(temp).glob("*.json")).read_text())
+            self.assertEqual((report["qualification_scope"], report["status"], report["network"]),
+                             ("offline-only", "FAIL", "NOT RUN"))
+            for conflict in ("--network-only", "--reconnects", "--demo-only", "--owner-check"):
+                with (self.subTest(conflict=conflict), patch.object(sys, "argv", [*argv, conflict]),
+                      patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit) as error):
+                    runner.main()
+                self.assertEqual(error.exception.code, 2)
 
     def failure(self, inject, step):
         with self.assertRaises(runner.Failure) as error:

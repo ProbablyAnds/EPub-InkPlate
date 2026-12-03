@@ -841,7 +841,70 @@ def record_lan_fixture(report, stats_path):
     report["lan_fixture_counts"] = {key: stats[key] for key in counters if type(stats.get(key)) is int}
 
 
+def qualify_network(link, elf, args, station):
+    with contextlib.ExitStack() as stack:
+        if args.lan_profile:
+            fixture = load_fixture(args.lan_profile)
+        elif args.lan_bind:
+            import lan_catalog
+            tmp = stack.enter_context(tempfile.TemporaryDirectory())
+            try:
+                fixture = stack.enter_context(lan_catalog.serve(args.lan_bind, Path(tmp), getattr(args,"lan_interface",None)))
+            except (OSError, subprocess.SubprocessError):
+                raise Failure("catalog", "temporary LAN fixture could not start", "BLOCKED") from None
+            stack.callback(record_lan_fixture, link.report, Path(tmp) / "stats.json")
+        else:
+            raise Failure("catalog", "fixture LAN address unavailable", "BLOCKED")
+        link.report["network"] = "IN PROGRESS"
+        link.report["download_verification"] = {"fixture_sha256": fixture.sha256}
+        stress = args.extended or args.reconnects
+        if args.reconnects and not args.extended:
+            link.overall += 300
+        link.boot("netstress" if stress else "network", elf)
+        link.ready()
+        link.wait("network-params", status="READY")
+        network_params(link, fixture, station)
+        link.wait("catalog", timeout=540 if stress else 240)
+        if stress:
+            snapshots = {r["sample"] for r in link.report.get("resources", []) if r["boot"] == "netstress"}
+            require({"first-join", "first-get", "reconnect-1", "reconnect-10"} <= snapshots, "reconnect-10", "missing reconnect resource samples")
+            require(any(e["step"] == "reconnect-cycles" and e["value"] == "10" for e in link.trace),
+                    "reconnect-10", "ten LAN join/leave cycles unverified")
+            link.report["network_reconnects"] = 10
+        link.wait("download-open")
+        endpoint = link.wait("upload", status="READY")
+        try:
+            link.report["browser_upload_route"] = upload(endpoint, fixture, args.lan_profile.parent if args.lan_profile else None)
+            link.send("UPLOADED " + link.run + " " + link.report["browser_upload_route"]["sha256"])
+        except Exception:
+            # A negative acknowledgement ends the reader's wait, stops its HTTP
+            # server and radio, and parks peripherals before cleanup requests EN.
+            link.pending_reboot = True
+            try:
+                link.send("ABORT " + link.run)
+                link.report["upload_abort_sent"] = True
+            except Failure:
+                link.report["upload_abort_sent"] = False
+            raise
+        link.wait("upload")
+        link.wait("temporary-ap-expiry")
+        link.report["temporary_ap"]="WPA2 session start, accelerated expiry and radio teardown passed"
+        downloaded = link.wait("download-save")
+        link.boot("downloaded", elf)
+        link.ready()
+        require(link.wait("download-resume") == downloaded, "download-resume",
+                "offline downloaded title did not render the saved passage after reset")
+        hashes = link.report["download_verification"]
+        require(hashes.get("card_after_reset_sha256") == hashes.get("card_before_reset_sha256") == fixture.sha256,
+                "download-sha256", "missing independent card verification")
+        missing = NETWORK_CHECKS - link.report.get("catalog_assertions", {}).keys()
+        require(not missing, "catalog-assertions", "missing catalog evidence: " + ", ".join(sorted(missing)))
+        link.report["network"] = "PASS"
+    return fixture if args.lan_profile else None
+
+
 def exercise(link, elf, args):
+    offline_only = getattr(args, "offline_only", False)
     if getattr(args,"legacy_inventory",None) and not args.cleanup_run:
         bind_legacy(link,elf,args.legacy_inventory)
     link.boot("owner", elf)
@@ -866,7 +929,8 @@ def exercise(link, elf, args):
     installed_fixture = None
     station = {}
     try:
-        station = load_station(args.station_profile)
+        if not offline_only:
+            station = load_station(args.station_profile)
         if args.inject == "image":
             link.boot("start", "0" * 64)
         start = "extstart" if args.extended else "start"
@@ -906,64 +970,8 @@ def exercise(link, elf, args):
                         bench["open_keyboard_type_and_submit_ms"] = int(total[0])
                     link.report.setdefault("card_benchmarks", []).append(bench)
             link.report["capacity"] = "PASS"
-        with contextlib.ExitStack() as stack:
-            if args.lan_profile:
-                installed_fixture = fixture = load_fixture(args.lan_profile)
-            elif args.lan_bind:
-                import lan_catalog
-                tmp = stack.enter_context(tempfile.TemporaryDirectory())
-                try:
-                    fixture = stack.enter_context(lan_catalog.serve(args.lan_bind, Path(tmp), getattr(args,"lan_interface",None)))
-                except (OSError, subprocess.SubprocessError):
-                    raise Failure("catalog", "temporary LAN fixture could not start", "BLOCKED") from None
-                stack.callback(record_lan_fixture, link.report, Path(tmp) / "stats.json")
-            else:
-                raise Failure("catalog", "fixture LAN address unavailable", "BLOCKED")
-            link.report["network"] = "IN PROGRESS"
-            link.report["download_verification"] = {"fixture_sha256": fixture.sha256}
-            stress = args.extended or args.reconnects
-            if args.reconnects and not args.extended:
-                link.overall += 300
-            link.boot("netstress" if stress else "network", elf)
-            link.ready()
-            link.wait("network-params", status="READY")
-            network_params(link, fixture, station)
-            link.wait("catalog", timeout=540 if stress else 240)
-            if stress:
-                snapshots = {r["sample"] for r in link.report.get("resources", []) if r["boot"] == "netstress"}
-                require({"first-join", "first-get", "reconnect-1", "reconnect-10"} <= snapshots, "reconnect-10", "missing reconnect resource samples")
-                require(any(e["step"] == "reconnect-cycles" and e["value"] == "10" for e in link.trace),
-                        "reconnect-10", "ten LAN join/leave cycles unverified")
-                link.report["network_reconnects"] = 10
-            link.wait("download-open")
-            endpoint = link.wait("upload", status="READY")
-            try:
-                link.report["browser_upload_route"] = upload(endpoint, fixture, args.lan_profile.parent if args.lan_profile else None)
-                link.send("UPLOADED " + link.run + " " + link.report["browser_upload_route"]["sha256"])
-            except Exception:
-                # A negative acknowledgement ends the reader's wait, stops its HTTP
-                # server and radio, and parks peripherals before cleanup requests EN.
-                link.pending_reboot = True
-                try:
-                    link.send("ABORT " + link.run)
-                    link.report["upload_abort_sent"] = True
-                except Failure:
-                    link.report["upload_abort_sent"] = False
-                raise
-            link.wait("upload")
-            link.wait("temporary-ap-expiry")
-            link.report["temporary_ap"]="WPA2 session start, accelerated expiry and radio teardown passed"
-            downloaded = link.wait("download-save")
-            link.boot("downloaded", elf)
-            link.ready()
-            require(link.wait("download-resume") == downloaded, "download-resume",
-                    "offline downloaded title did not render the saved passage after reset")
-            hashes = link.report["download_verification"]
-            require(hashes.get("card_after_reset_sha256") == hashes.get("card_before_reset_sha256") == fixture.sha256,
-                    "download-sha256", "missing independent card verification")
-            missing = NETWORK_CHECKS - link.report.get("catalog_assertions", {}).keys()
-            require(not missing, "catalog-assertions", "missing catalog evidence: " + ", ".join(sorted(missing)))
-            link.report["network"] = "PASS"
+        if not offline_only:
+            installed_fixture = qualify_network(link, elf, args, station)
         if getattr(args, "publisher_font", False):
             qualify_publisher_font(link, elf)
         if getattr(args, "idle_timers", False):
@@ -1121,9 +1129,12 @@ def observe_owner_dispatcher(link, seconds=60):
 
 
 def start_review(serial, report, log_path):
-    require(report.get("offline") == report.get("network") == "PASS" and
+    offline_only = report.get("qualification_scope") == "offline-only"
+    expected_network = "NOT RUN" if offline_only else "PASS"
+    final_boots = ("owner",) if offline_only else ("demo", "owner")
+    require(report.get("offline") == "PASS" and report.get("network") == expected_network and
             report.get("touch_loop", {}).get("status") == "PASS" and report.get("owner_restored") and
-            report.get("dispatcher_ready") and report["dispatcher_ready"][-1]["boot"] in ("demo", "owner"),
+            report.get("dispatcher_ready") and report["dispatcher_ready"][-1]["boot"] in final_boots,
             "review-listener", "completed tests and a live owner dispatcher are required")
     from reader_trace import start_review_listener
     try:
@@ -1137,8 +1148,11 @@ def start_review(serial, report, log_path):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--build-dir", type=Path, required=True)
-    p.add_argument("--network-only", action="store_true",
-                   help="after qualifying the disposable two-book shelf, run only acquisition and intake")
+    scope = p.add_mutually_exclusive_group()
+    scope.add_argument("--network-only", action="store_true",
+                       help="after qualifying the disposable two-book shelf, run only acquisition and intake")
+    scope.add_argument("--offline-only", action="store_true",
+                       help="run the selected offline checks and restore the owner profile without using a LAN fixture")
     p.add_argument("--interaction-checks", action="store_true", help="replay contacts during full refresh, grayscale, brightness drags and dedicated Library Resume")
     p.add_argument("--publisher-font", action="store_true", help="stream a compact IDPF-obfuscated EPUB and verify its rendered face and offline resume")
     p.add_argument("--idle-sample",action="store_true",help="characterize a separate three-second fixture timer before the full idle test")
@@ -1147,7 +1161,7 @@ def main():
     p.add_argument("--legacy-inventory",type=Path,help="pre-upgrade card-files.sha256 with matching local card-files directory")
     p.add_argument("--baud", type=int, choices=(115200, 230400, 460800), default=115200)
     p.add_argument("--live", action="store_true", help="print redacted serial test progress as it arrives")
-    p.add_argument("--extended", action="store_true", help="add physical-card capacity and ten LAN reconnections to the standard touch, controls, sleep and catalog checks")
+    p.add_argument("--extended", action="store_true", help="add physical-card capacity checks and, when testing networking, ten LAN reconnections")
     p.add_argument("--reconnects", action="store_true", help="include ten verified LAN joins and reads in the standard suite")
     p.add_argument("--port", default=os.getenv("READER_PORT"), required=not os.getenv("READER_PORT"))
     p.add_argument("--expected-mac", default=os.getenv("READER_MAC"), required=not os.getenv("READER_MAC"))
@@ -1165,6 +1179,8 @@ def main():
     p.add_argument("--reports", type=Path, help="local report directory (default build-dir/test-reports)")
     p.add_argument("--review-log", type=Path, help="keep a passive redacted trace of the final review on the same USB session")
     args = p.parse_args()
+    if args.offline_only and (args.demo_only or args.cleanup_run or args.owner_check or args.reconnects):
+        p.error("--offline-only is incompatible with --demo-only, --cleanup-run, --owner-check and --reconnects")
     if args.review_log is not None and (args.demo_only or args.cleanup_run or args.inject):
         p.error("--review-log requires a complete successful physical test suite")
     if args.demo_only and (not args.lan_profile or args.cleanup_run or args.inject or args.extended or args.reconnects):
@@ -1186,6 +1202,8 @@ def main():
     if args.owner_check:
         operation="owner-check"
     report = {"run": run, "operation": operation, "offline": "NOT RUN", "network": "NOT RUN", "owner_restored": False, "events": []}
+    if args.offline_only:
+        report["qualification_scope"] = "offline-only"
     try:
         image, table, elf, digest, build = build_image(args.build_dir)
         report.update({"build": build, "app_sha256": digest, "elf_sha256": elf, "app_bytes": image.stat().st_size})
@@ -1214,7 +1232,7 @@ def main():
         report["status"] = "PASS"
     except Failure as e:
         report.update(status=e.status, first_failing_step=e.step, reason=e.reason)
-        if report["network"] == "IN PROGRESS" or e.step == "catalog":
+        if not args.offline_only and (report["network"] == "IN PROGRESS" or e.step == "catalog"):
             report["network"] = e.status
         elif report["offline"] == "NOT RUN" and any(x["boot"] in ("start", "extstart", "missing") for x in report["events"]):
             report["offline"] = e.status

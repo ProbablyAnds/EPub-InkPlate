@@ -726,7 +726,8 @@ def exercise_controls(link, elf, args, saved):
     worker = link.wait("touch-gesture-vectors")
     require(worker.isdecimal() and int(worker) > 0, "touch-worker-stack", "missing post-gesture worker stack margin")
     link.report["gesture_vectors"] = {"status": "PASS", "worker_stack_low_water_bytes": int(worker)}
-    require(link.wait("frontlight-control") == "20,22,20", "frontlight-control", "unexpected control levels")
+    require(link.wait("frontlight-off-slider-pinch") == "20,20,20", "frontlight-off-slider-pinch",
+            "a two-finger gesture outside the brightness slider changed the lamp")
     require(link.wait("frontlight-slider") == "20,24,20", "frontlight-slider", "held slider did not apply expected levels")
     require(link.wait("text-size") == "12,15", "text-size", "fixture font size did not change")
     link.wait("settings-ui-save", timeout=120)

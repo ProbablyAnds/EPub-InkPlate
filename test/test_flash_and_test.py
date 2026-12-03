@@ -88,7 +88,7 @@ class SimulatedSerial:
                     self.offer(f"touch-{scene} PASS {delay},{2*n},{n},{int(n>=2)},{int(n>=2)},4,{n+2}")
                 self.offer("touch-complete PASS -")
             elif self.mode == "sleep":
-                self.offer("touch-sensor-check OBSERVED 3,3,4900", "touch-gesture-vectors PASS 4320", "frontlight-control PASS 20,22,20", "frontlight-slider PASS 20,24,20", "text-size PASS 12,15", "settings-ui-save PASS -", "sleep-enter PASS " + SECOND)
+                self.offer("touch-sensor-check OBSERVED 3,3,4900", "touch-gesture-vectors PASS 4320", "frontlight-off-slider-pinch PASS 20,20,20", "frontlight-slider PASS 20,24,20", "text-size PASS 12,15", "settings-ui-save PASS -", "sleep-enter PASS " + SECOND)
                 self.lines.append(b"RR1 WAIT\n")
             elif self.mode == "wake":
                 self.offer("settings-ui-restore PASS -", "sleep-wake-cause PASS timer", "sleep-wake-page PASS " + SECOND)

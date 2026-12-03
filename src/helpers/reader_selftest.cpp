@@ -786,10 +786,12 @@ void controlsAndSleep() {
   const int w = Screen::getWidth(), h = Screen::getHeight();
   const auto light = backLit.requestedLevel();
   appController.inputEvent({EventMgr::EventKind::PINCH_ENLARGE, 0, 0, 8});
-  if (backLit.requestedLevel() != light + 2) bootFailure("frontlight-increase");
+  const auto afterEnlarge = backLit.requestedLevel();
   appController.inputEvent({EventMgr::EventKind::PINCH_REDUCE, 0, 0, 8});
-  if (backLit.requestedLevel() != light) bootFailure("frontlight-decrease");
-  event("frontlight-control", "PASS", "20,22,20");
+  const auto afterReduce = backLit.requestedLevel();
+  if (light != 20 || afterEnlarge != light || afterReduce != light) bootFailure("frontlight-off-slider-pinch");
+  snprintf(sample, sizeof(sample), "%u,%u,%u", unsigned(light), unsigned(afterEnlarge), unsigned(afterReduce));
+  event("frontlight-off-slider-pinch", "PASS", sample);
   if (bookController.currentFontSize() != 12) bootFailure("text-baseline");
   const auto before = screen.pageFingerprint();
   tap(w / 2, h / 2);

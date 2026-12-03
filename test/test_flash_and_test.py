@@ -235,7 +235,11 @@ class PostFlashProtocol(unittest.TestCase):
             report = {"events": []}
             link = runner.Link(serial, RUN, report)
             link.stage = "ownerpanel"
-            for setting, level in (("saved", saved), ("max", 63)):
+            serial.offer(f"owner-panel-settings READY 1,{saved},{saved}")
+            settings = [("saved", saved)]
+            if saved != 55:
+                settings.append(("review", 55))
+            for setting, level in settings + [("max", 63)]:
                 for temperature, gap in (("cold", 10012), ("warm", 5)):
                     step = "owner-panel-" + setting + "-" + temperature
                     lamp = f"1,{63-level}" if level else "0,-1"

@@ -46,8 +46,15 @@
       auto getLitLevel() -> uint8_t {
         #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
           if (ReaderPaths::fixtureProfile) return fixtureLevel;
+          Wire::enter();
+          static WireDevice clock(0x51);
+          uint8_t level = UINT8_MAX;
+          const bool read = clock.is_initialized() && clock.cmd_read(0x03, &level, 1, 50);
+          Wire::leave();
+          return read ? level : UINT8_MAX;
+        #else
+          return rtc.get_ram();
         #endif
-        return rtc.get_ram();
       }
       auto saveLitLevel(uint8_t level) -> void {
         #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
@@ -62,7 +69,8 @@
       uint8_t requestedLevel() const { return currentLevel; }
 
       auto setup() -> bool {
-        uint8_t litLevel = getLitLevel();
+        const auto priorRtc = getLitLevel();
+        uint8_t litLevel = priorRtc;
         int8_t saved=0, stored=-1;
         config.get(Config::Ident::FRONT_LIGHT_SAVED,&saved);
         config.get(Config::Ident::FRONT_LIGHT,&stored);
@@ -72,10 +80,17 @@
           PanelFrontlight::initialLevel(litLevel);
           currentLevel = litLevel;
           pinchDistance = litLevel * 4;
+          if (!ReaderPaths::fixtureProfile)
+            std::printf("RRTRACE lamp-source %d,%d,%d,%u\n", int(saved), int(stored),
+                        priorRtc == UINT8_MAX ? -1 : int(priorRtc), unsigned(litLevel));
+          // Do not replace an unreadable legacy byte with a fallback. A committed card setting
+          // may correct a different, readable RTC value.
+          if (saved == 1 && stored == litLevel && priorRtc != litLevel && priorRtc != UINT8_MAX)
+            saveLitLevel(litLevel);
         #else
           setLevel(litLevel);
+          saveLitLevel(litLevel);
         #endif
-        saveLitLevel(litLevel);
 
         return true;
       }

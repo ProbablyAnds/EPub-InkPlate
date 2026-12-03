@@ -1320,6 +1320,10 @@ static void ownerPanelProbe() {
   uint32_t history = 0x43218765;
   if (!config.get(Config::Ident::FRONT_LIGHT, &pref) || !config.get(Config::Ident::FRONT_LIGHT_SAVED, &prefSaved) ||
       !nvsMgr.readingStateFingerprint(history)) bootFailure("owner-panel-baseline");
+  if (prefSaved == 1 && pref >= 0 && pref <= 63 && saved != pref) bootFailure("owner-panel-saved-setting");
+  char settings[32];
+  snprintf(settings, sizeof(settings), "%d,%d,%u", int(prefSaved), int(pref), unsigned(saved));
+  event("owner-panel-settings", "READY", settings);
   const auto logical = bookController.logicalAnchor();
   const auto page = bookController.getCurrentPageId();
   const std::string digest = reading ? bookController.activeBook()->getEditionDigest() : "";
@@ -1355,13 +1359,16 @@ static void ownerPanelProbe() {
     }
     return sample;
   };
-  for (bool maximum : {false, true}) {
-    const unsigned level = maximum ? 63 : saved;
+  for (unsigned trial = 0; trial < 3; ++trial) {
+    // Preserve the current preference. Separately reproduce the owner's original level, 55.
+    if (trial == 1 && saved == 55) continue;
+    const unsigned level = trial == 0 ? saved : (trial == 1 ? 55 : 63);
     backLit.setLevel(level); // Temporary hardware setting. Never commit a test level to the card or RTC.
     auto idleSince = esp_timer_get_time();
     for (bool warm : {false, true}) {
-      const char *step = maximum ? (warm ? "owner-panel-max-warm" : "owner-panel-max-cold")
-                                 : (warm ? "owner-panel-saved-warm" : "owner-panel-saved-cold");
+      const char *setting = trial == 0 ? "saved" : (trial == 1 ? "review" : "max");
+      char step[36];
+      snprintf(step, sizeof(step), "owner-panel-%s-%s", setting, warm ? "warm" : "cold");
       const auto full = screen.completedFullUpdates();
       const auto partial = screen.completedPartialUpdates();
       if (e_ink.get_panel_state() != EInk::PanelState::OFF) fail(step, "panel-already-powered");
@@ -1440,6 +1447,11 @@ void ready() {
     };
     hashBytes(runId, 24);
     if (!nvsMgr.readingStateFingerprint(hash)) bootFailure("owner-history");
+    int8_t frontlight = 0, explicitlySaved = 0;
+    if (!config.get(Config::Ident::FRONT_LIGHT, &frontlight) ||
+        !config.get(Config::Ident::FRONT_LIGHT_SAVED, &explicitlySaved)) bootFailure("owner-light-setting");
+    hashBytes(&frontlight, sizeof(frontlight));
+    hashBytes(&explicitlySaved, sizeof(explicitlySaved));
     hashBytes(&ownerHasLast, sizeof(ownerHasLast));
     if (ownerHasLast) {
       hashBytes(&ownerId, sizeof(ownerId));

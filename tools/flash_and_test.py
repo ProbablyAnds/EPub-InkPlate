@@ -193,6 +193,10 @@ class Link:
         # Extract only ESP32 exception class, PC, backtrace program counters and ROM reset code.
         # Omit registers, stack/memory dumps, serial payloads and any text that follows these fields.
         sample = {}
+        lamp = re.fullmatch(rb"RRTRACE lamp-source (-?\d{1,3}),(-?\d{1,3}),(-?\d{1,3}),(\d{1,2})", raw.strip())
+        if lamp:
+            self.report.setdefault("owner_light_boots", []).append(dict(boot=stage or self.stage,
+                **dict(zip(("saved_flag", "card_level", "rtc_before_setup", "selected"), map(int, lamp.groups())))))
         if (stage or self.stage) == "touchloop" and raw.lstrip().startswith(b"RRTRACE "):
             from reader_trace import diagnostic
             event = diagnostic(raw)
@@ -1053,7 +1057,18 @@ def qualify_owner_panel(link):
         require((enabled, raw) == expected, step, "physical lamp enable or DAC readback differs from requested brightness")
         return {"enabled": bool(enabled), "dac_raw": raw if enabled else None}
 
-    for setting in ("saved", "max"):
+    state = link.wait("owner-panel-settings", status="READY", timeout=15)
+    match = re.fullmatch(r"(-?\d{1,3}),(-?\d{1,3}),(\d{1,2})", state)
+    require(match, "owner-panel-settings", "missing saved and effective owner light")
+    flag, stored, selected = map(int, match.groups())
+    require(0 <= selected <= 63 and (flag != 1 or not 0 <= stored <= 63 or selected == stored),
+            "owner-panel-settings", "selected light differs from the valid saved card preference")
+    result.update(saved_flag=flag, card_level=stored, saved_light=selected)
+    settings = [("saved", selected)]
+    if selected != 55:
+        settings.append(("review", 55))
+    settings.append(("max", 63))
+    for setting, target in settings:
         for temperature in ("cold", "warm"):
             step = f"owner-panel-{setting}-{temperature}"
             value = link.wait(step, status="READY", timeout=36)
@@ -1061,9 +1076,8 @@ def qualify_owner_panel(link):
             require(match, step, "missing brightness, display mode, idle interval or physical lamp reading")
             light, bits, gap, enabled, raw = map(int, match.groups())
             if not result["cycles"]:
-                result.update(saved_light=light, pixel_bits=bits)
+                result["pixel_bits"] = bits
             warm = temperature == "warm"
-            target = result["saved_light"] if setting == "saved" else 63
             require(light == target and 0 <= light <= 63 and bits == result["pixel_bits"], step,
                     "display mode or requested owner brightness changed")
             require(gap <= 1000 if warm else gap >= 10000, step, "panel idle interval does not qualify")

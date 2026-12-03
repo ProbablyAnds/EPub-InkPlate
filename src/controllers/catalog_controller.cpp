@@ -96,6 +96,7 @@ void displayBusy(const char *operation, size_t bytes, bool cancelled) {
     break;
   }
   R::text(*page, cancelled ? "Cancelling transfer" : description, 34, 208, 690, 13);
+  R::text(*page, "Changes are in progress, please wait", 34, 337, 690, 10);
   if (bytes) {
     auto total = Catalog::expectedBytes();
     std::string line = std::to_string(bytes / 1024) + " KiB";
@@ -157,6 +158,7 @@ bool CatalogController::demoSleepProbe(bool beforeSleep) {
 const char *
 CatalogController::run(const char *label,
                        const std::function<const char *(Opds::Transfer &, const Opds::Cancel &)> &operation) {
+  if (!progressBoundary) progressBoundary.emplace(ReaderBusy::Action::Network);
   pageLocs.stopControlTask();
   eventMgr.setStayOn(true);
   Catalog::phase(Catalog::Phase::Preparing);
@@ -247,6 +249,7 @@ CatalogController::run(const char *label,
 const std::string &CatalogController::source() const { return demo ? demoUrl : profile.url; }
 const std::string &CatalogController::identity() const { return demo ? demoUrl : profile.key; }
 void CatalogController::finishPowerRequest() {
+  progressBoundary.reset();
   if (sleepAfterOperation) {
     sleepAfterOperation = false;
     CommonActions::powerItOff();
@@ -314,6 +317,7 @@ void CatalogController::idle() {
   draw();
 }
 void CatalogController::leave(bool sleep) {
+  progressBoundary.reset();
   if (UploadSession::status().active || view == View::UPLOAD ||
       (view == View::CONFIRM && confirmation == Action::EndServer))
     stopWebServer();

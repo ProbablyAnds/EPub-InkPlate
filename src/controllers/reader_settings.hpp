@@ -20,8 +20,8 @@ private:
   enum class View { Drawer, All, Display, Status, Type, HostOnline, HostNetwork };
   View view{View::Drawer};
   ReaderShell::Tab caller{ReaderShell::Tab::Library};
-  bool second{}, fromDrawer{}, holding{}, restorePending{};
-  int dragStart{};
+  bool second{}, fromDrawer{}, restorePending{};
+  ReaderShell::BrightnessDrag brightness;
   // Read by the ELAN input worker only for contact capture.
   std::atomic_int sliderZone{};
   ReadingForm type;
@@ -30,7 +30,9 @@ private:
   void draw();
   void close();
   void restoreDrawer();
-  void slider(int px,bool commit);
+  void retireSlider();
+  void paintSlider();
+  void finishSlider(int px);
   void network(bool settings);
   void rotate(bool portrait);
 };

@@ -453,8 +453,9 @@ void CatalogController::press(Action a, int i) {
   case Action::EditAddress:
     return edit(Field::Address);
   case Action::USB: {
+    ReaderBusy::Scope work(ReaderBusy::Action::Network);
     MsgViewer::show(MsgViewer::MsgType::INFO, false, true, "Receive via USB",
-                    "Waiting for the private profile from the trusted computer.");
+                    "Changes are in progress, please wait.\nWaiting for the private profile from the trusted computer.");
     eventMgr.setStayOn(true);
     auto err = Catalog::receiveHomeProfile(draft);
     eventMgr.setStayOn(false);
@@ -606,7 +607,10 @@ void CatalogController::press(Action a, int i) {
       return browse({e.navigation, 0, std::move(route), current.search});
     }
     std::string sum;
-    existing = !e.id.empty() && Opds::findPublication(Catalog::storage(), identity(), e.id, saved, sum);
+    std::optional<ReaderBusy::Scope> checking;
+    existing = !e.id.empty() && Opds::findPublication(Catalog::storage(), identity(), e.id, saved, sum, nullptr, {}, [&] {
+      if (!checking) checking.emplace(ReaderBusy::Action::Storage);
+    });
     sessionKey = existing ? saved : "";
     savedChecksum = std::move(sum);
     return show(View::DETAIL);
@@ -656,6 +660,7 @@ void CatalogController::press(Action a, int i) {
       CardWriter::Lease writer;
       if (!writer)
         return message("Card is busy.", view);
+      ReaderBusy::Scope work(ReaderBusy::Action::Index);
       if (savedChecksum.empty() || Opds::fileDigest(Catalog::storage().books + "/" + saved) != savedChecksum)
         return message("Local edition changed. Check the card.", view);
       lastIndexed = refreshBook(saved);
@@ -663,12 +668,14 @@ void CatalogController::press(Action a, int i) {
       return draw();
     }
     return download(true);
-  case Action::Open:
+  case Action::Open: {
+    ReaderBusy::Scope work(ReaderBusy::Action::Opening);
     if (!savedChecksum.empty() && Opds::fileDigest(Catalog::storage().books + "/" + saved) != savedChecksum)
       return message("Local edition changed. Check the card and refresh the Library.", view);
     if (!saved.empty() && booksDirController.openShelfBook(saved.c_str()))
       return;
     return message("Cannot open this local book.", view);
+  }
   case Action::Library:
     if (view == View::SAVED && !saved.empty())
       booksDirController.focusShelfBook(saved.c_str());
@@ -682,10 +689,12 @@ void CatalogController::press(Action a, int i) {
     return confirm(a, "Forget the private catalog address and certificate?");
   case Action::Confirm:
     switch (confirmation) {
-    case Action::EndServer:
+    case Action::EndServer: {
+      ReaderBusy::Scope work(ReaderBusy::Action::Network);
       stopWebServer();
       eventMgr.setStayOn(false);
       return show(View::RECEIVE);
+    }
     case Action::Disconnect:
       wifi.stop();
       verified = verifiedAccess = false;

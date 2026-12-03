@@ -740,6 +740,7 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
     box(*page,24,311,710,11);
     if (done) rule(*page,24,311,std::max(1,done*710/fileCount),11);
     text(*page,std::to_string(skipped)+" skipped",24,372,710,10);
+    text(*page,"Changes are in progress, please wait",24,421,710,10);
     if (rebuilding) button(*page,"Cancel",24,924,710,78);
     page->paint();
   };

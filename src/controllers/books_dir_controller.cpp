@@ -141,9 +141,9 @@ auto BooksDirController::setup() -> void {
         if(nav.wakeDigest==edition && (candidate<0 || nav.wakeName==alias)) {candidate=index;name=alias;}
       });
       if(candidate>=0) {
-        auto actual=BookController::shelfState(std::string(ReaderPaths::books())+"/"+name);
-        if(actual.digest==nav.wakeDigest && actual.recent) {
-          bookFilename=name;lastReadBookIndex=currentBookIndex=candidate;bookWasShown=true;
+        const auto saved=EditionState::lookup(ReaderPaths::root(),nav.wakeDigest);
+        if(saved && saved->recent) {
+          bookFilename=name;lastReadBookIndex=currentBookIndex=candidate;bookWasShown=true;wakeDigest=nav.wakeDigest;
         }
       }
     }
@@ -152,6 +152,7 @@ auto BooksDirController::setup() -> void {
     else {
       auto actual=BookController::shelfState(std::string(ReaderPaths::books())+"/"+bookFilename);
       bookWasShown=actual.readable && EditionState::trustedLegacy(ReaderPaths::root(),bookFilename,actual.digest);
+      if(bookWasShown) wakeDigest=actual.digest;
     }
   }
 #endif
@@ -207,19 +208,32 @@ auto BooksDirController::showLastBook() -> void {
 
   bookWasShown = false;
   int16_t index = booksDir.findByFilename(bookFilename.c_str());
-  if (index >= 0 && openIndexedBook(index,&bookPageId)) return;
 #if INKPLATE_6PLUS || TOUCH_TRIAL
+  // Consume the wake request before opening the EPUB. A completed reader frame re-arms it.
+  if (!saveNavigation()) {
+    view=View::ERROR;drawError("Cannot resume automatically","Your saved passage is kept. Check the card.");return;
+  }
+  if (index >= 0) { openIndexedBook(index,&bookPageId,wakeDigest); return; }
   shelfDirty=true;view=View::MISSING;
   drawError("Book no longer on card","Your saved passage is kept for the matching edition.");
+#else
+  if (index >= 0) openIndexedBook(index,&bookPageId);
 #endif
 }
 
-auto BooksDirController::openIndexedBook(int16_t index, const PageId *resume) -> bool {
-  if (index < 0 || index >= booksDir.getBookCount()) return false;
-  auto book = booksDir.getBookData(index);
+auto BooksDirController::openIndexedBook(int16_t index,const PageId *resume,std::string_view expectedEdition) -> bool {
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  ReaderBusy::Scope busy(ReaderBusy::Action::Opening);
+#endif
+  auto book = index>=0 && index<booksDir.getBookCount() ? booksDir.getBookData(index) : nullptr;
   if (!book) {
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+    view=View::MISSING;
+    drawError("Book no longer on card","Your saved passage is kept for the matching edition.");
+#else
     MsgViewer::show(MsgViewer::MsgType::ALERT, true, true, "Cannot read book information",
                     "Check the microSD card and refresh Library.");
+#endif
     return false;
   }
   HimemString path = ReaderPaths::books();
@@ -235,7 +249,20 @@ auto BooksDirController::openIndexedBook(int16_t index, const PageId *resume) ->
     if (bookFilename == book->filename) location = bookPageId;
 #endif
   }
-  if (!bookController.openBook(book->title, path, location)) return false;
+  const auto opened=bookController.openEdition(book->title,path,location,expectedEdition);
+  if (opened!=BookController::OpenResult::Opened) {
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+    if (opened==BookController::OpenResult::MissingEdition) {
+      shelfDirty=true;view=View::MISSING;
+      drawError("Book no longer on card","Your saved passage is kept for the matching edition.");
+    } else {
+      view=View::ERROR;drawError("Cannot open book","Your saved passage is kept. Check the EPUB and the card.");
+    }
+#else
+    MsgViewer::show(MsgViewer::MsgType::ALERT,true,true,"Cannot open book","Check the EPUB and the microSD card.");
+#endif
+    return false;
+  }
   bookFilename = book->filename;
   bookPageId = bookController.logicalAnchor();
   lastReadBookIndex = index;
@@ -483,8 +510,8 @@ void BooksDirController::rememberShelf() {
 void BooksDirController::readingStarted() {
   saveNavigation(true);
 }
-void BooksDirController::saveNavigation(bool wakingReader) {
-  if(!booksDir.isAvailable()) return;
+bool BooksDirController::saveNavigation(bool wakingReader) {
+  if(!booksDir.isAvailable()) return false;
   ShelfContext::State nav;
   nav.results=view==View::RESULTS || (view==View::DETAILS && detailsBack==View::RESULTS) ||
               (view==View::KEYBOARD && keyboardBack==View::RESULTS);
@@ -493,7 +520,9 @@ void BooksDirController::saveNavigation(bool wakingReader) {
     nav.wakeName=bookFilename;nav.wakeDigest=bookController.activeBook()->getEditionDigest();
   }
   nav.selected=selectedFilename;nav.selectedDigest=selectedDigest;nav.query=query;
-  if(!ShelfContext::save(ReaderPaths::root(),nav)) LOG_W("Could not save library context");
+  if(ShelfContext::save(ReaderPaths::root(),nav)) return true;
+  LOG_W("Could not save library context");
+  return false;
 }
 void BooksDirController::rebuildShelf() {
   std::vector<int16_t> origin;
@@ -589,11 +618,8 @@ void BooksDirController::shelfInput(const EventMgr::Event &e) {
   if(tap && py>=933) {rememberShelf();tapMainNav(e,Tab::Library);return;}
   if(tap && py>=126 && py<200) {rememberShelf(); startSearch();return;}
   if(tap && py>=244 && py<377 && resumeIndex>=0) {
-    rememberShelf(); auto b=booksDir.getBookData(resumeIndex);
-    if(!b || BookController::shelfState(std::string(ReaderPaths::books())+"/"+b->filename).digest!=resumeDigest) {
-      view=View::MISSING;shelfDirty=true;drawError("Book no longer on card","The saved passage is kept for the matching edition.");return;
-    }
-    if(!openIndexedBook(resumeIndex)) view=View::ERROR;
+    rememberShelf();detailsBack=View::SHELF;
+    openIndexedBook(resumeIndex,nullptr,resumeDigest);
     return;
   }
   if(tap && px>=654 && py>=382 && py<458) {
@@ -750,10 +776,8 @@ void BooksDirController::searchInput(const EventMgr::Event &e) {
   if(view==View::DETAILS) {
     if(tap && px<160 && py<117) {if(detailsBack==View::SHELF) showShelf();else drawResults();}
     else if(tap && px>=27 && px<233 && py>=detailsActionY-5 && py<detailsActionY+84) {
-      auto state=BookController::shelfState(std::string(ReaderPaths::books())+"/"+selectedFilename);
-      if(!state.readable || state.digest!=selectedDigest) {view=View::MISSING;drawError("Book no longer on card","The previous edition’s saved position is kept.");return;}
       view=detailsBack;
-      if(!openIndexedBook(booksDir.findByFilename(selectedFilename.c_str()))) view=View::ERROR;
+      openIndexedBook(booksDir.findByFilename(selectedFilename.c_str()),nullptr,selectedDigest);
     }
     return;
   }

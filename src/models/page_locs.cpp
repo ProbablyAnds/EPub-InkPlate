@@ -320,6 +320,23 @@ PageLocs::Availability PageLocs::locateReady(PageId anchor, PageId &mapped) {
   }
   return completed || aborted || finishedItems.contains(anchor.itemrefIndex) ? Availability::Missing : Availability::Waiting;
 }
+PageLocs::Availability PageLocs::locateForOpen(PageId anchor,PageId &mapped,int16_t &wanted) {
+  std::scoped_lock guard(mutex);
+  wanted=anchor.itemrefIndex;
+  const auto result=locateReady(anchor,mapped);
+  if (result==Availability::Ready) return result;
+  auto end=pagesMap.upper_bound(anchor);
+  if (end==pagesMap.begin()) return result;
+  const auto hidden=std::prev(end);
+  if (hidden->first.itemrefIndex!=anchor.itemrefIndex || hidden->second.size>=0 ||
+      int64_t(anchor.offset)>=int64_t(hidden->first.offset)-hidden->second.size) return result;
+  // A source passage may be hidden by the current style, including an image-only opening.
+  // Keep its logical anchor while displaying the next available reading page.
+  auto next=turnReady(hidden->first,1,mapped,wanted);
+  if (next==Availability::Waiting || (next==Availability::Ready && !(mapped==hidden->first))) return next;
+  next=turnReady(hidden->first,-1,mapped,wanted);
+  return next==Availability::Ready && mapped==hidden->first ? Availability::Missing : next;
+}
 PageLocs::Availability PageLocs::turnReady(PageId from, int steps, PageId &to, int16_t &wanted) {
   std::scoped_lock guard(mutex);
   auto it = pagesMap.find(from);

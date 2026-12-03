@@ -51,6 +51,7 @@ class Screen : NonCopyable {
     auto clear() -> void;
     void setCleanEveryPage(bool) {}
     auto update(bool noFull = false) -> void; // Parameter only used by the InkPlate version
+    uint32_t updateCount() const {return updates;}
     auto test() -> void;
 
   private:
@@ -59,6 +60,7 @@ class Screen : NonCopyable {
     static const uint8_t LUT1BIT[8];
 
     static Screen singleton;
+    uint32_t updates{};
 
     Screen()  = default;
     ~Screen() = default;

@@ -12,6 +12,7 @@ namespace ReaderSelfTest {
   void catalogStage(const char *phase);
   void ready();
   void loopIteration();
+  void busyPresented();
   bool idleLightStarting(int8_t minutes, uint64_t durationUs);
   bool shortIdleSample();
   void idleInputs(bool timer, bool released, bool irqHigh, unsigned events, unsigned requests);

@@ -23,9 +23,10 @@ const char *importBook(const Storage &, const Transfer &, const std::string &pro
 const char *advertisedSearch(const Transfer &, const Feed &, std::string &pattern);
 // Resolve a previous commit by a safe request identity. Only verified local bytes count.
 bool findPublication(const Storage &, const std::string &profile, const std::string &id, std::string &name,
-                     std::string &checksum, bool *duplicate = nullptr, const Cancel &cancel = {});
+                     std::string &checksum, bool *duplicate = nullptr, const Cancel &cancel = {},
+                     const std::function<void()> &checking = {});
 bool findByIdentity(const Storage &, const std::string &identity, std::string &name, std::string &checksum,
-                    bool *duplicate = nullptr, const Cancel &cancel = {});
+                    bool *duplicate = nullptr, const Cancel &cancel = {}, const std::function<void()> &checking = {});
 // Recover verified import intents from this profile. Returns true if an indexed filename may be new.
 bool recover(const Storage &);
 bool ownsStorage(const std::string &root);

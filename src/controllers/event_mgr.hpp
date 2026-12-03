@@ -107,6 +107,7 @@ class EventMgr {
       FixtureStats fixtureStats() const;
       void parkTouch();
       bool injectFixtureTap(uint16_t screenX, uint16_t screenY);
+      bool injectFixtureContact(uint8_t contacts,uint16_t screenX,uint16_t screenY);
       bool armFixtureLightWake(uint32_t ms);
       void wakeFixtureDispatcher();
     #endif

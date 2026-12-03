@@ -53,19 +53,19 @@ bool ReaderOverlay::wantsSlider(uint16_t px,uint16_t py) const {
   return dx>=388 && dx<=727 && dy>=686 && dy<=780;
 }
 void ReaderOverlay::reset() {
-  if(holding) ReaderShell::light(dragStart);
-  sliderVisible=false; holding=false; deadline={}; view=View::Page;
-  listPage=0; pendingPage=0; selectedMark=-1; lastPaintLevel=-1;
+  if(sliderVisible.exchange(false)) ReaderShell::retireBrightnessInput();
+  brightness.cancel(); deadline={}; view=View::Page;
+  listPage=0; pendingPage=0; selectedMark=-1;
   message.clear(); keyboard.clear(); type.close();
 }
 void ReaderOverlay::restartTimer() {deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);}
 unsigned ReaderOverlay::waitMs() const {
-  if(holding || (view!=View::Tools && view!=View::Light)) return 15000;
+  if(brightness.held() || (view!=View::Tools && view!=View::Light)) return 15000;
   auto remain=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-std::chrono::steady_clock::now()).count();
   return unsigned(std::clamp<int64_t>(remain+1,1,4000));
 }
 void ReaderOverlay::expire() {
-  if(!holding && (view==View::Tools||view==View::Light) && std::chrono::steady_clock::now()>=deadline) dismiss();
+  if(!brightness.held() && (view==View::Tools||view==View::Light) && std::chrono::steady_clock::now()>=deadline) dismiss();
 }
 void ReaderOverlay::dismiss() {
   bool overlay=view==View::Tools||view==View::Light;
@@ -73,7 +73,8 @@ void ReaderOverlay::dismiss() {
 }
 void ReaderOverlay::show(View next) {
   bool same=view==next;
-  view=next; holding=false; sliderVisible=view==View::Light;
+  if(view==View::Light && next!=view) {ReaderShell::retireBrightnessInput();brightness.cancel();}
+  view=next; sliderVisible=view==View::Light;
   message.clear();
   if(next==View::Tools || next==View::Light) {drawTools();restartTimer();return;}
   deadline={};
@@ -103,22 +104,21 @@ void ReaderOverlay::drawTools() {
   if(view==View::Light) {
     box(*p,393,680,335,93,true);
     slider(*p,411,726,294,light());
-    lastPaintLevel=light();
   }
   p->paint(false,true);
 }
-void ReaderOverlay::setLight(int px,bool commit) {
+void ReaderOverlay::finishLight(int px) {
   using namespace ReaderShell;
-  int level=std::clamp(((designX(px)-411)*63+147)/294,0,63);
-  if(level!=light()) light(level);
-  if(level!=lastPaintLevel) {
-    auto p=Page::Make(appFonts);
-    p->start(Page::Format{});
+  const auto result=brightness.finish(px,411,294);
+  if(result==BrightnessDrag::Result::Unchanged) return;
+  auto p=Page::Make(appFonts);p->start(Page::Format{});
+  if(result==BrightnessDrag::Result::Failed) {
+    box(*p,393,622,335,56,true);text(*p,"Could not save brightness",407,659,307,8);
+  } else {
     p->clearRegion(Dim(x(299),y(24)),Pos(x(408),y(718)));
-    slider(*p,411,726,294,level);
-    p->paint(false,true);lastPaintLevel=level;
+    slider(*p,411,726,294,light());
   }
-  if(commit && !commitLight()) message="Could not save brightness";
+  p->paint(false,true);
 }
 void ReaderOverlay::drawMenu() {
   using namespace ReaderShell;
@@ -192,14 +192,13 @@ bool ReaderOverlay::input(const EventMgr::Event &e) {
     show(View::Tools);return true;
   }
   if(view==View::Tools || view==View::Light) {
-    if(view==View::Light && (e.kind==Kind::SLIDER_DOWN || e.kind==Kind::SLIDER_MOVE ||
-         e.kind==Kind::SLIDER_UP || e.kind==Kind::SLIDER_CANCEL)) {
-      if(e.kind==Kind::SLIDER_DOWN) {holding=wantsSlider(e.x,e.y);if(holding) {dragStart=light();setLight(e.x,false);}}
-      else if(holding && e.kind==Kind::SLIDER_MOVE) setLight(e.x,false);
-      else if(holding) {
-        if(e.kind==Kind::SLIDER_UP) setLight(e.x,true);
-        else {light(dragStart);drawTools();}
-        holding=false;restartTimer();
+    if(e.kind>=Kind::SLIDER_DOWN && e.kind<=Kind::SLIDER_CANCEL) {
+      if(view!=View::Light) return true;
+      if(e.kind==Kind::SLIDER_DOWN) {if(wantsSlider(e.x,e.y)) brightness.begin(px,411,294);}
+      else if(e.kind==Kind::SLIDER_MOVE) brightness.move(px,411,294);
+      else if(brightness.held()) {
+        if(e.kind==Kind::SLIDER_UP) finishLight(px);else brightness.cancel();
+        restartTimer();
       }
       return true;
     }
@@ -213,7 +212,7 @@ bool ReaderOverlay::input(const EventMgr::Event &e) {
       return true;
     }
     restartTimer();
-    if(view==View::Light && wantsSlider(e.x,e.y)) {setLight(e.x,true);return true;}
+    if(view==View::Light && wantsSlider(e.x,e.y)) {brightness.begin(px,411,294);finishLight(px);return true;}
     if(px>=30 && px<728 && py>=824 && py<947) {
       int tool=std::clamp((px-30)*5/698,0,4);
       switch(tool) {

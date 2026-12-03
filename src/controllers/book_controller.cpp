@@ -19,6 +19,7 @@
 #include <cstring>
 #if INKPLATE_6PLUS || TOUCH_TRIAL
 #include "controllers/reader_overlay.hpp"
+#include "viewers/reader_shell.hpp"
 #endif
 #include <sys/stat.h>
 
@@ -130,6 +131,12 @@ bool BookController::persist(EditionState::Record candidate) {
 void BookController::showFailure(const char *reason) {
   showingError = true;
   MsgViewer::show(MsgViewer::MsgType::ALERT, true, false, "Reading position", "%s", reason);
+  finishedWork();
+}
+void BookController::finishedWork() {
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  foregroundWork.reset();
+#endif
 }
 bool BookController::prepare(PageId anchor, PageId &mapped) {
   if (!bookViewer || !epub || anchor.itemrefIndex < 0 || anchor.itemrefIndex >= epub->getItemCount() ||
@@ -145,41 +152,66 @@ void BookController::enter() {
   showingError = false;
   if (!epub) return;
   bookViewer = BookViewer::Make(epub->getFonts(),epub->getLanguage());
-  pageLocs.checkForFormatChanges(epub,sourceAnchor.itemrefIndex);
-  PageId probe;
-  if (pageLocs.locateReady(sourceAnchor,probe) == PageLocs::Availability::Waiting) {
-    awaitPage(Pending::Opening,sourceAnchor,0,sourceAnchor.itemrefIndex);
-    return;
-  }
+  if (!bookViewer) { showFailure("Cannot prepare this book. Your saved passage is kept."); return; }
+  const auto priority = sourceAnchor.itemrefIndex < epub->getItemCount() ? sourceAnchor.itemrefIndex : int16_t(0);
+  pageLocs.checkForFormatChanges(epub,priority);
   presentOpen();
 }
-void BookController::presentOpen() {
-  PageId mapped;
-  bool resolved = prepare(sourceAnchor,mapped);
-  if (!resolved && opening && !record.revision && !sourceAnchor.firstPage()) {
-    // An unresolvable legacy anchor does not overwrite the old record or gain a false binding.
-    sourceAnchor = {0,0};
-    resolved = prepare(sourceAnchor,mapped);
+void BookController::openingFailed(bool displayFailed) {
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  if (displayFailed || (opening && record.revision && !sourceAnchor.firstPage())) {
+    recovery=displayFailed ? Recovery::RetryDisplay : Recovery::StartOver;
+    showingError=true;
+    auto p=Page::Make(appFonts);
+    if (p) {
+      p->start(Page::Format{});
+      ReaderShell::text(*p,displayFailed ? "Page could not be displayed" : "Saved passage unavailable",28,139,700,16);
+      ReaderShell::text(*p,"Your saved place is unchanged.",28,265,700,11);
+      if (!displayFailed) ReaderShell::text(*p,"Read from start saves a new place.",28,309,700,11);
+      ReaderShell::button(*p,"Back to Library",28,886,338,86);
+      ReaderShell::button(*p,displayFailed ? "Retry" : "Read from start",392,886,338,86,true);
+      p->paint();
+      finishedWork();
+      return;
+    }
+    recovery=Recovery::None;
   }
-  if (!resolved) { showFailure("This passage could not be prepared. Tap to return."); return; }
+#else
+  (void)displayFailed;
+#endif
+  showFailure("This passage could not be prepared. Tap to return.");
+}
+void BookController::presentOpen(bool allowWait) {
+  PageId mapped;
+  int16_t wanted=sourceAnchor.itemrefIndex;
+  auto availability=pageLocs.locateForOpen(sourceAnchor,mapped,wanted);
+  if (availability==PageLocs::Availability::Missing && opening && !record.revision && !sourceAnchor.firstPage()) {
+    sourceAnchor = {0,0};
+    availability=pageLocs.locateForOpen(sourceAnchor,mapped,wanted);
+  }
+  if (availability==PageLocs::Availability::Waiting && allowWait) {awaitPage(Pending::Opening,sourceAnchor,0,wanted);return;}
+  if (availability!=PageLocs::Availability::Ready || !bookViewer->preparePage(mapped,epub)) {openingFailed();return;}
+  if (!bookViewer->displayPage(mapped)) {openingFailed(true);return;}
   currentPageId = mapped;
   auto next = record;
   next.anchor = {sourceAnchor.itemrefIndex,sourceAnchor.offset};
   bool saved = true;
-  if (opening) {
+  const bool opened = opening;
+  if (opened) {
     saved = EditionState::nextRecent(ReaderPaths::root(),next.recent) && persist(std::move(next));
     opening = false;
-#if INKPLATE_6PLUS || TOUCH_TRIAL
-    if (saved) booksDirController.readingStarted();
-#endif
   } else if (!(next.anchor == record.anchor)) {
     saved = persist(std::move(next));
   }
-  bookViewer->displayPage(currentPageId);
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  if (saved && opened) booksDirController.readingStarted();
+#endif
   if (!saved) showFailure("The card could not save this position. Check available storage and try again.");
+  finishedWork();
 }
 
 void BookController::leave(bool sleeping) {
+  finishedWork();
   pending = Pending::None;
   if (styleEdit) {
     if (styleEdit->scope == ReadingScope::All)
@@ -196,10 +228,19 @@ void BookController::leave(bool sleeping) {
 }
 
 bool BookController::openBook(const HimemString &title, const HimemString &path, const PageId &legacy) {
+  if (openEdition(title,path,legacy,{}) == OpenResult::Opened) return true;
+  MsgViewer::show(MsgViewer::MsgType::ALERT,true,true,"Cannot open book","Check the EPUB and the microSD card.");
+  return false;
+}
+BookController::OpenResult BookController::openEdition(const HimemString &title,const HimemString &path,
+                                                     const PageId &legacy,std::string_view expectedEdition) {
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  ReaderBusy::Scope busy(ReaderBusy::Action::Opening);
+#endif
   const std::string bytes = Opds::fileDigest(path.c_str());
-  if (!EditionState::validDigest(bytes)) {
-    MsgViewer::show(MsgViewer::MsgType::ALERT,true,true,"Cannot read book","Check the EPUB and the microSD card.");
-    return false;
+  if (!EditionState::validDigest(bytes) || (!expectedEdition.empty() && bytes != expectedEdition)) {
+    if (!expectedEdition.empty()) return OpenResult::MissingEdition;
+    return OpenResult::Unreadable;
   }
   const std::string basename = basenameOf(path.c_str());
   auto saved = EditionState::lookup(ReaderPaths::root(),bytes);
@@ -230,17 +271,20 @@ bool BookController::openBook(const HimemString &title, const HimemString &path,
     reuse = !std::memcmp(&old,epub->getBookFormatParams(),sizeof(old));
   }
   if (!reuse) {
+#if !(INKPLATE_6PLUS || TOUCH_TRIAL)
     MsgViewer::show(MsgViewer::MsgType::BOOK,false,false,"Loading a book","Opening %s.",title.c_str());
+#else
+    (void)title;
+#endif
     pageLocs.stopControlTask();
-    if (pageLocs.isRunning()) return false;
+    if (pageLocs.isRunning()) return OpenResult::Unreadable;
     bookParamController.becomeOwnerOfBook(nullptr);
     epub.reset();
     epub = EPub::Make();
     if (epub) epub->bindEdition(bytes,next.overrides,next.fontFamily);
     if (!epub || !epub->open(path) || epub->getItemCount() < 1) {
       epub.reset();
-      MsgViewer::show(MsgViewer::MsgType::ALERT,true,true,"Cannot open book","Check the EPUB file and try again.");
-      return false;
+      return OpenResult::Unreadable;
     }
     if (next.anchor.spine >= epub->getItemCount() && !saved) next.anchor = {};
     if (migrate && next.anchor.offset > 0 && !HTMLInterpreter::translateLegacy(epub,next.anchor,oldPictureSetting(path,epub->getBookFormatParams()->showPictures))) {
@@ -249,7 +293,8 @@ bool BookController::openBook(const HimemString &title, const HimemString &path,
     warmLayoutChanged = false;
     openedShelfRevision = booksDir.getRevision();
     openedResolution = screen.getPixelResolution();
-    pageLocs.startNewDocument(epub,next.anchor.spine);
+    const auto priority = next.anchor.spine < epub->getItemCount() ? next.anchor.spine : int16_t(0);
+    pageLocs.startNewDocument(epub,priority);
   }
   pending = Pending::None;
   digest = bytes;
@@ -257,8 +302,12 @@ bool BookController::openBook(const HimemString &title, const HimemString &path,
   record = std::move(next);
   sourceAnchor = {record.anchor.spine,record.anchor.offset};
   opening = true;
-  showingError = false;
-  return true;
+  recovery=Recovery::None;
+  showingError=false;
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  if (!foregroundWork) foregroundWork.emplace(ReaderBusy::Action::Opening);
+#endif
+  return OpenResult::Opened;
 }
 
 void BookController::redrawCurrent(bool partial) {
@@ -289,8 +338,7 @@ bool BookController::paintSleep(bool cover) {
   if (!viewer) return false;
   if (cover) return viewer->paintCover(epub);
   if (!viewer->preparePage(currentPageId,epub)) return false;
-  viewer->displayPage(currentPageId);
-  return true;
+  return viewer->displayPage(currentPageId);
 }
 bool BookController::goTo(PageId anchor) {
   PageId mapped;
@@ -299,6 +347,10 @@ bool BookController::goTo(PageId anchor) {
     return true;
   }
   if (!prepare(anchor,mapped)) return false;
+  if (!bookViewer->displayPage(mapped)) {
+    showFailure("The screen could not display that page. Tap to return to your saved passage.");
+    return false;
+  }
   if (!(anchor == sourceAnchor) || !record.revision) {
     auto next = record;
     next.anchor = {anchor.itemrefIndex,anchor.offset};
@@ -309,7 +361,6 @@ bool BookController::goTo(PageId anchor) {
   }
   currentPageId = mapped;
   sourceAnchor = anchor;
-  bookViewer->displayPage(currentPageId);
   return true;
 }
 int BookController::pageNumber() {
@@ -344,26 +395,34 @@ void BookController::awaitPage(Pending kind, PageId anchor, int steps, int16_t s
   pendingSteps = steps;
   pendingSince = std::chrono::steady_clock::now();
   pageLocs.prioritize(spine);
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  if (!foregroundWork) foregroundWork.emplace(kind==Pending::Opening ? ReaderBusy::Action::Opening : ReaderBusy::Action::Layout);
+#else
   MsgViewer::show(MsgViewer::MsgType::BOOK,false,false,"Preparing passage","Tap to cancel.");
+#endif
 }
 void BookController::pollPreparation() {
   if (pending == Pending::None || !epub || !bookViewer) return;
   PageId mapped;
   int16_t wanted = pendingAnchor.itemrefIndex;
-  auto ready = pending == Pending::Turn ? pageLocs.turnReady(pendingAnchor,pendingSteps,mapped,wanted)
-                                        : pageLocs.locateReady(pendingAnchor,mapped);
+  auto ready = pending==Pending::Opening ? pageLocs.locateForOpen(pendingAnchor,mapped,wanted) :
+               pending==Pending::Turn ? pageLocs.turnReady(pendingAnchor,pendingSteps,mapped,wanted) :
+                                        pageLocs.locateReady(pendingAnchor,mapped);
+  const bool timedOut=ready==PageLocs::Availability::Waiting &&
+                      std::chrono::steady_clock::now()-pendingSince>=std::chrono::seconds(60);
   if (ready == PageLocs::Availability::Waiting) {
-    if (std::chrono::steady_clock::now() - pendingSince < std::chrono::seconds(60)) return;
+    if (!timedOut) return;
     ready = PageLocs::Availability::Missing;
   }
   const auto action = pending;
   pending = Pending::None;
-  if (action == Pending::Opening) { presentOpen(); return; }
+  if (action == Pending::Opening) { presentOpen(!timedOut); return; }
   if (action == Pending::Reflow) {
     if (ready != PageLocs::Availability::Ready || !finishStyle()) {
       rollbackStyle();
       showFailure("The reading style could not be applied. Your previous settings and passage are retained.");
     }
+    if (!pendingPreparation()) finishedWork();
     return;
   }
   if (ready != PageLocs::Availability::Ready) { showFailure("This passage could not be prepared."); return; }
@@ -372,6 +431,7 @@ void BookController::pollPreparation() {
   } else if (!goTo(action == Pending::Move ? pendingAnchor : mapped) && !showingError) {
     showFailure("This passage could not be prepared.");
   }
+  if (!pendingPreparation()) finishedWork();
 }
 std::vector<PageId> BookController::bookmarks() const {
   std::vector<PageId> result;
@@ -444,9 +504,9 @@ void BookController::rollbackStyle() {
 bool BookController::finishStyle() {
   PageId mapped;
   if (!prepare(sourceAnchor,mapped)) { LOG_W("Unable to render the requested reading style"); return false; }
+  if (!bookViewer->displayPage(mapped)) return false;
   if (!commitStyle()) { LOG_W("Unable to save the requested reading style"); return false; }
   currentPageId = mapped;
-  bookViewer->displayPage(currentPageId);
   return true;
 }
 
@@ -477,6 +537,9 @@ bool BookController::applyReadingStyle(const ReadingStyle &s, ReadingScope scope
   if (styleEdit || pendingPreparation()) { LOG_W("A reading style or navigation request is already pending"); return false; }
   if (scope != ReadingScope::Defaults && (!EditionState::validStyle(s,false) || familyName(s.font).empty())) return false;
   if (scope != ReadingScope::All && (!epub || !bookViewer)) return false;
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  ReaderBusy::Scope busy(ReaderBusy::Action::Layout);
+#endif
   const auto prior = readingStyle();
   HimemString previousFamily;
   config.get(Config::Ident::READING_FONT_FAMILY,previousFamily);
@@ -515,15 +578,31 @@ bool BookController::applyReadingStyle(const ReadingStyle &s, ReadingScope scope
 void BookController::inputEvent(const EventMgr::Event &event) {
   if (pending != Pending::None) {
     if (event.kind == EventMgr::EventKind::NONE) { pollPreparation(); return; }
+#if !(INKPLATE_6PLUS || TOUCH_TRIAL)
     const auto action = pending;
     pending = Pending::None;
     if (action == Pending::Opening) appController.setController(AppController::Ctrl::DIR);
     else if (action == Pending::Reflow && styleEdit) rollbackStyle();
     else if (action == Pending::Reflow) appController.setController(AppController::Ctrl::DIR);
     else redrawCurrent();
+#endif
     return;
   }
   if (showingError) {
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+    if (recovery!=Recovery::None) {
+      const int x=ReaderShell::designX(event.x),y=ReaderShell::designY(event.y);
+      if(event.kind!=EventMgr::EventKind::TAP || y<886 || y>=972) return;
+      if(x>=28 && x<366) {recovery=Recovery::None;appController.setController(AppController::Ctrl::DIR);}
+      else if(x>=392 && x<730) {
+        if (recovery==Recovery::StartOver) sourceAnchor={0,0};
+        recovery=Recovery::None;showingError=false;
+        if (!foregroundWork) foregroundWork.emplace(ReaderBusy::Action::Opening);
+        presentOpen();
+      }
+      return;
+    }
+#endif
     if (event.kind != EventMgr::EventKind::NONE) {
       showingError = false;
       if (opening || !record.revision) appController.setController(AppController::Ctrl::DIR);

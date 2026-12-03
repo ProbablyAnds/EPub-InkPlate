@@ -5,6 +5,7 @@
 #include "controllers/books_dir_controller.hpp"
 #include "controllers/device_pages.hpp"
 #include "models/page_locs.hpp"
+#include "helpers/reader_busy.hpp"
 #include "config.hpp"
 #if INKPLATE_6PLUS
 #include "controllers/catalog_controller.hpp"
@@ -43,7 +44,7 @@ bool online() {
 }
 }
 void ReaderSettings::go(View next) {
-  view=next;notice.clear();holding=false;sliderZone=0;
+  retireSlider();view=next;notice.clear();
   if(appController.current()!=AppController::Ctrl::SETTINGS) appController.setController(AppController::Ctrl::SETTINGS);
   else enter();
 }
@@ -55,8 +56,11 @@ void ReaderSettings::enter() {
   else draw();
 }
 void ReaderSettings::leave(bool) {
-  if(holding) ReaderShell::light(dragStart);
-  sliderZone=0;holding=false;type.close();
+  retireSlider();type.close();
+}
+void ReaderSettings::retireSlider() {
+  if(sliderZone.exchange(0)) ReaderShell::retireBrightnessInput();
+  brightness.cancel();
 }
 void ReaderSettings::restoreDrawer() {
 #if !INKPLATE_6PLUS
@@ -70,7 +74,7 @@ void ReaderSettings::afterTransition() {
   }
 }
 void ReaderSettings::close() {
-  sliderZone=0;holding=false;
+  retireSlider();
   switch(caller) {
   case ReaderShell::Tab::Library: appController.setController(AppController::Ctrl::DIR);break;
   case ReaderShell::Tab::Storage: devicePages.open(DevicePages::View::Storage);break;
@@ -98,13 +102,17 @@ bool ReaderSettings::wantsSlider(uint16_t sx,uint16_t sy) const {
   int px=ReaderShell::designX(sx),py=ReaderShell::designY(sy);
   return zone==1 ? px>=310 && px<=651 && py>=438 && py<537 : px>=28 && px<=730 && py>=177 && py<277;
 }
-void ReaderSettings::slider(int px,bool commit) {
+void ReaderSettings::finishSlider(int px) {
+  const bool drawer=view==View::Drawer;
+  const auto result=brightness.finish(px,drawer?327:28,drawer?311:701);
+  if(result==ReaderShell::BrightnessDrag::Result::Failed) {notice="Could not save brightness.";draw();}
+  else if(result==ReaderShell::BrightnessDrag::Result::Saved) paintSlider();
+}
+void ReaderSettings::paintSlider() {
   using namespace ReaderShell;
   int left=view==View::Drawer?327:28, width=view==View::Drawer?311:701;
-  int level=std::clamp(((px-left)*63+width/2)/width,0,63);
-  if(light()!=level) light(level);
-  if(commit && !commitLight()) notice="Could not save brightness.";
-  // Only repaint the rail and its numerical value while the thumb is captured.
+  const int level=light();
+  // The lamp previews continuously. The e-paper rail and percentage settle once at lift.
   auto p=Page::Make(appFonts);p->start(Page::Format{});
   int top=view==View::Drawer?486:225;
   p->clearRegion(Dim(x(width+5),y(24)),Pos(x(left-2),y(top-12)));
@@ -123,10 +131,9 @@ void ReaderSettings::rotate(bool portrait) {
 }
 void ReaderSettings::draw() {
   using namespace ReaderShell;
-  sliderZone=0;
+  sliderZone=view==View::Drawer?1:(view==View::Display && !second?2:0);
   auto p=Page::Make(appFonts);p->start(Page::Format{});
   if(view==View::Drawer) {
-    sliderZone=1;
     // Keep the left edge and fixed navigation of the originating framebuffer exposed.
     box(*p,205,45,553,889,true);
     text(*p,"Settings",230,119,405,15);text(*p,"×",694,119,42,14);
@@ -164,7 +171,7 @@ void ReaderSettings::draw() {
   } else if(view==View::Display) {
     title(*p,"Display");
     if(!second) {
-      sliderZone=2;section(*p,"Frontlight",128);ReaderShell::slider(*p,28,225,701,light());
+      section(*p,"Frontlight",128);ReaderShell::slider(*p,28,225,701,light());
       center(*p,std::to_string((light()*100+31)/63)+"%",379,307,9);
       section(*p,"Orientation",335);
       bool portrait=screen.getOrientation()==Screen::Orientation::RIGHT || screen.getOrientation()==Screen::Orientation::LEFT;
@@ -207,18 +214,17 @@ void ReaderSettings::inputEvent(const EventMgr::Event &e) {
   using namespace ReaderShell;
   int px=designX(e.x),py=designY(e.y);
   if(view==View::Type) {if(type.input(e)) {if(fromDrawer) restoreDrawer();else go(View::All);}return;}
-  if(e.kind==Kind::SLIDER_DOWN) {holding=wantsSlider(e.x,e.y);if(holding) {dragStart=light();slider(px,false);}return;}
-  if(e.kind==Kind::SLIDER_MOVE) {if(holding) slider(px,false);return;}
-  if(e.kind==Kind::SLIDER_UP || e.kind==Kind::SLIDER_CANCEL) {
-    if(holding && e.kind==Kind::SLIDER_UP) slider(px,true);
-    else if(holding) {light(dragStart);draw();}
-    holding=false;return;
-  }
+  const int left=view==View::Drawer?327:28,width=view==View::Drawer?311:701;
+  if(e.kind==Kind::SLIDER_DOWN) {if(wantsSlider(e.x,e.y)) brightness.begin(px,left,width);return;}
+  if(e.kind==Kind::SLIDER_MOVE) {brightness.move(px,left,width);return;}
+  if(e.kind==Kind::SLIDER_UP) {finishSlider(px);return;}
+  if(e.kind==Kind::SLIDER_CANCEL) {brightness.cancel();return;}
   if(e.kind==Kind::SWIPE_LEFT || e.kind==Kind::SWIPE_RIGHT) {
-    if(view==View::Display) {second=e.kind==Kind::SWIPE_LEFT;draw();}return;
+    if(view==View::Display && second!=(e.kind==Kind::SWIPE_LEFT)) {retireSlider();second=!second;draw();}return;
   }
   if(e.kind!=Kind::TAP) return;
-  if(wantsSlider(e.x,e.y)) {slider(px,true);return;}
+  if(wantsSlider(e.x,e.y)) {brightness.begin(px,left,width);finishSlider(px);return;}
+  if(brightness.held()) {brightness.cancel();retireBrightnessInput();}
   if(view==View::HostOnline) {if(tapMainNav(e,Tab::Online)) return;notice="Network hardware is unavailable in this simulator.";draw();return;}
   if(view==View::HostNetwork) {if(py<128) all();return;}
   if(view==View::Drawer) {
@@ -227,10 +233,13 @@ void ReaderSettings::inputEvent(const EventMgr::Event &e) {
       int tile=(py<260?0:2)+(px>=481?1:0);
       if(tile==0) network(false);
       if(tile==1) {second=false;fromDrawer=true;go(View::Display);}
-      if(tile==2) {screen.forceFullUpdate();close();}
+      if(tile==2) {ReaderBusy::Scope wait(ReaderBusy::Action::Refresh);screen.forceFullUpdate();close();appController.finishTransitions();}
       if(tile==3) {second=false;fromDrawer=true;go(View::Display);}
     } else if(py>=438 && py<534) {
-      light(light()+(px<328?-6:6));if(!commitLight()) notice="Could not save brightness.";draw();
+      const int old=light(),target=std::clamp(old+(px<328?-6:6),0,63);
+      if(old==target) return;
+      light(target);
+      if(commitLight()) paintSlider();else {light(old);notice="Could not save brightness.";draw();}
     } else if(py>=638 && py<926) {
       switch((py-638)/72) {
       case 0: fromDrawer=true;go(View::Type);break;
@@ -258,20 +267,30 @@ void ReaderSettings::inputEvent(const EventMgr::Event &e) {
     case 5: devicePages.open(DevicePages::View::System,true);break;
     }
   } else if(view==View::Display) {
-    if(py>=910) {second=px>=379;draw();return;}
+    if(py>=910) {if(second!=(px>=379)) {retireSlider();second=!second;draw();}return;}
     if(second) {
       if(py>=208 && py<303) {
         if(save(Config::Ident::CLEAN_EVERY_PAGE,px>=379)) screen.setCleanEveryPage(px>=379);
         else notice="Could not save the cleaning interval.";
-      } else if(py>=333 && py<425) screen.forceFullUpdate();
+      } else if(py>=333 && py<425) {
+        ReaderBusy::Scope wait(ReaderBusy::Action::Refresh);screen.forceFullUpdate();draw();return;
+      }
       else if(py>=457 && py<565) {go(View::Status);return;}
-    } else if(py>=385 && py<478) rotate(px<379);
+      else return;
+    } else if(py>=385 && py<478) {
+      bool portrait=screen.getOrientation()==Screen::Orientation::LEFT || screen.getOrientation()==Screen::Orientation::RIGHT;
+      if(portrait==(px<379)) return;
+      ReaderBusy::Scope wait(ReaderBusy::Action::Orientation);retireSlider();rotate(px<379);draw();return;
+    }
     else if(py>=590 && py<692) {
       auto quality=px<379?Screen::PixelResolution::ONE_BIT:Screen::PixelResolution::THREE_BITS;
+      if(screen.getPixelResolution()==quality) return;
+      ReaderBusy::Scope wait(ReaderBusy::Action::Display);
       if(save(Config::Ident::PIXEL_RESOLUTION,int8_t(quality))) {
         appFonts.clearGlyphCaches();screen.setPixelResolution(quality);screen.forceFullUpdate();
       } else notice="Could not save rendering quality.";
-    }
+      draw();return;
+    } else return;
     draw();
   } else if(view==View::Status) {
     bool ok=true;

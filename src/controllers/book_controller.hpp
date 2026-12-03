@@ -10,6 +10,9 @@
 #include "models/edition_state.hpp"
 #include "models/page_locs.hpp"
 #include "viewers/book_viewer.hpp"
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+#include "helpers/reader_busy.hpp"
+#endif
 
 class BookController {
 public:
@@ -23,6 +26,9 @@ public:
   auto leave(bool goingToDeepSleep = false) -> void;
   bool openBook(const HimemString &bookTitle, const HimemString &bookFilename,
                 const PageId &pageId);
+  enum class OpenResult { Opened, MissingEdition, Unreadable };
+  OpenResult openEdition(const HimemString &title,const HimemString &path,const PageId &legacy,
+                         std::string_view expectedEdition);
   // void put_str(const char *str, int xpos, int ypos);
 
   int currentFontSize() const { return epub ? epub->getBookFormatParams()->fontSize : -1; }
@@ -35,6 +41,9 @@ public:
   void redrawCurrent(bool partial = false);
   bool checkpoint();
   bool pendingPreparation() const { return pending != Pending::None; }
+  bool hasRenderedPassage() const {
+    return !opening && !showingError && !pendingPreparation() && bookViewer && bookViewer->hasPresentedPage();
+  }
   void pollPreparation();
   bool loadContents();
   bool paintSleep(bool cover);
@@ -66,7 +75,13 @@ private:
   PageId sourceAnchor{0, 0};
   EditionState::Record record;
   std::string digest, openedFilename;
+  enum class Recovery { None, StartOver, RetryDisplay };
+  Recovery recovery{Recovery::None};
   bool opening{}, showingError{}, warmLayoutChanged{};
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  std::optional<ReaderBusy::Scope> foregroundWork;
+#endif
+  void finishedWork();
   struct StyleEdit {
     ReadingScope scope;
     ReadingStyle previousDefaults, overrides;
@@ -83,7 +98,8 @@ private:
   int pendingSteps{};
   std::chrono::steady_clock::time_point pendingSince;
   void awaitPage(Pending kind, PageId anchor, int steps, int16_t spine);
-  void presentOpen();
+  void presentOpen(bool allowWait=true);
+  void openingFailed(bool displayFailed=false);
 
   BookViewerPtr bookViewer{nullptr};
   bool persist(EditionState::Record candidate);

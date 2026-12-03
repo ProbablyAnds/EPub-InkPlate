@@ -197,11 +197,11 @@ const char *advertisedSearch(const Transfer &get, const Feed &page, std::string 
   return pattern.empty() ? "This catalog search is unsupported." : nullptr;
 }
 bool findPublication(const Storage &s, const std::string &profile, const std::string &id, std::string &name,
-                     std::string &checksum, bool *duplicate, const Cancel &cancel) {
-  return findByIdentity(s, digestText(profile + '\0' + id), name, checksum, duplicate, cancel);
+                     std::string &checksum, bool *duplicate, const Cancel &cancel, const std::function<void()> &checking) {
+  return findByIdentity(s, digestText(profile + '\0' + id), name, checksum, duplicate, cancel, checking);
 }
 bool findByIdentity(const Storage &s, const std::string &identity, std::string &name, std::string &checksum,
-                    bool *duplicate, const Cancel &cancel) {
+                    bool *duplicate, const Cancel &cancel, const std::function<void()> &checking) {
   const auto dir = s.root + "/rr-import-v1";
   if (identity.size() != 64 || identity.find_first_not_of("0123456789abcdef") != identity.npos ||
       readRecord(dir + "/format") != "RibbitReader imports 1\n")
@@ -215,6 +215,8 @@ bool findByIdentity(const Storage &s, const std::string &identity, std::string &
     bool alias = record.starts_with("2 " + identity + " ");
     if (!matchesRecord(record, identity))
       continue;
+    if (checking)
+      checking();
     auto wanted = record.substr(prefix.size());
     auto candidate = stem + ".epub";
     if (fileDigest(s.books + "/" + candidate, cancel) != wanted)

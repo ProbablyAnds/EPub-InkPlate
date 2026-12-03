@@ -237,7 +237,8 @@ auto BookViewer::buildPageAt(const PageId &pageId, EPubPtr &epub) -> bool {
   return built;
 }
 
-auto BookViewer::displayPage(const PageId &pageId, bool partial) -> void {
+bool BookViewer::displayPage(const PageId &pageId, bool partial) {
+  if (!page || !(current_page_id==pageId)) return false;
   // page->putRounded(Dim(Screen::getWidth() - 2, Screen::getHeight() - 2), Pos(1, 1));
 #if INKPLATE_6PLUS || TOUCH_TRIAL
   int number = pageLocs.getPageNbr(pageId);
@@ -252,14 +253,27 @@ auto BookViewer::displayPage(const PageId &pageId, bool partial) -> void {
 #else
   ScreenBottom::show(page, pageLocs.getPageNbr(pageId), pageLocs.getPageCountOrPercent());
 #endif
-  page->paint(true, partial);
-  presented = true;
+  return paintPrepared(partial);
+}
+
+bool BookViewer::paintPrepared(bool partial) {
+#if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+  const auto full=screen.completedFullUpdates(),fast=screen.completedPartialUpdates();
+#endif
+  page->paint(true,partial);
+#if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+  // A no-op paint can leave the result of the preceding waveform in Screen.
+  presented=screen.lastUpdateSucceeded() &&
+            (screen.completedFullUpdates()!=full || screen.completedPartialUpdates()!=fast);
+#else
+  presented=true;
+#endif
+  return presented;
 }
 
 bool BookViewer::repaint(const PageId &id, bool partial) {
   if (!presented || !page || !(id == current_page_id)) return false;
-  page->paint(true,partial);
-  return true;
+  return paintPrepared(partial);
 }
 
 auto BookViewer::preparePage(const PageId &pageId, EPubPtr &epub) -> bool {
@@ -282,5 +296,10 @@ bool BookViewer::paintCover(EPubPtr &epub) {
   if (!name || !*name || !recreatePage(epub)) return false;
   HimemString file(name);
   auto picture = epub->getPicture(file, true);
-  return picture && picture->getDim().width && picture->getDim().height && page->showCover(picture);
+  if (!picture || !picture->getDim().width || !picture->getDim().height || !page->showCover(picture)) return false;
+#if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+  return screen.lastUpdateSucceeded();
+#else
+  return true;
+#endif
 }

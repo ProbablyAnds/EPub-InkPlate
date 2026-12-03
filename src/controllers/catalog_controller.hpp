@@ -4,6 +4,8 @@
 #include "controllers/catalog_profile.hpp"
 #include "models/catalog_queue.hpp"
 #include "controllers/wifi.hpp"
+#include "helpers/reader_busy.hpp"
+#include <optional>
 #include "viewers/keyboard_viewer.hpp"
 
 class CatalogController {
@@ -133,6 +135,7 @@ private:
   Opds::Feed feed, parentFeed;
   bool parentCached = false;
   CatalogQueue::Journal queue;
+  std::optional<ReaderBusy::Modal> progressBoundary;
   Location current{}, retryLocation{};
   CatalogQueue::Item repairItem{};
   std::vector<Location> history;

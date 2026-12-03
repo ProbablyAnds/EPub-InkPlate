@@ -17,6 +17,7 @@
 #include "controllers/device_pages.hpp"
 #include "controllers/reader_settings.hpp"
 #include "controllers/reader_overlay.hpp"
+#include "helpers/reader_busy.hpp"
 #endif
 
 #if INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK
@@ -178,8 +179,14 @@ auto AppController::launch() -> void {
 }
 
 auto AppController::inputEvent(const EventMgr::Event &event) -> void {
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  const bool contact = event.kind != EventMgr::EventKind::NONE && event.kind != EventMgr::EventKind::WAKEUP_BUTTON;
+  if (contact && ReaderBusy::active()) return;
+  const auto beforeLaunch = ReaderBusy::generation();
+#endif
   if (nextCtrl != Ctrl::NONE) { launch(); }
   #if INKPLATE_6PLUS || TOUCH_TRIAL
+    if (contact && (ReaderBusy::active() || ReaderBusy::generation() != beforeLaunch)) return;
     if(currentCtrl==Ctrl::BOOK) readerOverlay.expire();
   #endif
   #if INKPLATE_6PLUS && EPUB_INKPLATE_BUILD
@@ -196,10 +203,9 @@ auto AppController::inputEvent(const EventMgr::Event &event) -> void {
       return;
     }
 #if INKPLATE_6PLUS
-    // All reader contacts are owned by its visible layer, including gestures.
-    if (currentCtrl == Ctrl::BOOK && readerOverlay.visible() &&
-        (event.kind == EventMgr::EventKind::PINCH_ENLARGE || event.kind == EventMgr::EventKind::PINCH_REDUCE)) return;
-#endif
+    // Only the displayed brightness controls own the lamp on the original 6PLUS.
+    if(event.kind==EventMgr::EventKind::PINCH_ENLARGE || event.kind==EventMgr::EventKind::PINCH_REDUCE) return;
+#else
     if (event.kind == EventMgr::EventKind::PINCH_ENLARGE) {
       backLit.adjust(event.dist);
       return;
@@ -207,6 +213,7 @@ auto AppController::inputEvent(const EventMgr::Event &event) -> void {
       backLit.adjust(-event.dist);
       return;
     }
+#endif
   #endif
 
   switch (currentCtrl) {

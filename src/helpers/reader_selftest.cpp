@@ -1,6 +1,9 @@
 #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
 
 #include "helpers/reader_selftest.hpp"
+#include "helpers/reader_busy.hpp"
+#include "controllers/original_touch.hpp"
+#include "controllers/reader_settings.hpp"
 #include "helpers/original_6plus_setup.hpp"
 #include "controllers/app_controller.hpp"
 #include "controllers/back_lit.hpp"
@@ -49,10 +52,11 @@
 
 #include "../../test/ribbit_network_probe.hpp"
 #include "../../test/ribbit_history_probe.hpp"
+#include "../../test/ribbit_resume_probe.hpp"
 
 namespace ReaderSelfTest {
 namespace {
-enum class Mode { Normal, Owner, Legacy, Demo, Start, Missing, Resume, TouchLoop, Network, Downloaded, Storage, Capacity, Sleep, Wake, IdleTimers, IdleWake, IdleSample, Publisher, FontResume, Cleanup };
+enum class Mode { Normal, Owner, OwnerPanel, Legacy, Demo, Start, Missing, Resume, TouchLoop, Network, Downloaded, Storage, Capacity, Sleep, Wake, IdleTimers, IdleWake, IdleSample, Feedback, ResumeUI, Publisher, FontResume, Cleanup };
 Mode mode = Mode::Normal;
 char runId[25]{};
 constexpr uart_port_t port = UART_NUM_0;
@@ -179,7 +183,7 @@ bool cleanup() {
   // The random run directory was created exclusively. Remove only files our
   // local or network tests named. An unknown file causes rmdir to fail closed.
   if (!ownsDirectory()) return false;
-  for (const char *stem : {"rr-a", "rr-b", "rr-upload", "rr-z-qualification", "rr-publisher"}) {
+  for (const char *stem : {"rr-a", "rr-b", "rr-upload", "rr-z-qualification", "rr-publisher", "rr-resume-probe"}) {
     for (const char *ext : {".epub", ".locs", ".locs.bak", ".locs.new", ".pars", ".toc", ".toc.bak", ".toc.new"})
       if (!removeOptional(path(("books/" + std::string(stem) + ext).c_str()))) return false;
   }
@@ -990,6 +994,8 @@ void exerciseTouchLoop() {
   if (xQueueSend(stimulusQueue, &next, 0) != pdTRUE) bootFailure("touch-producer-queue");
 }
 
+#include "../../test/ribbit_feedback_probe.hpp"
+
 bool ownerHasLast = false;
 uint32_t ownerId = 0;
 NVSMgr::NVSData ownerLast{};
@@ -1022,6 +1028,7 @@ void selectBootProfile() {
     if (sscanf(request.c_str(), "RR1 %24[0-9a-f] %11[a-z] %c", runId, command, &extra) == 2 &&
         strlen(runId) == 24) {
       if (!strcmp(command, "owner")) mode = Mode::Owner;
+      else if (!strcmp(command, "ownerpanel")) {mode=Mode::OwnerPanel;verifyDemoBoard=true;}
       else if (!strcmp(command, "legacy")) { mode=Mode::Legacy; verifyDemoBoard=true; }
       else if (!strcmp(command, "demo")) mode = Mode::Demo;
       else if (!strcmp(command, "rearm")) { mode = Mode::Demo; verifyDemoBoard = true; }
@@ -1037,6 +1044,8 @@ void selectBootProfile() {
       else if (!strcmp(command, "downloaded")) mode = Mode::Downloaded;
       else if (!strcmp(command, "publisher")) mode = Mode::Publisher;
       else if (!strcmp(command, "fontresume")) mode = Mode::FontResume;
+      else if (!strcmp(command, "feedback")) mode=Mode::Feedback;
+      else if (!strcmp(command, "resumeui")) mode=Mode::ResumeUI;
       else if (!strcmp(command, "storage")) mode=Mode::Storage;
       else if (!strcmp(command, "capacity")) mode = Mode::Capacity;
       else if (!strcmp(command, "idletimers")) mode = Mode::IdleTimers;
@@ -1046,7 +1055,7 @@ void selectBootProfile() {
     }
   }
   if (mode == Mode::Normal) { releaseSerial(); return; }
-  if (mode != Mode::Owner && mode != Mode::Demo && mode != Mode::Legacy) ReaderPaths::selectFixture(runId);
+  if (mode != Mode::Owner && mode != Mode::OwnerPanel && mode != Mode::Demo && mode != Mode::Legacy) ReaderPaths::selectFixture(runId);
   char digest[65];
   const auto *descriptor = esp_app_get_description();
   for (size_t i = 0; i < 32; ++i)
@@ -1141,6 +1150,7 @@ bool prepareStorage() {
     }
   }
   if (!ownsDirectory()) return false;
+  if (mode == Mode::ResumeUI) { if (const auto *err=ResumeProbe::install()) bootFailure(err); }
   if (mode == Mode::Publisher) receivePublisher();
   if (mode == Mode::Cleanup) {
     // Optional callback removes only catalog fixtures owned by the network test.
@@ -1173,6 +1183,27 @@ void beforeLibrary() {
 
 void loopIteration() {
   if (mode == Mode::TouchLoop) exerciseTouchLoop();
+  if (mode == Mode::ResumeUI) {
+    bool done=false;
+    if (const auto *err=ResumeProbe::tick(done)) bootFailure(err);
+    if (done) {
+      const auto &e=ResumeProbe::evidence;
+      char sample[80];
+      snprintf(sample,sizeof(sample),"%u,%u,%u,%08lx",unsigned(e.rawReports),unsigned(e.acceptedTaps),
+               unsigned(e.waitingScreens),static_cast<unsigned long>(e.frame));
+      event("resumeui-complete","PASS",sample);returnToOwner();
+    }
+  }
+}
+
+void busyPresented() {
+  if (mode==Mode::Feedback && captureWait && !waitFrame && ReaderPaths::fixtureProfile) {
+    const auto *pixels=screen.fixturePortraitPixels();
+    if (!pixels) return;
+    const size_t size=Screen::getWidth()*(Screen::getHeight()/8);
+    waitFrame=static_cast<uint8_t *>(heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    if (waitFrame) memcpy(waitFrame,pixels,size);
+  }
 }
 
 bool shortIdleSample() { return mode==Mode::IdleSample; }
@@ -1256,11 +1287,122 @@ void idleShutdownReturned() {
   if (idlePhase == IdlePhase::TenExpired) bootFailure("idle-auto-sleep");
 }
 
+static void ownerPanelProbe() {
+  if (fixtureProfile() || !radioOff() || ReaderBusy::active()) bootFailure("owner-panel-profile");
+  const auto caller = appController.current();
+  const bool reading = caller == AppController::Ctrl::BOOK;
+  if ((!reading && caller != AppController::Ctrl::DIR) ||
+      (reading && (!bookController.activeBook() || bookController.pendingPreparation())))
+    bootFailure("owner-panel-view");
+
+  const auto saved = backLit.requestedLevel();
+  int8_t pref = 0, prefSaved = 0;
+  uint32_t history = 0x43218765;
+  if (!config.get(Config::Ident::FRONT_LIGHT, &pref) || !config.get(Config::Ident::FRONT_LIGHT_SAVED, &prefSaved) ||
+      !nvsMgr.readingStateFingerprint(history)) bootFailure("owner-panel-baseline");
+  const auto logical = bookController.logicalAnchor();
+  const auto page = bookController.getCurrentPageId();
+  const std::string digest = reading ? bookController.activeBook()->getEditionDigest() : "";
+  const auto journal = EditionState::lookup(ReaderPaths::root(), digest);
+  if (reading && !journal) bootFailure("owner-panel-passage");
+  ShelfContext::State shelf;
+  const bool hadShelf = ShelfContext::load(ReaderPaths::root(), shelf);
+  const bool mono = screen.getPixelResolution() == Screen::PixelResolution::ONE_BIT;
+
+  auto fail = [&](const char *step, const char *reason) {
+    backLit.setLevel(saved);
+    event(step, "FAIL", reason);
+    returnToOwner();
+  };
+  struct LampReading { int enabled{-1}, dac{-1}; };
+  auto verifyLamp = [&](const char *step, const char *when, unsigned level) {
+    LampReading sample;
+    uint8_t data = 0;
+    Wire::enter();
+    static WireDevice mcp(0x20);
+    if (mcp.is_initialized() && mcp.cmd_read(0x13, &data, 1, 50)) {
+      sample.enabled = (data >> 3) & 1; // MCP23017 GPIOB, expander pin 11 (PB3).
+      if (sample.enabled) {
+        static WireDevice dac(0x2e);
+        if (dac.is_initialized() && dac.cmd_read(0, &data, 1, 50)) sample.dac = data;
+      }
+    }
+    Wire::leave();
+    if (sample.enabled != int(level != 0) || (level && sample.dac != int(63 - level))) {
+      char reason[40];
+      snprintf(reason, sizeof(reason), "%s,%d,%d", when, sample.enabled, sample.dac);
+      fail(step, reason);
+    }
+    return sample;
+  };
+  for (bool maximum : {false, true}) {
+    const unsigned level = maximum ? 63 : saved;
+    backLit.setLevel(level); // Temporary hardware setting. Never commit a test level to the card or RTC.
+    auto idleSince = esp_timer_get_time();
+    for (bool warm : {false, true}) {
+      const char *step = maximum ? (warm ? "owner-panel-max-warm" : "owner-panel-max-cold")
+                                 : (warm ? "owner-panel-saved-warm" : "owner-panel-saved-cold");
+      const auto full = screen.completedFullUpdates();
+      const auto partial = screen.completedPartialUpdates();
+      if (e_ink.get_panel_state() != EInk::PanelState::OFF) fail(step, "panel-already-powered");
+      if (!warm) vTaskDelay(pdMS_TO_TICKS(10000) + 1);
+      const unsigned gapMs = static_cast<unsigned>((esp_timer_get_time() - idleSince) / 1000);
+      if (backLit.requestedLevel() != level || e_ink.get_panel_state() != EInk::PanelState::OFF ||
+          full != screen.completedFullUpdates() || partial != screen.completedPartialUpdates() ||
+          (!warm && gapMs < 10000) || (warm && gapMs > 1000)) fail(step, "unqualified-idle");
+
+      char value[48];
+      const auto before = verifyLamp(step, "lamp-before", level);
+      snprintf(value, sizeof(value), "%u,%u,%u,%d,%d", level, mono ? 1u : 3u, gapMs, before.enabled, before.dac);
+      event(step, "READY", value);
+      const auto start = esp_timer_get_time();
+      if (!warm) screen.forceFullUpdate();
+      screen.update(warm);
+      idleSince = esp_timer_get_time();
+      const auto after = verifyLamp(step, "lamp-after", level);
+      const unsigned elapsedMs = static_cast<unsigned>((idleSince - start) / 1000);
+      const unsigned completedFull = screen.completedFullUpdates() - full;
+      const unsigned completedPartial = screen.completedPartialUpdates() - partial;
+      const bool expectPartial = warm && mono;
+      if (completedFull != unsigned(!expectPartial) || completedPartial != unsigned(expectPartial) ||
+          !elapsedMs || e_ink.get_panel_state() != EInk::PanelState::OFF || backLit.requestedLevel() != level)
+        fail(step, "wave-incomplete");
+      snprintf(value, sizeof(value), "%u,%u,%u,%d,%d", completedFull, completedPartial, elapsedMs, after.enabled, after.dac);
+      event(step, "PASS", value);
+    }
+  }
+
+  backLit.setLevel(saved);
+  const auto lamp = verifyLamp("owner-panel", "lamp-restored", saved);
+  int8_t restoredPref = 0, restoredFlag = 0;
+  if (backLit.requestedLevel() != saved || !config.get(Config::Ident::FRONT_LIGHT, &restoredPref) ||
+      !config.get(Config::Ident::FRONT_LIGHT_SAVED, &restoredFlag) ||
+      pref != restoredPref || prefSaved != restoredFlag) fail("owner-panel", "preference-changed");
+  uint32_t restoredHistory = 0x43218765;
+  ShelfContext::State restoredShelf;
+  if (appController.current() != caller || !nvsMgr.readingStateFingerprint(restoredHistory) ||
+      history != restoredHistory || ShelfContext::load(ReaderPaths::root(), restoredShelf) != hadShelf ||
+      restoredShelf != shelf || !(bookController.logicalAnchor() == logical) || !(bookController.getCurrentPageId() == page))
+    fail("owner-panel", "position-changed");
+  if (reading) {
+    const auto restored = EditionState::lookup(ReaderPaths::root(), digest);
+    if (!bookController.activeBook() || bookController.activeBook()->getEditionDigest() != digest ||
+        !restored || restored->revision != journal->revision || restored->anchor != journal->anchor)
+      fail("owner-panel", "edition-changed");
+  }
+  char value[40];
+  snprintf(value, sizeof(value), "%u,%u,%s,1,1,%d,%d", unsigned(saved), unsigned(backLit.requestedLevel()),
+           reading ? "book" : "library", lamp.enabled, lamp.dac);
+  event("owner-panel", "PASS", value);
+  returnToOwner();
+}
+
 void ready() {
   if (mode == Mode::Normal) return;
   libraryReady = true;
   measurements("ready-resources");
   event("app-ready", "PASS");
+  if (mode == Mode::OwnerPanel) ownerPanelProbe();
   if (mode == Mode::Demo || mode == Mode::Owner) {
     if (ownerHasLast && ownerLast.wasShown) {
       const auto &page = bookController.getCurrentPageId();
@@ -1302,6 +1444,11 @@ void ready() {
   if (mode == Mode::Network) network();
   if (mode == Mode::Downloaded) downloaded();
   if (mode == Mode::Publisher || mode == Mode::FontResume) qualifyPublisher();
+  if (mode == Mode::Feedback) qualifyFeedback();
+  if (mode == Mode::ResumeUI) {
+    if (!radioOff()) bootFailure("resumeui-radio");
+    if (const auto *err=ResumeProbe::start()) bootFailure(err);
+  }
   if (mode == Mode::Storage) qualifyStorage();
   if (mode == Mode::Capacity) capacity();
   if (mode == Mode::IdleTimers || mode == Mode::IdleWake || shortIdleSample()) qualifyIdleTimers();

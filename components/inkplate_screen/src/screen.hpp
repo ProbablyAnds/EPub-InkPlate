@@ -64,8 +64,10 @@ class Screen : NonCopyable {
 
     #if INKPLATE_6PLUS
     auto update(bool noFull = false) -> void;
+    bool lastUpdateSucceeded() const { return lastWaveCompleted; }
     uint32_t completedFullUpdates() const { return fullUpdates; }
     void setCleanEveryPage(bool value) { cleanEveryPage = value; }
+    void observeBlockingUpdates(void (*observer)(bool)) { blockingUpdateObserver = observer; }
     uint32_t completedPartialUpdates() const { return partialUpdates; }
     const uint8_t *fixturePortraitPixels() const;
     #else
@@ -106,7 +108,9 @@ class Screen : NonCopyable {
     int16_t partialCount{ 0 };
     #if INKPLATE_6PLUS
     bool panelBaseline{false};
+    bool lastWaveCompleted{};
     bool cleanEveryPage{};
+    void (*blockingUpdateObserver)(bool) = nullptr;
     uint32_t fullUpdates{}, partialUpdates{};
     #endif
     FrameBuffer1Bit *frameBuffer1Bit{ nullptr };

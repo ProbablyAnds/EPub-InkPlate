@@ -12,6 +12,7 @@
 #include "helpers/reader_battery.hpp"
 #include "controllers/back_lit.hpp"
 #include "controllers/wifi.hpp"
+#include "controllers/original_touch.hpp"
 #endif
 #include <algorithm>
 #include <cmath>
@@ -143,6 +144,42 @@ bool commitLight() {
   return backLit.commitLevel();
 #else
   return config.save();
+#endif
+}
+void BrightnessDrag::begin(int touch,int left,int width) {
+  if(held()) return;
+  before=light();
+  move(touch,left,width);
+}
+void BrightnessDrag::move(int touch,int left,int width) {
+  if(!held()) return;
+  const int position=std::clamp(touch,left,left+width);
+  const int scaled=(position-left)*63,current=light();
+  const int value=(scaled+width/2)/width;
+  if(value==current) return;
+  // A stationary contact can alternate on either side of a quantisation boundary.
+  // Apply a small dead band around it, keeping the centres of all 64 levels reachable.
+  if(position!=left && position!=left+width && std::abs(value-current)==1 &&
+     std::abs(scaled-current*width)<width/2+std::min(126,width/3)) return;
+  light(value);
+}
+BrightnessDrag::Result BrightnessDrag::finish(int touch,int left,int width) {
+  if(!held()) return Result::Unchanged;
+  move(touch,left,width);
+  const int initial=before;
+  before=-1;
+  if(initial==light()) return Result::Unchanged;
+  if(commitLight()) return Result::Saved;
+  light(initial);
+  return Result::Failed;
+}
+void BrightnessDrag::cancel() {
+  if(held() && light()!=before) light(before);
+  before=-1;
+}
+void retireBrightnessInput() {
+#if INKPLATE_6PLUS && EPUB_INKPLATE_BUILD
+  OriginalTouch::cancelSlider();
 #endif
 }
 void status(Page &p) {

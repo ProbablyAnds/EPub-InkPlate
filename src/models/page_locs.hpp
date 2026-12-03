@@ -195,6 +195,7 @@ public:
   bool atOrdinal(int oneBased, PageId &target);
   enum class Availability { Ready, Waiting, Missing };
   Availability locateReady(PageId anchor, PageId &mapped);
+  Availability locateForOpen(PageId anchor, PageId &mapped, int16_t &wantedSpine);
   Availability turnReady(PageId from, int steps, PageId &to, int16_t &wantedSpine);
   void prioritize(int16_t spine);
   void itemComplete(int16_t spine);

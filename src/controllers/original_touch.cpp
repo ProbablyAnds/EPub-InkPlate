@@ -22,7 +22,10 @@ using Event = EventMgr::Event;
 constexpr gpio_num_t irqPin = TouchScreen::INTERRUPT_PIN;
 static_assert(irqPin == EInk::WAKE_UP_PIN);
 enum class Source : uint8_t { Edge, Level, Fixture, ProbeStart, ProbeRead };
-struct Request { Source source; uint8_t packet[8]; };
+// Stamp raw input when the IRQ/fixture enters the queue, before a slow redisplay.
+std::atomic<uint32_t> inputEpoch{};
+std::atomic<uint32_t> sliderEpoch{1},deliveredSlider{};
+struct Request { Source source; uint8_t packet[8]; uint32_t epoch{inputEpoch.load()}; };
 struct AxisResult { uint8_t id; bool checked, fromIrq; };
 QueueHandle_t requests, events, probeResults;
 uint8_t probeId, probeAxis;
@@ -34,26 +37,66 @@ std::atomic<uint32_t> rawPackets{}, taps{}, lightSleeps{}, lightWakes{}, fixture
 std::atomic<bool> fixtureReturn{};
 enum class Contact { None, Down, Hold, Swipe, Pinch, Slider, Suppressed };
 Contact contact = Contact::None;
+uint16_t sliderTag{};
+bool cancelAfterBusy{};
 bool parked;
 uint16_t startX, startY, endX, endY, previousDistance;
+uint16_t lastSentX{};
 int64_t began, lastReport, lastDrag;
 uint32_t failedReads, skippedReports, droppedEvents, physicalFrames, fixtureFrames;
 uint16_t rawWidth, rawHeight;
 uint32_t reportedWatermark = UINT32_MAX, reportedPhysical, reportedFixture;
+bool recoveredSensor;
+bool attachElan() {
+  if (elan) return true;
+  i2c_master_bus_handle_t bus = nullptr;
+  i2c_device_config_t config{};
+  config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+  config.device_address = 0x15;
+  config.scl_speed_hz = 100000;
+  config.scl_wait_us = 500;
+  return i2c_master_get_bus_handle(I2C_NUM_1, &bus) == ESP_OK &&
+         i2c_master_bus_add_device(bus, &config, &elan) == ESP_OK;
+}
+esp_err_t readElan(uint8_t *bytes,size_t n);
+bool sendCommand(const uint8_t (&command)[4]) {
+  Wire::enter();
+  const auto status = i2c_master_transmit(elan, command, sizeof(command), 75);
+  Wire::leave();
+  return status == ESP_OK;
+}
+bool bootResponse(uint8_t tag, uint8_t (&response)[4], unsigned timeoutMs) {
+  const auto deadline = esp_timer_get_time() + int64_t(timeoutMs) * 1000;
+  do {
+    if (gpio_get_level(irqPin) == 0 && readElan(response, sizeof(response)) == ESP_OK && response[0] == tag) {
+      if (tag != 0x55 || (response[1] == tag && response[2] == tag && response[3] == tag)) return true;
+    }
+    vTaskDelay(1);
+  } while (esp_timer_get_time() < deadline);
+  return false;
+}
 bool axisResolution(uint8_t code,uint16_t &value) {
   const uint8_t command[] = {0x53,code,0x00,0x00};
   uint8_t response[4]{};
-  Wire::enter();
-  auto err = i2c_master_transmit(elan,command,sizeof(command),75);
-  if (err == ESP_OK) {
-    // The original ELAN driver specifies a separate command and response.
-    vTaskDelay(1);
-    err = i2c_master_receive(elan,response,sizeof(response),75);
-  }
-  Wire::leave();
-  if (err != ESP_OK || response[0] != 0x52) return false;
+  if (!sendCommand(command) || !bootResponse(0x52, response, 250)) return false;
   value = ((response[3] & 0xf0) << 4) | response[2];
   return value >= 2 && value <= 4095;
+}
+void holdResetAcrossPower() {
+  constexpr auto enable = IOExpander::Pin::IOPIN_12;
+  constexpr auto reset = IOExpander::Pin::IOPIN_10;
+  using Level = IOExpander::SignalLevel;
+  Wire::enter();
+  io_expander_int.set_direction(enable, IOExpander::PinMode::OUTPUT);
+  io_expander_int.digital_write(enable, Level::HIGH); // ELAN enable is active low.
+  io_expander_int.set_direction(reset, IOExpander::PinMode::OUTPUT);
+  io_expander_int.digital_write(reset, Level::LOW);
+  Wire::leave();
+  vTaskDelay(pdMS_TO_TICKS(200));
+  Wire::enter();
+  io_expander_int.digital_write(enable, Level::LOW);
+  Wire::leave();
+  vTaskDelay(pdMS_TO_TICKS(150)); // Keep reset asserted while the supply settles.
 }
 constexpr int64_t holdUs = 500000, staleUs = 4000000;
 
@@ -70,17 +113,18 @@ void queueLevel() {
     xQueueSend(requests, &pending, 0);
   }
 }
-void emit(Kind kind, uint16_t x=0, uint16_t y=0, uint16_t distance=0) {
+bool emit(Kind kind, uint16_t x=0, uint16_t y=0, uint16_t distance=0) {
   Event event{kind,x,y,distance};
   if (xQueueSend(events,&event,0) != pdTRUE) {
     ++droppedEvents;
     printf("RRTRACE touch-drop %lu\n", (unsigned long)droppedEvents);
-    return;
+    return false;
   }
   if (kind == Kind::TAP) ++taps;
   printf("RRTRACE touch-event %u\n", unsigned(kind));
+  return true;
 }
-void report(const uint8_t (&bytes)[8],Source source) {
+void report(const uint8_t (&bytes)[8],Source source,uint32_t epoch) {
   // ELAN two-contact report. The original 6PLUS library counts byte 7's
   // set bits and reads the first N packed points, independent of bit position.
   if (bytes[0] != 0x5a) {
@@ -91,6 +135,13 @@ void report(const uint8_t (&bytes)[8],Source source) {
   if (source == Source::Fixture) ++fixtureFrames; else ++physicalFrames;
   uint16_t x[2]{}, y[2]{};
   const int count = std::min(2,std::popcount(bytes[7]));
+  if((epoch&1u) || inputEpoch.load()!=epoch) {
+    // Drain the controller through release, including samples that were still queued
+    // at the end of an operation. Never replay these coordinates in its destination.
+    contact=count?Contact::Suppressed:Contact::None;
+    return;
+  }
+  if(contact==Contact::Slider && sliderTag!=sliderEpoch.load()) contact=Contact::Suppressed;
   for (int i=0; i<count; ++i) {
     const auto *p = bytes + 1 + i*3;
     x[i] = ((p[0] & 0xf0) << 4) | p[1];
@@ -103,11 +154,11 @@ void report(const uint8_t (&bytes)[8],Source source) {
   if (!count) {
     if (contact == Contact::Down) emit(Kind::TAP,startX,startY);
     else if (contact == Contact::Swipe) emit(endX > startX ? Kind::SWIPE_RIGHT : Kind::SWIPE_LEFT);
-    else if (contact == Contact::Slider) emit(Kind::SLIDER_UP,endX,endY);
+    else if (contact == Contact::Slider) emit(Kind::SLIDER_UP,endX,endY,sliderTag);
     else if (contact != Contact::None && contact != Contact::Suppressed) emit(Kind::RELEASE);
     contact = Contact::None;
   } else if (count == 2) {
-    if (contact == Contact::Slider) {emit(Kind::SLIDER_CANCEL,endX,endY);contact=Contact::Suppressed;}
+    if (contact == Contact::Slider) {emit(Kind::SLIDER_CANCEL,endX,endY,sliderTag);contact=Contact::Suppressed;}
     if (contact == Contact::Suppressed) return;
     const uint16_t distance = std::hypot(int(x[1])-x[0],int(y[1])-y[0]);
     if (contact == Contact::Pinch && distance != previousDistance)
@@ -118,12 +169,18 @@ void report(const uint8_t (&bytes)[8],Source source) {
   } else if (contact == Contact::None) {
     startX = endX = x[0]; startY = endY = y[0]; began = now;
     if (readerOverlay.wantsSlider(startX,startY) || readerSettings.wantsSlider(startX,startY)) {
-      contact=Contact::Slider; lastDrag=now; emit(Kind::SLIDER_DOWN,startX,startY);
+      sliderTag=sliderEpoch.load();lastDrag=now;lastSentX=startX;
+      // The only other producer is the fixture wake notification. Keep terminal
+      // capacity available so a delivered down can never strand the slider at lift.
+      if(uxQueueSpacesAvailable(events)>=3 && emit(Kind::SLIDER_DOWN,startX,startY,sliderTag))
+        contact=Contact::Slider;
+      else contact=Contact::Suppressed;
     } else contact=Contact::Down;
   } else {
     endX = x[0]; endY = y[0];
-    if(contact==Contact::Slider && now-lastDrag>=120000 && uxQueueMessagesWaiting(events)<3) {
-      emit(Kind::SLIDER_MOVE,endX,endY);lastDrag=now;
+    if(contact==Contact::Slider && std::abs(int(endX)-lastSentX)>=3 &&
+       now-lastDrag>=50000 && uxQueueMessagesWaiting(events)==0) {
+      emit(Kind::SLIDER_MOVE,endX,endY,sliderTag);lastDrag=now;lastSentX=endX;
     }
     int dx = int(endX)-startX, dy = int(endY)-startY;
     if (contact == Contact::Down && dx*dx + dy*dy > 30*30) contact = Contact::Swipe;
@@ -182,7 +239,7 @@ void readRequest(const Request &request) {
   }
   if (probeActive && request.source == Source::Edge) { readProbe(true); return; }
   if (request.source == Source::Fixture) {
-    if (ReaderPaths::fixtureProfile) report(request.packet,request.source);
+    if (ReaderPaths::fixtureProfile) report(request.packet,request.source,request.epoch);
     return;
   }
   if (request.source == Source::Level && gpio_get_level(irqPin)) return;
@@ -193,11 +250,11 @@ void readRequest(const Request &request) {
     if (status == ESP_OK || gpio_get_level(irqPin)) break;
     vTaskDelay(pdMS_TO_TICKS(20));
   }
-  if (status == ESP_OK) report(packet,request.source);
+  if (status == ESP_OK) report(packet,request.source,request.epoch);
   else {
-    if (contact == Contact::Slider) emit(Kind::SLIDER_CANCEL,endX,endY);
+    if (contact == Contact::Slider) emit(Kind::SLIDER_CANCEL,endX,endY,sliderTag);
     else if (contact == Contact::Hold || contact == Contact::Pinch) emit(Kind::RELEASE);
-    contact = Contact::None;
+    if(contact!=Contact::None) contact=Contact::Suppressed;
     if (++failedReads <= 4 || !(failedReads % 64))
       printf("RRTRACE touch-read-error %u,%lu\n", unsigned(status),(unsigned long)failedReads);
   }
@@ -216,12 +273,11 @@ void inputTask(void *) {
       continue;
     }
     if (received && xQueueReceive(requests,&request,0) == pdTRUE) readRequest(request);
-    if(contact==Contact::Slider && !received) {
+    if((contact==Contact::Slider || contact==Contact::Suppressed) && !received) {
       queueLevel(); // Recover a pending release when its edge was missed.
-      if(!readerOverlay.wantsSlider(startX,startY) && !readerSettings.wantsSlider(startX,startY))
+      if(contact==Contact::Slider && sliderTag!=sliderEpoch.load())
         contact=Contact::Suppressed;
     }
-    if(contact==Contact::Suppressed && esp_timer_get_time()-lastReport>=staleUs) contact=Contact::None;
     checkGesture();
     const auto freeStack = uxTaskGetStackHighWaterMark(nullptr);
     if (received && (reportedWatermark == UINT32_MAX || freeStack + 128 < reportedWatermark ||
@@ -240,18 +296,36 @@ void inputTask(void *) {
 namespace OriginalTouch {
 uint16_t resolutionX() { return rawWidth; }
 uint16_t resolutionY() { return rawHeight; }
+bool startController(bool settlePower) {
+  if (settlePower) holdResetAcrossPower();
+  if (touch_screen.setup(true)) return true;
+  // The vendor has configured GPIO36 as an active-low interrupt, but its reset
+  // path waits for a new edge. Service an already asserted hello on one local
+  // power cycle without allocating a second vendor device or ISR installation.
+  if (!attachElan()) return false;
+  holdResetAcrossPower();
+  Wire::enter();
+  io_expander_int.digital_write(IOExpander::Pin::IOPIN_10, IOExpander::SignalLevel::HIGH);
+  Wire::leave();
+  uint8_t response[4]{};
+  bool hello = bootResponse(0x55, response, 600);
+  if (!hello) {
+    const uint8_t reset[] = {0x77, 0x77, 0x77, 0x77};
+    hello = sendCommand(reset) && bootResponse(0x55, response, 1200);
+  }
+  const uint8_t awake[] = {0x54, 0x58, 0x00, 0x01};
+  recoveredSensor = hello && axisResolution(0x60, rawWidth) && axisResolution(0x63, rawHeight) &&
+                    sendCommand(awake);
+  printf("RRTRACE touch-recovery %u,%u,%u,%u\n", unsigned(hello), rawWidth, rawHeight, unsigned(recoveredSensor));
+  if (!recoveredSensor) touch_screen.shutdown();
+  return recoveredSensor;
+}
 bool setup() {
-  if (!touch_screen.is_ready()) return false;
-  i2c_master_bus_handle_t bus = nullptr;
-  i2c_device_config_t config{};
-  config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
-  config.device_address = 0x15;
-  config.scl_speed_hz = 100000;
-  config.scl_wait_us = 500;
-  if (i2c_master_get_bus_handle(I2C_NUM_1,&bus) != ESP_OK ||
-      i2c_master_bus_add_device(bus,&config,&elan) != ESP_OK) return false;
-  rawWidth = touch_screen.get_x_resolution();
-  rawHeight = touch_screen.get_y_resolution();
+  if ((!touch_screen.is_ready() && !recoveredSensor) || !attachElan()) return false;
+  if (!recoveredSensor) {
+    rawWidth = touch_screen.get_x_resolution();
+    rawHeight = touch_screen.get_y_resolution();
+  }
   if (rawWidth < 2 || rawWidth > 4095 || rawHeight < 2 || rawHeight > 4095) {
     bool valid = false;
     for (unsigned attempt = 0; attempt < 3 && !valid; ++attempt)
@@ -270,11 +344,56 @@ bool setup() {
   return true;
 }
 bool waiting() { return events && uxQueueMessagesWaiting(events); }
+void cancelSlider() {
+  // A tag belongs to the particular visible rail. Delayed events from a previous
+  // instance cannot adjust a later drawer, even when their coordinates overlap.
+  inputEpoch.fetch_add(2); // Retire raw packets still queued for the old rail, preserving the busy bit.
+  uint32_t old=sliderEpoch.load();
+  while(!sliderEpoch.compare_exchange_weak(old,old==UINT16_MAX?1u:old+1u)) {}
+  deliveredSlider=0;
+}
+void setBusy(bool blocked) {
+  if(!sleepGate) return; // Early display initialisation precedes the touch worker.
+  xSemaphoreTake(sleepGate,portMAX_DELAY);
+  if(bool(inputEpoch.load()&1u)!=blocked) {
+    if(!blocked) queueLevel(); // Tag a still-asserted, unread report with the old epoch.
+    ++inputEpoch;
+    bool wake=false;
+    Event buffered{};
+    while(xQueueReceive(events,&buffered,0)==pdTRUE) {
+      wake|=buffered.kind==Kind::WAKEUP_BUTTON;
+      if(buffered.kind==Kind::SLIDER_CANCEL && buffered.dist==0) cancelAfterBusy=true;
+    }
+    if(wake) {Event physical{Kind::WAKEUP_BUTTON,0,0,0};xQueueSend(events,&physical,0);}
+    if(blocked) {
+      cancelAfterBusy|=deliveredSlider.load()!=0;
+      cancelSlider();
+      if(contact!=Contact::None) contact=Contact::Suppressed;
+    } else if(cancelAfterBusy) {
+      emit(Kind::SLIDER_CANCEL); // Roll back a preview whose terminal report was discarded.
+      cancelAfterBusy=false;
+    }
+  }
+  xSemaphoreGive(sleepGate);
+}
 bool receive(Event &event,unsigned timeoutMs) {
   // A relative FreeRTOS timeout can return one tick early. Avoid starting a second
   // 15-second wait just before the dispatcher's monotonic inactivity deadline.
   const TickType_t ticks=pdMS_TO_TICKS(timeoutMs)+1;
-  return events && xQueueReceive(events,&event,ticks)==pdTRUE;
+  const TickType_t start=xTaskGetTickCount();
+  TickType_t wait=ticks;
+  while(events && xQueueReceive(events,&event,wait)==pdTRUE) {
+    if(event.kind<Kind::SLIDER_DOWN || event.kind>Kind::SLIDER_CANCEL) return true;
+    if(event.dist==0 || event.dist==sliderEpoch.load()) {
+      if(event.kind==Kind::SLIDER_DOWN) deliveredSlider=event.dist;
+      else if(event.kind==Kind::SLIDER_UP || event.kind==Kind::SLIDER_CANCEL) deliveredSlider=0;
+      return true;
+    }
+    const auto elapsed=xTaskGetTickCount()-start;
+    if(elapsed>=ticks) break;
+    wait=ticks-elapsed;
+  }
+  return false;
 }
 bool fixtureBoundary() { return fixtureReturn.exchange(false); }
 bool sleepUntilInput(int8_t minutes) {
@@ -376,13 +495,15 @@ bool EventMgr::fixtureRawPosition(uint16_t sx,uint16_t sy,uint16_t &x,uint16_t &
   x = std::lround(rx); y = std::lround(ry);
   return true;
 }
+bool EventMgr::injectFixtureContact(uint8_t contacts,uint16_t sx,uint16_t sy) {
+  if(!ReaderPaths::fixtureProfile || !requests || contacts>1) return false;
+  uint16_t x=0,y=0;
+  if(contacts && !fixtureRawPosition(sx,sy,x,y)) return false;
+  Request request{Source::Fixture,{0x5a,uint8_t(((x>>4)&0xf0)|(y>>8)),uint8_t(x),uint8_t(y),0,0,0,contacts}};
+  return xQueueSend(requests,&request,pdMS_TO_TICKS(100))==pdTRUE;
+}
 bool EventMgr::injectFixtureTap(uint16_t sx,uint16_t sy) {
-  uint16_t x, y;
-  if (!fixtureRawPosition(sx,sy,x,y)) return false;
-  Request down{Source::Fixture,{0x5a,uint8_t(((x>>4)&0xf0)|(y>>8)),uint8_t(x),uint8_t(y),0,0,0,1}};
-  Request up{Source::Fixture,{0x5a,0,0,0,0,0,0,0}};
-  return xQueueSend(requests,&down,pdMS_TO_TICKS(100)) == pdTRUE &&
-         xQueueSend(requests,&up,pdMS_TO_TICKS(100)) == pdTRUE;
+  return injectFixtureContact(1,sx,sy) && injectFixtureContact(0,0,0);
 }
 bool EventMgr::probeFixtureSensor(SensorProbe &observed) {
   observed = {};
@@ -432,9 +553,9 @@ bool EventMgr::verifyFixtureGestures() {
     return true;
   };
   auto up = [&]{ return frame(0x5a,0,cx); };
-  // The original panel packs coordinates from slot 0 even when only mask
-  // bit 1 is set. A command reply between down/up must not terminate it.
-  if (!frame(0x5a,2,cx) || !frame(0x52,0,cx)) return false;
+  // A physical 0x00 empty read and a 0x52 command response are not all-up.
+  // The panel also packs a lone point at slot zero, even when mask bit one is set.
+  if (!frame(0x5a,2,cx) || !frame(0x00,0,cx) || !frame(0x52,0,cx)) return false;
   Event early{};
   if (xQueueReceive(events,&early,pdMS_TO_TICKS(80)) || !up() || !expect(Kind::TAP)) return false;
   if (!frame(0x5a,1,cx) || !frame(0x5a,1,cx+100) || !up() || !expect(Kind::SWIPE_RIGHT)) return false;

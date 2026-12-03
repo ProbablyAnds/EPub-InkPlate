@@ -6,8 +6,14 @@
 
 #include "fonts.hpp"
 #include "screen.hpp"
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+#include "helpers/reader_busy.hpp"
+#endif
 
 auto showLoadIcon(const Dim &imageDim) -> void {
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  if (ReaderBusy::active()) return;
+#endif
   if ((imageDim.width <= 200) && (imageDim.height <= 200)) { return; }
 
   FontPtr &iconFont = appFonts.getFont(0);

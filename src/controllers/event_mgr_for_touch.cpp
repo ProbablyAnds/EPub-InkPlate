@@ -8,6 +8,10 @@
 
 #if INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK
 
+  #if INKPLATE_6PLUS
+    #include "helpers/reader_busy.hpp"
+  #endif
+
   #define __EVENT_MGR__ 1
   #include "controllers/event_mgr.hpp"
 
@@ -591,6 +595,7 @@
     while (1) {
       const EventMgr::Event &event = getEvent();
       #if INKPLATE_6PLUS
+        if (ReaderBusy::active() && event.kind != EventKind::NONE && event.kind != EventKind::WAKEUP_BUTTON) return;
         if (powerEvent(event)) return;
       #endif
 
@@ -608,9 +613,10 @@
       } else {
         #if INKPLATE_6PLUS
           if (OriginalTouch::fixtureBoundary()) return;
-          readerOverlay.expire();
+          if (!ReaderBusy::active()) readerOverlay.expire();
           if(appController.current()==AppController::Ctrl::BOOK && bookController.pendingPreparation()) bookController.pollPreparation();
           if (appController.current()==AppController::Ctrl::CATALOG) catalogController.pollSession();
+          if (ReaderBusy::active()) return;
           if (readerOverlay.sliderHeld() || esp_timer_get_time()-lastActivity<15000000) continue;
           lastActivity=esp_timer_get_time();
         #endif
@@ -652,7 +658,12 @@
 
     retrieveCalibrationValues();
     #if INKPLATE_6PLUS
-      return OriginalTouch::setup();
+      if (!OriginalTouch::setup()) return false;
+      screen.observeBlockingUpdates([](bool starting) {
+        if (starting) ReaderBusy::begin(ReaderBusy::Action::Waveform);
+        else ReaderBusy::end();
+      });
+      return true;
     #else
 
     touchscreenIsrQueue   = xQueueCreate(  // create a queue to handle gpio event from isr

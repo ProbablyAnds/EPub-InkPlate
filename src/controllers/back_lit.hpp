@@ -7,6 +7,9 @@
   #include <algorithm>
   #include "reader_paths.hpp"
   #include "inkplate_platform.hpp"
+  #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+    #include "panel_frontlight.hpp"
+  #endif
 
   #include "driver/rtc_io.h"
   #include "rtc_pcf85063.hpp"
@@ -23,8 +26,16 @@
       const uint8_t MAX_LIT_LEVEL     = 63;
 
       uint8_t currentLevel = 20;
-      bool lit;
       int16_t pinchDistance;
+
+      void applyLevel(uint8_t level) {
+        #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+          PanelFrontlight::request(level);
+        #else
+          if (level) front_light.set_level(level);
+          else front_light.disable();
+        #endif
+      }
 
       // uint8_t getLitLevel() { return saved_lit_level; }
       // void    saveLitLevel(uint8_t level) { saved_lit_level = level; }
@@ -46,7 +57,7 @@
       }
 
     public:
-      BackLit() : lit(false), pinchDistance(0) {}
+      BackLit() : pinchDistance(0) {}
 
       uint8_t requestedLevel() const { return currentLevel; }
 
@@ -57,16 +68,13 @@
         config.get(Config::Ident::FRONT_LIGHT,&stored);
         if (saved==1 && stored>=0 && stored<=MAX_LIT_LEVEL) litLevel=stored;
         if (litLevel > MAX_LIT_LEVEL) { litLevel = DEFAULT_LIT_LEVEL; }
-        if (litLevel > 0) {
-          front_light.enable();
-          front_light.set_level(litLevel);
+        #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+          PanelFrontlight::initialLevel(litLevel);
+          currentLevel = litLevel;
           pinchDistance = litLevel * 4;
-          lit           = true;
-        } else {
-          front_light.disable();
-          lit = false;
-        }
-        currentLevel=litLevel;
+        #else
+          setLevel(litLevel);
+        #endif
         saveLitLevel(litLevel);
 
         return true;
@@ -75,13 +83,7 @@
       void setLevel(uint8_t level) {
         level = std::min(level, MAX_LIT_LEVEL);
         pinchDistance = level * 4;
-        if (level) {
-          if (!lit) front_light.enable();
-          front_light.set_level(level);
-        } else {
-          front_light.disable();
-        }
-        lit = level != 0;
+        applyLevel(level);
         currentLevel=level;
       }
 
@@ -107,19 +109,7 @@
 
         uint8_t litLevel = (val > MAX_LIT_LEVEL) ? MAX_LIT_LEVEL : val;
 
-        if (litLevel == 0) {
-          if (lit) {
-            lit = false;
-            front_light.disable();
-          }
-        } else {
-          if (!lit) {
-            lit = true;
-            front_light.enable();
-          }
-          front_light.set_level(litLevel);
-          if (litLevel == MAX_LIT_LEVEL) { pinchDistance = MAX_LIT_LEVEL * 4; }
-        }
+        applyLevel(litLevel);
         currentLevel=litLevel;
         saveLitLevel(litLevel);
 
@@ -127,8 +117,7 @@
       }
 
       auto turnOff() -> void {
-        lit = false;
-        front_light.disable();
+        applyLevel(0);
       }
   };
 

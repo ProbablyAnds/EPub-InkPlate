@@ -15,6 +15,7 @@
 #include "reader_trace.hpp"
 #include "reader_paths.hpp"
 #include "esp_timer.h"
+#include "panel_frontlight.hpp"
 #endif
 
 #include <iomanip>
@@ -540,8 +541,19 @@ void Screen::update(bool noFull) {
   const bool mono = pixelResolution == PixelResolution::ONE_BIT;
   const bool partial = mono && panelBaseline && (noFull || (!cleanEveryPage && partialCount > 0));
   const int mode = partial ? 1 : mono ? 0 : 2;
+  const bool blocking = !partial || PanelFrontlight::needsWindow();
+  if (blocking && blockingUpdateObserver) blockingUpdateObserver(true);
   ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, -1);
-  if (partial) {
+  PanelFrontlight::prepare();
+  // The original void waveform APIs return early when the PMIC misses power-good.
+  // Check it here so a rejected frame never acknowledges a reading position.
+  Wire::enter();
+  const bool ready = e_ink.turn_on();
+  Wire::leave();
+  if (!ready) {
+    panelBaseline = false;
+    partialCount = 0;
+  } else if (partial) {
     e_ink.partial_update(*frameBuffer1Bit);
     if (partialCount > 0) --partialCount;
     ++partialUpdates;
@@ -552,7 +564,10 @@ void Screen::update(bool noFull) {
     partialCount = PARTIAL_COUNT_ALLOWED;
     ++fullUpdates;
   }
-  ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, (esp_timer_get_time() - start) / 1000);
+  lastWaveCompleted = ready;
+  ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, ready ? (esp_timer_get_time() - start) / 1000 : -2);
+  if (blocking && blockingUpdateObserver) blockingUpdateObserver(false);
+  PanelFrontlight::restore();
 }
 #endif
 

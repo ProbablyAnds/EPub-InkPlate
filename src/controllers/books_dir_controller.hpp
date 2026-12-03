@@ -12,6 +12,7 @@
 #include "viewers/books_dir_viewer.hpp"
 #include "viewers/linear_books_dir_viewer.hpp"
 #include "viewers/matrix_books_dir_viewer.hpp"
+#include <string_view>
 
 class BooksDirController {
 private:
@@ -31,7 +32,7 @@ private:
 
   int8_t viewerId{0};
 
-  bool openIndexedBook(int16_t index, const PageId *resume = nullptr);
+  bool openIndexedBook(int16_t index, const PageId *resume = nullptr,std::string_view expectedEdition = {});
 #if INKPLATE_6PLUS || TOUCH_TRIAL
   enum class View { SHELF, FILTER, KEYBOARD, RESULTS, DETAILS, ERROR, MISSING };
   View view = View::SHELF;
@@ -39,13 +40,13 @@ private:
   View keyboardBack = View::SHELF;
   KeyboardViewer keyboard;
   BooksDir::Matches matches;
-  std::string query, shelfAnchor, shelfAnchorDigest, selectedFilename, selectedDigest, resumeDigest, notice;
+  std::string query, shelfAnchor, shelfAnchorDigest, selectedFilename, selectedDigest, resumeDigest, wakeDigest, notice;
   std::vector<int16_t> shelfOrder;
   int shelfFirst{}, resumeIndex{-1}, detailsActionY{620};
   bool shelfDirty{true}, preserveShelfOrder{};
   uint32_t shelfRevision{};
   void rebuildShelf();
-  void saveNavigation(bool wakingReader=false);
+  bool saveNavigation(bool wakingReader=false);
   void shelfInput(const EventMgr::Event &event);
   void pageShelf(int step);
   void startSearch();

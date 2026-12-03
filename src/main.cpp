@@ -336,6 +336,9 @@
 
         #if INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK
           backLit.setup();
+          #if INKPLATE_6PLUS
+          std::printf("RRTRACE lamp-config %u\n",unsigned(backLit.requestedLevel()));
+          #endif
         #endif
 
         if (!nvsMgrRes) {

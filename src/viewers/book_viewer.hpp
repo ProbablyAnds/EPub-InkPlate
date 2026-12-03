@@ -44,6 +44,7 @@ class BookViewer {
 
     auto recreatePage(EPubPtr &epub) -> bool;
     auto buildPageAt(const PageId &pageId, EPubPtr &epub) -> bool;
+    bool paintPrepared(bool partial);
 
     struct PageEnd {
       bool operator()(Page::Format &fmt) const { return false; }
@@ -77,8 +78,9 @@ class BookViewer {
      * If the page was not prepared or if there was an error during preparation,
      * this function may not display anything or may display an error message.
      */
-    auto displayPage(const PageId &pageId, bool partial = false) -> void;
+    bool displayPage(const PageId &pageId, bool partial = false);
     bool repaint(const PageId &pageId, bool partial);
+    bool hasPresentedPage() const { return presented; }
 
 
     static uint16_t frameY(int y) { return (int32_t(Screen::getHeight())*y + 512)/1024; }

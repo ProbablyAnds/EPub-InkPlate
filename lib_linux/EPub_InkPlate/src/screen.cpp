@@ -305,6 +305,7 @@ auto Screen::test() -> void {
 }
 
 auto Screen::update(bool noFull) -> void {
+  ++updates;
   gtk_widget_queue_draw(GTK_WIDGET(pictureData.picture));
 }
 

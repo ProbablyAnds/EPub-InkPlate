@@ -23,6 +23,18 @@ void slider(Page &p, int left, int top, int width, int level);
 int light();
 void light(int level);
 bool commitLight();
+class BrightnessDrag {
+public:
+  enum class Result { Unchanged, Saved, Failed };
+  bool held() const {return before>=0;}
+  void begin(int touch,int left,int width);
+  void move(int touch,int left,int width);
+  Result finish(int touch,int left,int width);
+  void cancel();
+private:
+  int before{-1};
+};
+void retireBrightnessInput();
 void status(Page &p);
 void mainNav(Page &p, Tab active);
 bool tapMainNav(const EventMgr::Event &event, Tab caller);

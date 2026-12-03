@@ -6,6 +6,7 @@
 #include "controllers/book_controller.hpp"
 #include "controllers/clock.hpp"
 #include "controllers/device_pages.hpp"
+#include "helpers/reader_busy.hpp"
 #include "controllers/ntp.hpp"
 #include "models/books_dir.hpp"
 #include "models/card_writer.hpp"
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #if EPUB_INKPLATE_BUILD
 #include "controllers/wifi.hpp"
 #include "esp_app_desc.h"
@@ -183,16 +185,20 @@ void DevicePages::openClockFromCatalog() {
   clockFromCatalog = true;
 }
 void DevicePages::enter() {
+  std::optional<ReaderBusy::Scope> busy;
   if (view == View::Storage) {
     card = CardStorage::capacity();
     if (card.mounted) {
       measuringCard = true;
       draw();
+      busy.emplace(ReaderBusy::Action::Storage);
       CardStorage::measure(card);
       measuringCard = false;
     }
-  } else if (view == View::Manage || view == View::Temporary || view == View::System)
+  } else if (view == View::Manage || view == View::Temporary || view == View::System) {
+    busy.emplace(ReaderBusy::Action::Storage);
     card = CardStorage::inspect();
+  }
   draw();
 }
 void DevicePages::leave(bool) {
@@ -549,6 +555,7 @@ void DevicePages::removeChosen() {
     draw();
     return;
   }
+  ReaderBusy::Scope busy(ReaderBusy::Action::Storage);
   std::vector<CardStorage::File> retained;
   outcomes.clear();
   bool changed = false;
@@ -568,7 +575,7 @@ void DevicePages::removeChosen() {
   }
   chosen = std::move(retained);
   int16_t idx = -1;
-  notice = changed && !booksDir.refresh(nullptr, idx)
+  notice = changed && !booksDir.refresh(nullptr, idx, false, false)
                ? "Files removed. Rescan Library to finish indexing."
                : "";
   card = CardStorage::inspect();
@@ -730,6 +737,8 @@ void DevicePages::inputEvent(const EventMgr::Event &event) {
     return;
   }
   const bool left = x < 379;
+  std::optional<ReaderBusy::Scope> busy;
+  std::optional<ReaderBusy::Modal> progress;
   switch (view) {
   case View::Storage:
     if (y < 466 || y >= 850)
@@ -740,23 +749,25 @@ void DevicePages::inputEvent(const EventMgr::Event &event) {
   case View::Manage:
   case View::Temporary: {
     auto &files = view == View::Manage ? card.books : card.temporary;
+    const auto selected = [&](const auto &file) {
+      return std::any_of(chosen.begin(), chosen.end(), [&](const auto &item) { return item.name == file.name; });
+    };
     if (view == View::Temporary && y >= 675 && y < 770) {
       go(View::Rebuild);
       return;
     }
     if (y >= 188 && y < 188 + pageSize * 76) {
       size_t index = pageNumber * pageSize + (y - 188) / 76;
-      if (index < files.size())
+      if (index < files.size()) {
+        if (!selected(files[index])) busy.emplace(ReaderBusy::Action::Storage);
         toggle(files[index]);
+      }
     } else if (y >= footer && left) {
       size_t start = pageNumber * pageSize,
              end = std::min(files.size(), start + pageSize);
-      auto selected = [&](auto &f) {
-        return std::any_of(chosen.begin(), chosen.end(),
-                           [&](auto &c) { return c.name == f.name; });
-      };
       bool all = start < end && std::all_of(files.begin() + start,
                                             files.begin() + end, selected);
+      if (!all && start < end) busy.emplace(ReaderBusy::Action::Storage);
       for (size_t i = start; i < end; ++i)
         if (all || !selected(files[i]))
           toggle(files[i]);
@@ -789,6 +800,7 @@ void DevicePages::inputEvent(const EventMgr::Event &event) {
   case View::Handling:
     if (y >= footer) {
       if (left) {
+        busy.emplace(ReaderBusy::Action::Storage);
         card = CardStorage::inspect();
         notice = card.complete ? "Card is readable."
                                : "Power down and check the card.";
@@ -811,8 +823,9 @@ void DevicePages::inputEvent(const EventMgr::Event &event) {
       else if (!bookController.checkpoint())
         notice = "Save the current reading position before rescanning.";
       else {
+        progress.emplace(ReaderBusy::Action::Index);
         bookController.leave(true);
-        notice = "Scanning EPUB files…";
+        notice = "Changes are in progress, please wait";
         draw();
         bool ok = booksDir.rebuild();
         notice = ok ? "Rescan complete · " +
@@ -895,7 +908,8 @@ void DevicePages::inputEvent(const EventMgr::Event &event) {
         notice = "Choose an NTP host in Time source.";
         break;
       }
-      notice = "Syncing time · tap Back to cancel";
+      progress.emplace(ReaderBusy::Action::Clock);
+      notice = "Changes are in progress, please wait · Back cancels";
       draw();
       auto old = textSetting(Config::Ident::NTP_SERVER);
       putText(Config::Ident::NTP_SERVER, server);

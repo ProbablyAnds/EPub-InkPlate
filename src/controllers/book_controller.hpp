@@ -47,6 +47,8 @@ public:
   void pollPreparation();
   bool loadContents();
   bool paintSleep(bool cover);
+  enum class MoveResult { Displayed, Waiting, Unavailable, DisplayFailed, SaveFailed };
+  MoveResult moveTo(PageId anchor);
   bool goTo(PageId anchor);
   bool turnWithControls(int steps);
   bool goToPage(int oneBased);

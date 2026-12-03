@@ -260,12 +260,13 @@ bool fixtureBookOpen() {
 
 bool waitPages() {
   const int64_t end = esp_timer_get_time() + 60000000;
-  while (!pageLocs.isComputationCompleted() && esp_timer_get_time()<end) {
+  while (esp_timer_get_time()<end) {
     if (bookController.pendingPreparation()) bookController.pollPreparation();
+    if (pageLocs.isComputationCompleted() && !bookController.pendingPreparation())
+      return bookController.hasRenderedPassage();
     vTaskDelay(pdMS_TO_TICKS(50));
   }
-  if (bookController.pendingPreparation()) bookController.pollPreparation();
-  return pageLocs.isComputationCompleted();
+  return false;
 }
 
 void emitPage(const char *step, const PageId &id, uint32_t fingerprint) {
@@ -344,14 +345,31 @@ void offline() {
     if (appController.current()!=AppController::Ctrl::BOOK) bootFailure("author-open-controller");
     bootFailure("author-wrong-edition");
   }
+  // The EPUB and controller exist before a cold author reopen presents its
+  // passage. A tap during that interval is deliberately consumed as busy input.
+  if (!waitPages() || !(bookController.logicalAnchor() == first)) bootFailure("author-open-passage");
   event("search-author", "PASS", "rr-b");
   tap(w - 32, h / 2);
-  if (!(bookController.getCurrentPageId() == second)) bootFailure("save");
+  if (!bookController.hasRenderedPassage() || !(bookController.getCurrentPageId() == second) ||
+      !(bookController.logicalAnchor() == second) || screen.pageFingerprint() != secondHash)
+    bootFailure("save-turn-frame");
+  const auto record = EditionState::lookup(ReaderPaths::root(),bookController.activeBook()->getEditionDigest());
+  if (!record || record->anchor != EditionState::Anchor{second.itemrefIndex,second.offset} ||
+      !bookController.checkpoint()) bootFailure("save-edition-journal");
   booksDirController.saveLastBook(bookController.getCurrentPageId(), true);
-  uint32_t id;
+  uint32_t id{}, expectedId{};
   NVSMgr::NVSData last{};
-  if (!nvsMgr.getLast(id, last) || !last.wasShown || last.itemrefIndex != second.itemrefIndex ||
-      last.offset != second.offset) bootFailure("save");
+  if (!booksDir.getBookId(booksDir.findByFilename("rr-b.epub"),expectedId)) bootFailure("save-cache-book");
+  const bool cached = nvsMgr.getLast(id,last);
+  if (!cached || id != expectedId || !last.wasShown || last.itemrefIndex != second.itemrefIndex || last.offset != second.offset) {
+    nvs_stats_t stats{};
+    const auto err = nvs_get_stats("nvs",&stats);
+    char detail[80];
+    std::snprintf(detail,sizeof(detail),"%u,%u,%u,%d,%ld,%d,%zu,%zu",unsigned(cached),unsigned(id == expectedId),
+                  unsigned(last.wasShown),int(last.itemrefIndex),long(last.offset),int(err),stats.free_entries,stats.namespace_count);
+    event("save-nvs-readback","FAIL",detail);
+    returnToOwner();
+  }
   emitPage("save", second, screen.pageFingerprint());
   returnToOwner();
 }

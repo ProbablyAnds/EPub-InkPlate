@@ -97,7 +97,9 @@ static void checkFailedPanelRefresh(bool automaticWake) {
   if (!automaticWake) capture("resume-display-retry");
 
   PanelFixture::failNextPassage = true;
-  check(!bookController.goTo({6,0}) && PanelFixture::missedUpdates == 3 && !bookController.hasRenderedPassage(),
+  const bool failed = automaticWake ? !bookController.goTo({6,0}) :
+                      bookController.moveTo({6,0}) == BookController::MoveResult::DisplayFailed;
+  check(failed && PanelFixture::missedUpdates == 3 && !bookController.hasRenderedPassage(),
         "a failed page turn reports the missing display");
   const auto after = EditionState::lookup(card,digest);
   check(after && after->revision == saved->revision && after->anchor == anchor && after->recent == saved->recent &&
@@ -106,5 +108,16 @@ static void checkFailedPanelRefresh(bool automaticWake) {
   tap(379,512);
   check(bookController.hasRenderedPassage() && bookController.logicalAnchor() == passage,
         "tapping the page-turn error restores the last displayed passage");
+  if (automaticWake) {
+    // Publish a new revision on the disposable card while the reader holds
+    // the old one. The panel works; only the journal's write must fail.
+    auto newer = *saved;
+    check(EditionState::save(card,digest,newer), "publish a competing fixture journal revision");
+    const auto result = bookController.moveTo({6,0});
+    const auto retained = EditionState::lookup(card,digest);
+    check(result == BookController::MoveResult::SaveFailed && retained && retained->revision == newer.revision &&
+          retained->anchor == anchor && bookController.logicalAnchor() == passage && !bookController.hasRenderedPassage(),
+          "a rejected journal update is distinguished from a rejected frame and preserves the saved passage");
+  }
   pageLocs.stopControlTask();
 }

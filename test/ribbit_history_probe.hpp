@@ -26,23 +26,51 @@ inline const char *runFixtureHistoryTest(bool (*waitForLayout)()) {
     return appController.current()==AppController::Ctrl::BOOK &&
            bookController.isBookOpen(name(n)) && waitForLayout();
   };
-  uint32_t firstId;
-  if (!booksDir.getBookId(booksDir.findByFilename(name(0).c_str()),firstId))
-    return "history-first-id";
+  auto failure = [](const char *stage,unsigned index) -> const char * {
+    // Only fixture ordinals and page-map counts leave the board.
+    static char text[72];
+    std::snprintf(text,sizeof(text),"%s,%u,%lu",stage,index+1,
+                  static_cast<unsigned long>(pageLocs.getGeneratedPageEntryCount()));
+    return text;
+  };
   uint32_t oldId{};
   NVSMgr::NVSData oldLast{};
   bool hadLast=nvsMgr.getLast(oldId,oldLast);
   const PageId start{0,0};
   PageId saved{};
   std::array<std::string,11> digests;
+  std::array<uint32_t,11> ids{};
   for (unsigned i=0;i<digests.size();++i) {
-    if (!open(i) || !(bookController.logicalAnchor()==start)) return "history-edition-open";
+    if (!booksDir.getBookId(booksDir.findByFilename(name(i).c_str()),ids[i])) return failure("history-book-id",i);
+    if (!open(i) || !bookController.hasRenderedPassage() || !(bookController.logicalAnchor()==start))
+      return failure("history-open-passage",i);
     const std::string file=std::string(ReaderPaths::books())+"/"+name(i);
     digests[i]=BookController::shelfState(file).digest;
     if (!EditionState::validDigest(digests[i]) ||
+        digests[i]!=bookController.activeBook()->getEditionDigest() ||
         std::find(digests.begin(),digests.begin()+i,digests[i])!=digests.begin()+i)
-      return "history-edition-identity";
-    if (!bookController.goToPage(2) || !bookController.checkpoint()) return "history-turn-save";
+      return failure("history-edition-identity",i);
+    const auto initial=EditionState::lookup(ReaderPaths::root(),digests[i]);
+    if (!initial || !initial->revision || !initial->recent || initial->anchor!=EditionState::Anchor{0,0})
+      return failure("history-open-journal",i);
+    // Each of the three short spine items in rr-a.epub is a single page.
+    PageId target;
+    if (!pageLocs.atOrdinal(2,target) || !(target==PageId{1,0})) return failure("history-page-map",i);
+    using Move = BookController::MoveResult;
+    switch (bookController.moveTo(target)) {
+    case Move::Waiting: return failure("history-turn-wait",i);
+    case Move::Unavailable: return failure("history-turn-prepare",i);
+    case Move::DisplayFailed: return failure("history-turn-panel",i);
+    case Move::SaveFailed: return failure("history-turn-journal",i);
+    case Move::Displayed: break;
+    }
+    if (!bookController.hasRenderedPassage() || !(bookController.logicalAnchor()==target))
+      return failure("history-turn-position",i);
+    if (!bookController.checkpoint()) return failure("history-checkpoint",i);
+    const auto turned=EditionState::lookup(ReaderPaths::root(),digests[i]);
+    if (!turned || turned->revision!=initial->revision+1 || turned->recent!=initial->recent ||
+        turned->anchor!=EditionState::Anchor{target.itemrefIndex,target.offset})
+      return failure("history-turn-readback",i);
     if (!i) {
       saved=bookController.logicalAnchor();
       if (saved==start || !bookController.addBookmark()) return "history-original-bookmark";
@@ -50,10 +78,14 @@ inline const char *runFixtureHistoryTest(bool (*waitForLayout)()) {
   }
   appController.setController(AppController::Ctrl::DIR);
   appController.finishTransitions();
-  if (!nvsMgr.setup() || nvsMgr.idExists(firstId)) return "history-cache-eviction";
-  for (const auto &digest:digests) {
-    auto record=EditionState::lookup(ReaderPaths::root(),digest);
-    if (!record || !record->recent || !record->revision) return "history-card-record";
+  if (!nvsMgr.setup() || nvsMgr.idExists(ids.front())) return "history-cache-eviction";
+  for (unsigned i=0;i<digests.size();++i) {
+    const auto record=EditionState::lookup(ReaderPaths::root(),digests[i]);
+    if (!record || !record->recent || record->anchor!=EditionState::Anchor{saved.itemrefIndex,saved.offset})
+      return failure("history-card-record",i);
+    NVSMgr::NVSData cached{};
+    if (i && (!nvsMgr.getLocation(ids[i],cached) || cached.itemrefIndex!=saved.itemrefIndex || cached.offset!=saved.offset))
+      return failure("history-cache-retained",i);
   }
   if (!open(0) || !(bookController.logicalAnchor()==saved)) return "history-passage-restore";
   auto marks=bookController.bookmarks();

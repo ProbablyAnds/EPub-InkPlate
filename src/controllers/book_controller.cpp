@@ -341,27 +341,31 @@ bool BookController::paintSleep(bool cover) {
   return viewer->displayPage(currentPageId);
 }
 bool BookController::goTo(PageId anchor) {
+  auto result = moveTo(anchor);
+  return result == MoveResult::Displayed || result == MoveResult::Waiting;
+}
+BookController::MoveResult BookController::moveTo(PageId anchor) {
   PageId mapped;
   if (pageLocs.locateReady(anchor,mapped) == PageLocs::Availability::Waiting) {
     awaitPage(Pending::Move,anchor,0,anchor.itemrefIndex);
-    return true;
+    return MoveResult::Waiting;
   }
-  if (!prepare(anchor,mapped)) return false;
+  if (!prepare(anchor,mapped)) return MoveResult::Unavailable;
   if (!bookViewer->displayPage(mapped)) {
     showFailure("The screen could not display that page. Tap to return to your saved passage.");
-    return false;
+    return MoveResult::DisplayFailed;
   }
   if (!(anchor == sourceAnchor) || !record.revision) {
     auto next = record;
     next.anchor = {anchor.itemrefIndex,anchor.offset};
     if (!persist(std::move(next))) {
       showFailure("The card could not save this passage. Your previous saved position is retained.");
-      return false;
+      return MoveResult::SaveFailed;
     }
   }
   currentPageId = mapped;
   sourceAnchor = anchor;
-  return true;
+  return MoveResult::Displayed;
 }
 int BookController::pageNumber() {
   int number = pageLocs.getPageNbr(currentPageId);

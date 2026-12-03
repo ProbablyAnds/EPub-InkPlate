@@ -3,6 +3,7 @@
 // MIT License. Look at file licenses.txt for details.
 
 #pragma once
+#include <iterator>
 
 #include "global.hpp"
 #include "himem.hpp"
@@ -670,6 +671,13 @@ class FormViewer {
     #endif
 
   public:
+    bool fieldBounds(size_t index, Pos &origin, Dim &size) const {
+      if (index >= fields.size()) return false;
+      const auto &field = *std::next(fields.begin(), index);
+      origin = field->getFieldPos();
+      size = field->getFieldDim();
+      return size.width && size.height;
+    }
     auto setCompleted(bool value) -> void { completed = value; }
 
     void show(const char *titleArg, FormEntries formEntriesArg, int8_t sizeArg,

@@ -61,7 +61,9 @@ class FontsDB {
     FontsDB()  = default;
     ~FontsDB() = default;
 
-    auto load(uint8_t configFontIndex) -> bool;
+    auto load(int8_t configFontIndex,const char *family = "") -> bool;
+    int8_t findFamily(const char *family) const;
+    int8_t resolveFamily(int8_t legacyIndex,const char *family) const;
     auto adjustDefaultFont(uint8_t fontIndex) -> void;
     auto getFile(const char *filename, size_t size) -> HimemUniquePtr<char[]>;
 
@@ -71,11 +73,15 @@ class FontsDB {
     }
 
     [[nodiscard]] inline auto isDefaultFont(uint8_t fontIndex) const -> bool {
-      if (fontFaceDescriptors.size() < 3) {
+      if (fontFaceDescriptors.size() <= 3 || fontIndex >= standardFontCount) {
         return false;
       } else {
         return fontFaceDescriptors.at(3)->name.compare(fontNames[fontIndex]) == 0;
       }
+    }
+
+    HimemString regularFile(uint8_t index) const {
+      return index < standardFontCount ? HimemString(FONTS_FOLDER "/").append(regularFname[index]) : HimemString();
     }
 
     auto inline getStandardFontName(uint8_t index) const -> const HimemString & {

@@ -1,6 +1,7 @@
 #include "svg_decoder.hpp"
 
 #include "fonts_db.hpp"
+#include "himem.hpp"
 #include "jpeg_decoder.hpp"
 #include "mypngle.hpp"
 #include "ttf2.hpp"
@@ -191,25 +192,26 @@ auto decodeDataUriImage(std::string_view href, std::string &mime, std::vector<ui
 auto decodeJpegGray(const std::vector<uint8_t> &bytes, RasterImage &out) -> bool {
   if (bytes.empty()) return false;
 
-  JPegDecoder decoder;
-  decoder.setPixelType(JPegPixelType::EIGHT_BIT_GRAYSCALE);
-  if (decoder.openRAM(const_cast<uint8_t *>(bytes.data()), static_cast<int32_t>(bytes.size()),
+  auto decoder = makeUniqueHimem<JPegDecoder>();
+  if (!decoder) return false;
+  decoder->setPixelType(JPegPixelType::EIGHT_BIT_GRAYSCALE);
+  if (decoder->openRAM(const_cast<uint8_t *>(bytes.data()), static_cast<int32_t>(bytes.size()),
                       onJpegDraw) == 0)
     return false;
 
-  out.width  = decoder.getWidth();
-  out.height = decoder.getHeight();
+  out.width  = decoder->getWidth();
+  out.height = decoder->getHeight();
   if (out.width <= 0 || out.height <= 0) {
-    decoder.close();
+    decoder->close();
     return false;
   }
   out.pixels.assign(static_cast<std::size_t>(out.width) * static_cast<std::size_t>(out.height),
                     0xff);
 
   JpegDecodeContext ctx{&out};
-  decoder.setUserPointer(&ctx);
-  const int ok = decoder.decode(0, 0, {});
-  decoder.close();
+  decoder->setUserPointer(&ctx);
+  const int ok = decoder->decode(0, 0, {});
+  decoder->close();
   return ok != 0;
 }
 

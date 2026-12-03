@@ -22,18 +22,27 @@
 #include <iomanip>
 
 auto LinearBooksDirViewer::setup() -> void {
-  booksPerPage = (Screen::getHeight() - FIRST_ENTRY_YPOS - 20 + SPACE_BETWEEN_ENTRIES) /
-                 (BooksDir::coverDim.height + SPACE_BETWEEN_ENTRIES);
+  #if INKPLATE_6PLUS || TOUCH_TRIAL
+  const int first = shelfTop();
+  #else
+  const int first = FIRST_ENTRY_YPOS;
+  #endif
+  booksPerPage = std::max(1, (Screen::getHeight() - first - 20 + SPACE_BETWEEN_ENTRIES) /
+                 (BooksDir::coverDim.height + SPACE_BETWEEN_ENTRIES));
   pageCount    = (booksDir.getBookCount() + booksPerPage - 1) / booksPerPage;
 
   currentPageNbr = -1;
   currentBookIdx = -1;
   currentItemIdx = -1;
 
-  topYPos = (Screen::getHeight() - 20 -
+  #if INKPLATE_6PLUS || TOUCH_TRIAL
+  topYPos = first;
+  #else
+  topYPos = (Screen::getHeight() + first - 20 -
              ((booksPerPage * BooksDir::coverDim.height) +
               ((booksPerPage - 1) * SPACE_BETWEEN_ENTRIES))) / 2;
 
+  #endif
   LOG_D("Books count: {}", booksDir.getBookCount());
 }
 
@@ -64,8 +73,32 @@ auto LinearBooksDirViewer::showPage(int16_t pageNbr, int16_t hightlightItemIdx) 
 
   page->start(fmt);
 
+  #if INKPLATE_6PLUS || TOUCH_TRIAL
+  for (; bookIdx<last; ++bookIdx) {
+  #else
   for (int itemIdx = 0; bookIdx < last; itemIdx++, bookIdx++) {
+#endif
 
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+    auto book = booksDir.getBookData(bookIdx);
+    if (!book)
+      break;
+    const int x = TouchControls::GUTTER + BooksDir::coverDim.width + 22;
+    if (book->coverSize()) {
+      auto pic = Picture::Make(book->coverDim, (uint8_t *)book->coverBitmap, book->coverSize(), 4);
+      page->putPicture(
+          std::move(pic),
+          Pos(TouchControls::GUTTER + (BooksDir::coverDim.width - book->coverDim.width) / 2,
+              ypos + (BooksDir::coverDim.height - book->coverDim.height) / 2));
+    }
+    const int baseline = ypos + BooksDir::coverDim.height / 2;
+    TouchControls::label(*page, book->title[0] ? book->title : book->filename, x, baseline,
+                         Screen::getWidth() - x - TouchControls::GUTTER, 14);
+    TouchControls::label(*page, book->author[0] ? book->author : book->filename, x, baseline + 35,
+                         Screen::getWidth() - x - TouchControls::GUTTER, 10, SYSTEM_ITALIC_FONT_INDEX);
+    TouchControls::rule(*page, ypos + BooksDir::coverDim.height + 9);
+    ypos += BooksDir::coverDim.height + SPACE_BETWEEN_ENTRIES;
+#else
     int16_t top_pos = ypos;
 
     auto    book = booksDir.getBookData(bookIdx);
@@ -76,13 +109,13 @@ auto LinearBooksDirViewer::showPage(int16_t pageNbr, int16_t hightlightItemIdx) 
     page->putPicture(std::move(picture),
                      Pos(10 + BooksDir::coverDim.width - book->coverDim.width, ypos));
 
-    #if !(INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK || TOUCH_TRIAL)
+#if !(INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK || TOUCH_TRIAL)
       if (itemIdx == currentItemIdx) {
         page->putHighlight(
           Dim(Screen::getWidth() - (25 + BooksDir::coverDim.width), BooksDir::coverDim.height),
           Pos(xpos - 5, ypos));
       }
-    #endif
+#endif
 
     fmt.fontIndex    = TITLE_FONT;
     fmt.fontSize     = TITLE_FONT_SIZE;
@@ -93,9 +126,9 @@ auto LinearBooksDirViewer::showPage(int16_t pageNbr, int16_t hightlightItemIdx) 
 
     page->setLimits(fmt);
     page->newParagraph(fmt);
-    #if EPUB_INKPLATE_BUILD
+#if EPUB_INKPLATE_BUILD
       if (nvsMgr.idExists(book->id)) { page->addText("[Reading] ", fmt); }
-    #endif
+#endif
     page->addText(book->title, fmt);
     page->endParagraph(fmt);
 
@@ -108,9 +141,13 @@ auto LinearBooksDirViewer::showPage(int16_t pageNbr, int16_t hightlightItemIdx) 
     page->endParagraph(fmt);
 
     ypos = top_pos + BooksDir::coverDim.height + SPACE_BETWEEN_ENTRIES;
+#endif
   }
 
-  ScreenBottom::show(page, pageNbr, pageCount);
+  #if INKPLATE_6PLUS || TOUCH_TRIAL
+    shelfHeader(*page);
+  #endif
+  ScreenBottom::show(page, pageNbr, std::max<int16_t>(1, pageCount));
 
   page->paint();
 }

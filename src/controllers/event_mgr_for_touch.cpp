@@ -16,14 +16,16 @@
 
   #include "config.hpp"
   #include "controllers/app_controller.hpp"
+  #include "controllers/catalog_controller.hpp"
   #include "helpers/goto_deep_sleep.hpp"
   #include "logging.hpp"
   #include "models/page_locs.hpp"
   #include "viewers/page.hpp"
 
-  const char *EventMgr::eventStr[9] = { "NONE",         "TAP",         "HOLD",
+  const char *EventMgr::eventStr[13] = { "NONE",         "TAP",         "HOLD",
                                         "SWIPE_LEFT",   "SWIPE_RIGHT", "PINCH_ENLARGE",
-                                        "PINCH_REDUCE", "RELEASE",     "WAKEUP_BUTTON" };
+                                        "PINCH_REDUCE", "RELEASE",     "WAKEUP_BUTTON", "SLIDER_DOWN", "SLIDER_MOVE",
+                                        "SLIDER_UP", "SLIDER_CANCEL" };
 
   #define U16(v) static_cast<uint16_t>(v)
 
@@ -45,6 +47,80 @@
 
   #include "logging.hpp"
 
+  #if INKPLATE_6PLUS
+    #include "controllers/original_touch.hpp"
+    #include "controllers/reader_overlay.hpp"
+    #include "controllers/book_controller.hpp"
+    #include "controllers/books_dir_controller.hpp"
+    #include "controllers/device_pages.hpp"
+    #include "helpers/reader_battery.hpp"
+    #include "helpers/reader_selftest.hpp"
+    #include "reader_trace.hpp"
+    #include "viewers/reader_shell.hpp"
+    #include "esp_timer.h"
+    namespace {
+    bool batteryBanner{}, criticalMessage{};
+    void restoreAfterPowerMessage() {
+      const auto view=appController.current();
+      if (view==AppController::Ctrl::BOOK && bookController.activeBook()) {
+        readerOverlay.reset();
+        bookController.redrawCurrent(true);
+      } else if (view==AppController::Ctrl::SYSTEM && devicePages.powerPage()) devicePages.enter();
+      else if (view==AppController::Ctrl::DIR) booksDirController.enter();
+      else { appController.setController(AppController::Ctrl::DIR); appController.finishTransitions(); }
+    }
+    bool powerEvent(const EventMgr::Event &event) {
+      auto &policy=ReaderBattery::policy;
+      if (!policy.qualified()) return false;
+      if (ReaderBattery::pollCritical()) {
+        if (!criticalMessage) {
+          MsgViewer::show(MsgViewer::MsgType::ALERT,false,true,"Battery critically low",
+                          "Stopping transfers and saving your place before sleeping.");
+          criticalMessage=true;
+          batteryBanner=false;
+        }
+        policy.attemptSleep(CardWriter::busy(),[] {return prepareReaderShutdown(true);},[] {
+          ReaderTrace::mark(ReaderTrace::Point::Sleep,0);
+          inkplate_platform.deep_sleep(EInk::WAKE_UP_PIN,0);
+        });
+        return true;
+      }
+      if (criticalMessage || (batteryBanner && !policy.warning())) {
+        criticalMessage=batteryBanner=false;
+        restoreAfterPowerMessage();
+        return true;
+      }
+      if (batteryBanner) {
+        if (event.kind==EventMgr::EventKind::NONE) return false;
+        const int x=ReaderShell::designX(event.x),y=ReaderShell::designY(event.y);
+        const bool tapOnBanner=event.kind==EventMgr::EventKind::TAP && x>=28 && x<730 && y>=816 && y<912;
+        if (tapOnBanner && !(x>=576 && x<716 && y>=827 && y<899)) return true;
+        policy.dismiss();
+        batteryBanner=false;
+        restoreAfterPowerMessage();
+        return tapOnBanner;
+      }
+      if (!policy.warning() || event.kind!=EventMgr::EventKind::NONE) return false;
+      const bool cleanReader=appController.current()==AppController::Ctrl::BOOK && !readerOverlay.visible() &&
+                             !bookController.pendingPreparation() && bookController.activeBook();
+      const bool powerPage=appController.current()==AppController::Ctrl::SYSTEM && devicePages.powerPage();
+      if (!cleanReader && !powerPage) return false;
+      const bool saved=policy.saveWarning([] {return bookController.checkpoint();});
+      auto page=Page::Make(appFonts);
+      if (!page) return false;
+      using namespace ReaderShell;
+      page->start(Page::Format{});
+      box(*page,28,816,702,96,true);
+      text(*page,"Battery low. Connect power soon.",44,853,524,10);
+      if (!saved || cleanReader)
+        text(*page,saved?"Your place is saved.":"Check the card to save your place.",44,890,524,8);
+      button(*page,"Dismiss",576,827,140,72);
+      page->paint(false,true);
+      batteryBanner=true;
+      return true;
+    }
+    }
+  #else
   static QueueHandle_t touchscreenIsrQueue   = NULL;
   static QueueHandle_t touchscreenEventQueue = NULL;
 
@@ -218,17 +294,32 @@
     }
   }
 
+  #endif
+
   auto EventMgr::setOrientation(Screen::Orientation orient) -> void {}
 
   auto EventMgr::someEventWaiting() -> bool {
-    return uxQueueMessagesWaiting(touchscreenEventQueue) > 0;
+    #if INKPLATE_6PLUS
+      return OriginalTouch::waiting();
+    #else
+      return uxQueueMessagesWaiting(touchscreenEventQueue) > 0;
+    #endif
   }
 
   const EventMgr::Event &EventMgr::getEvent() {
     static Event event;
+    #if INKPLATE_6PLUS
+      unsigned wait=readerOverlay.waitMs();
+      if (CardWriter::powerPaused()) wait=std::min(300U,wait);
+      else if (ReaderBattery::policy.qualified()) wait=std::min(10000U,wait);
+      if(appController.current()==AppController::Ctrl::BOOK && bookController.pendingPreparation()) wait=200;
+      if (appController.current()==AppController::Ctrl::CATALOG) wait=std::min(2000U,wait);
+      if (!OriginalTouch::receive(event,wait)) event = {};
+    #else
     if (!xQueueReceive(touchscreenEventQueue, &event, pdMS_TO_TICKS(15E3))) {
       event.kind = EventKind::NONE;
     }
+    #endif
     return event;
   }
 
@@ -294,6 +385,28 @@
   }
 
   auto EventMgr::toUserCoord(uint16_t &x, uint16_t &y) -> void {
+    #if INKPLATE_6PLUS
+      auto orientation = screen.getOrientation();
+      const int64_t w = Screen::getWidth(), h = Screen::getHeight();
+      const bool rotated = orientation == Screen::Orientation::TOP || orientation == Screen::Orientation::BOTTOM;
+      const int64_t cw = rotated ? h : w, ch = rotated ? w : h;
+      int64_t cx, cy;
+      if (a && divider) {
+        cx = (a*x + b*y + c) / divider;
+        cy = (d*x + e*y + f) / divider;
+      } else {
+        cx = int64_t(x) * (cw-1) / std::max<uint16_t>(1,OriginalTouch::resolutionX());
+        cy = int64_t(y) * (ch-1) / std::max<uint16_t>(1,OriginalTouch::resolutionY());
+      }
+      cx = std::clamp<int64_t>(cx,0,cw-1);
+      cy = std::clamp<int64_t>(cy,0,ch-1);
+      switch (orientation) {
+        case Screen::Orientation::RIGHT: x = cx;       y = cy;       break;
+        case Screen::Orientation::LEFT:  x = w-1-cx;   y = h-1-cy;   break;
+        case Screen::Orientation::TOP:   x = cy;       y = h-1-cx;   break;
+        case Screen::Orientation::BOTTOM:x = w-1-cy;   y = cx;       break;
+      }
+    #else
     uint16_t            temp;
     Screen::Orientation orientation = screen.getOrientation();
 
@@ -367,6 +480,7 @@
 
       LOG_D("Result of transform: [{}, {}]", x, y);
     }
+    #endif
   }
 
   auto EventMgr::calibrationEvent(const Event &event) -> bool {
@@ -393,12 +507,10 @@
 
         #undef SWAP
 
-        #define X0 touchPoint.x[0]
-        #define X1 touchPoint.x[1]
-        #define X2 touchPoint.x[2]
-        #define Y0 touchPoint.y[0]
-        #define Y1 touchPoint.y[1]
-        #define Y2 touchPoint.y[2]
+        // Keep three-point determinant/products in 64-bit arithmetic across the
+        // full 12-bit ELAN sensor range, including cross terms in c and f.
+        const int64_t X0 = touchPoint.x[0], X1 = touchPoint.x[1], X2 = touchPoint.x[2];
+        const int64_t Y0 = touchPoint.y[0], Y1 = touchPoint.y[1], Y2 = touchPoint.y[2];
 
         calibPoint = { .x = { 100, U16(e_ink.get_height() - 100), U16(e_ink.get_height() / 2) },
                        .y = { 100, U16(e_ink.get_width() / 2), U16(e_ink.get_width() - 100) } };
@@ -413,7 +525,12 @@
         LOG_D("Touch points: [{}, {}] [{}, {}] [{}, {}]", X0,  Y0,  X1,  Y1,  X2,  Y2);
         LOG_D("Calib points: [{}, {}] [{}, {}] [{}, {}]", XD0, YD0, XD1, YD1, XD2, YD2);
 
-        divider = ((X0 - X2) * (Y1 - Y2)) - ((X1 - X2) * (Y0 - Y2));
+        const int64_t determinant = ((X0 - X2) * (Y1 - Y2)) - ((X1 - X2) * (Y0 - Y2));
+        if (!determinant) {
+          showCalibration();
+          return false;
+        }
+        divider = determinant;
 
         a = (((XD0 - XD2) * (Y1 - Y2)) - ((XD1 - XD2) * (Y0 - Y2)));
         b = (((X0 - X2) * (XD1 - XD2)) - ((XD0 - XD2) * (X1 - X2)));
@@ -427,12 +544,6 @@
         LOG_D("Coefficients: a:{} b:{} c:{} d:{} e:{} f:{} divider:{}", a, b, c, d, e,
               f, divider);
 
-        #undef X0
-        #undef X1
-        #undef X2
-        #undef Y0
-        #undef Y1
-        #undef Y2
 
         #undef XD0
         #undef XD1
@@ -474,32 +585,63 @@
 
 
   auto EventMgr::loop() -> void {
+    #if INKPLATE_6PLUS
+      static int64_t lastActivity=esp_timer_get_time();
+    #endif
     while (1) {
       const EventMgr::Event &event = getEvent();
+      #if INKPLATE_6PLUS
+        if (powerEvent(event)) return;
+      #endif
 
       if (event.kind != EventKind::NONE) {
         LOG_D("Got Event {}", (int)event.kind);
+        #if INKPLATE_6PLUS
+          lastActivity=esp_timer_get_time();
+        #endif
         appController.inputEvent(event);
+        #if INKPLATE_6PLUS
+          if (ReaderBattery::policy.warning()) powerEvent({});
+        #endif
         ESP::show_heaps_info();
         return;
       } else {
+        #if INKPLATE_6PLUS
+          if (OriginalTouch::fixtureBoundary()) return;
+          readerOverlay.expire();
+          if(appController.current()==AppController::Ctrl::BOOK && bookController.pendingPreparation()) bookController.pollPreparation();
+          if (appController.current()==AppController::Ctrl::CATALOG) catalogController.pollSession();
+          if (readerOverlay.sliderHeld() || esp_timer_get_time()-lastActivity<15000000) continue;
+          lastActivity=esp_timer_get_time();
+        #endif
         // Nothing received in 15 seconds, put the device in Light Sleep Mode.
         // After some delay, the device will then be put in Deep Sleep Mode,
         // rebooting after the user press a key.
 
         if (!stayOn) {   // Unless somebody wants to keep us awake...
+          #if INKPLATE_6PLUS
+            if (appController.current() == AppController::Ctrl::CATALOG) catalogController.idle();
+          #endif
           if (pageLocs.isControlTaskReadyToBeStopped()) { pageLocs.stopControlTask(); }
 
           int8_t lightSleepDuration = 2;
           config.get(Config::Ident::TIMEOUT, &lightSleepDuration);
 
           LOG_D("Light Sleep for {} minutes...", lightSleepDuration);
+          #if INKPLATE_6PLUS
+          const bool expired = OriginalTouch::sleepUntilInput(lightSleepDuration);
+          ReaderSelfTest::idleLightResult(expired);
+          if (expired && lightSleepDuration>0) {
+          #else
           ESP::delay(500);
-
           if (inkplate_platform.light_sleep(lightSleepDuration, TouchScreen::INTERRUPT_PIN, 0)) {
+          #endif
             LOG_I("Timed out on Light Sleep. Going now to Deep Sleep");
 
             gotoDeepSleep(lightSleepDuration);
+            #if INKPLATE_6PLUS
+            ReaderSelfTest::idleShutdownReturned();
+            #endif
           }
         }
       }
@@ -509,6 +651,9 @@
   auto EventMgr::setup() -> bool {
 
     retrieveCalibrationValues();
+    #if INKPLATE_6PLUS
+      return OriginalTouch::setup();
+    #else
 
     touchscreenIsrQueue   = xQueueCreate(  // create a queue to handle gpio event from isr
       20, sizeof(uint32_t));
@@ -521,6 +666,7 @@
     xTaskCreate(getEventTask, "GetEvent", 2000, nullptr, 10, &taskHandle);
 
     return true;
+    #endif
   }
 
 #endif

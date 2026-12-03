@@ -4,7 +4,7 @@
 
 #include "global.hpp"
 
-#if EPUB_INKPLATE_BUILD
+#if EPUB_INKPLATE_BUILD && !INKPLATE_6PLUS
 
   #include "config.hpp"
   #include "controllers/wifi.hpp"
@@ -12,6 +12,8 @@
   #include "viewers/msg_viewer.hpp"
 
   #include <fstream>
+  #include <strings.h>
+  #include <string_view>
   #include <sys/param.h>
   #include <sys/stat.h>
   #include <sys/unistd.h>
@@ -24,6 +26,7 @@
 
   #include "esp_http_server.h"
   #include "esp_vfs.h"
+  #include "reader_paths.hpp"
 
   #include "config.hpp"
 
@@ -41,7 +44,7 @@
   static httpd_handle_t server = nullptr;
 
   struct FileServerData {
-    char base_path[ESP_VFS_PATH_MAX + 1];
+    char base_path[FILE_PATH_MAX];
     char scratch[SCRATCH_BUFSIZE];
   };
 
@@ -65,6 +68,39 @@
     httpd_resp_set_type(req, "image/x-icon");
     httpd_resp_send(req, (const char *)favicon_ico_start, favicon_ico_size);
     return ESP_OK;
+  }
+
+  static bool epubFilename(std::string_view name) {
+    return name.size() > 5 && strncasecmp(name.data() + name.size() - 5, ".epub", 5) == 0;
+  }
+
+  static std::string encodeName(std::string_view name) {
+    constexpr char hex[] = "0123456789ABCDEF";
+    std::string result;
+    for (unsigned char c : name) {
+      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+        result += static_cast<char>(c);
+      } else {
+        result += '%';
+        result += hex[c >> 4];
+        result += hex[c & 15];
+      }
+    }
+    return result;
+  }
+
+  static std::string escapeText(std::string_view name) {
+    std::string result;
+    for (char c : name) {
+      switch (c) {
+      case '&': result += "&amp;"; break;
+      case '<': result += "&lt;"; break;
+      case '>': result += "&gt;"; break;
+      default: result += c; break;
+      }
+    }
+    return result;
   }
 
   /* Send HTTP response with a run-time generated html consisting of
@@ -161,7 +197,8 @@
       "<tbody>");
 
     while ((entry = readdir(dir)) != NULL) {
-      if (strcmp(&entry->d_name[strlen(entry->d_name) - 5], ".epub") != 0) { continue; }
+      if (!epubFilename(entry->d_name) || entry->d_type == DT_DIR) continue;
+      const std::string url = "/" + encodeName(entry->d_name);
 
       entrytype = (entry->d_type == DT_DIR ? "directory" : "file");
 
@@ -188,21 +225,16 @@
       }
 
       httpd_resp_sendstr_chunk(req, "<tr><td><a href=\"");
-      httpd_resp_sendstr_chunk(req, req->uri);
-      httpd_resp_sendstr_chunk(req, entry->d_name);
-      if (entry->d_type == DT_DIR) {
-        httpd_resp_sendstr_chunk(req, "/");
-      }
+      httpd_resp_sendstr_chunk(req, url.c_str());
       httpd_resp_sendstr_chunk(req, "\">");
-      httpd_resp_sendstr_chunk(req, entry->d_name);
+      httpd_resp_sendstr_chunk(req, escapeText(entry->d_name).c_str());
       httpd_resp_sendstr_chunk(req, "</a></td><td>");
       httpd_resp_sendstr_chunk(req, entrytype);
       httpd_resp_sendstr_chunk(req, "</td><td>");
       httpd_resp_sendstr_chunk(req, theSize.c_str());
       httpd_resp_sendstr_chunk(req, "</td><td>");
       httpd_resp_sendstr_chunk(req, "<form method=\"post\" action=\"/delete");
-      httpd_resp_sendstr_chunk(req, req->uri);
-      httpd_resp_sendstr_chunk(req, entry->d_name);
+      httpd_resp_sendstr_chunk(req, url.c_str());
       httpd_resp_sendstr_chunk(req, "\"><button type=\"submit\">Delete</button></form>");
       httpd_resp_sendstr_chunk(req, "</td></tr>\n");
     }
@@ -218,12 +250,8 @@
     return ESP_OK;
   }
 
-  inline auto isFileExt(const std::string &filename, const char *ext) -> bool {
-    return (filename.substr(filename.size() - sizeof(ext), sizeof(ext)).compare(ext) == 0);
-  }
-
   static auto setContentTypeFromFile(httpd_req_t *req, const std::string &filename) -> esp_err_t {
-    if (isFileExt(filename, ".epub")) {
+    if (epubFilename(filename)) {
       return httpd_resp_set_type(req, "application/epub+zip");
     }
 
@@ -248,21 +276,20 @@
       pathlen = MIN(pathlen, hash - uri);
     }
 
-    dest              = base_path;
-    const char *strIn = uri;
-    int         count         = pathlen;
-
-    while (count > 0) {
-      if (strIn[0] == '%') {
-        dest.push_back((char)((hexToBin(strIn[1]) << 4) + hexToBin(strIn[2])));
-        count -= 3;
-        strIn += 3;
-      } else {
-        dest.push_back(*strIn++);
-        count--;
+    std::string name;
+    for (size_t i = 0; i < pathlen; ++i) {
+      unsigned char c = uri[i];
+      if (c == '%') {
+        if (i + 2 >= pathlen || !isxdigit((unsigned char)uri[i+1]) || !isxdigit((unsigned char)uri[i+2])) return {};
+        c = (hexToBin(uri[i+1]) << 4) | hexToBin(uri[i+2]);
+        i += 2;
       }
+      if (c < 32 || c == 127 || c == '\\' || c == ':' || (c == '/' && !name.empty())) return {};
+      name += static_cast<char>(c);
     }
-
+    if (name.empty() || name[0] != '/' || name == "/." || name == "/.." || name.size() > 128 ||
+        (name.size() > 1 && (name.back() == ' ' || name.back() == '.'))) return {};
+    dest = base_path + name;
     return dest.substr(basePathLen);
   }
 
@@ -280,6 +307,7 @@
 
     LOG_D("filepath = {}, filename = {}", filepath, filename);
 
+    if (filename.empty()) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid filename"); return ESP_FAIL; }
     if (filename.back() == '/') {
       return httpRespDirHtml(req, filepath.c_str());
     }
@@ -347,7 +375,7 @@
     /* Note sizeof() counts NULL termination hence the -1 */
     std::string filename = getPathFromUri(filepath, ((FileServerData *)req->user_ctx)->base_path,
                                           req->uri + sizeof("/upload") - 1);
-    if (filename[filename.size() - 1] == '/') {
+    if (!epubFilename(filename)) {
       LOG_E("Invalid filename : {}", filename);
       httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Invalid filename");
       return ESP_FAIL;
@@ -387,9 +415,6 @@
 
       LOG_I("Remaining size : {}", remaining);
       if ((received = httpd_req_recv(req, buf, MIN(remaining, SCRATCH_BUFSIZE))) <= 0) {
-        if (received == HTTPD_SOCK_ERR_TIMEOUT) {
-          continue;
-        }
 
         fd.close();
         unlink(filepath.c_str());
@@ -418,6 +443,11 @@
       remaining -= received;
     }
     fd.close();
+    if (!fd) {
+      unlink(filepath.c_str());
+      httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Unable to finish writing file");
+      return ESP_FAIL;
+    }
     LOG_I("File reception complete");
 
     /* Redirect onto root to see the updated file list */
@@ -439,7 +469,7 @@
     /* Note sizeof() counts NULL termination hence the -1 */
     std::string filename = getPathFromUri(filepath, ((FileServerData *)req->user_ctx)->base_path,
                                           req->uri + sizeof("/delete") - 1);
-    if (filename[filename.size() - 1] == '/') {
+    if (!epubFilename(filename)) {
       LOG_E("Invalid filename : {}", filename);
       httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Invalid filename");
       return ESP_FAIL;
@@ -499,7 +529,7 @@
       LOG_E("Failed to allocate memory for server data");
       return ESP_ERR_NO_MEM;
     }
-    strcpy(serverData->base_path, "/sdcard/books");
+    snprintf(serverData->base_path, sizeof(serverData->base_path), "%s", ReaderPaths::books());
 
     httpd_config_t httpd_config = HTTPD_DEFAULT_CONFIG();
 
@@ -513,6 +543,8 @@
     LOG_I("Starting HTTP Server on port {}...", port);
     esp_err_t res = httpd_start(&server, &httpd_config);
     if (res != ESP_OK) {
+      free(serverData);
+      serverData = nullptr;
       LOG_E("Failed to start file server ({})!", esp_err_to_name(res));
       return ESP_FAIL;
     }

@@ -26,8 +26,9 @@
  */
 class BooksDir {
 public:
-  static constexpr uint16_t BOOKS_DIR_DB_VERSION = 7;
+  static constexpr uint16_t BOOKS_DIR_DB_VERSION = 8;
 
+  static constexpr size_t SEARCH_LIMIT = 200;
   static constexpr uint8_t FILENAME_SIZE     = 128;
   static constexpr uint8_t TITLE_SIZE        = 128;
   static constexpr uint8_t AUTHOR_SIZE       = 64;
@@ -79,11 +80,14 @@ public:
     uint32_t id;                        ///< (Almost) Unique id computed from the filename
     char title[TITLE_SIZE];             ///< Title from epub meta-data
     char author[AUTHOR_SIZE];           ///< Author from epub meta-data
+    char edition[65];
+    Dim coverLimit;
+    uint8_t coverQuality;
     char description[DESCRIPTION_SIZE]; ///< Description from epub meta-data
     Dim coverDim;                       ///< Dimensions of the cover bitmap
     uint8_t coverBitmap[];              ///< Cover bitmap shrinked for books list presentation
 
-    auto coverSize() const -> uint32_t { return coverDim.width * coverDim.height; }
+    auto coverSize() const -> uint32_t { return ((uint32_t(coverDim.width) + 1) / 2) * coverDim.height; }
   };
 
   class PartialRecord {
@@ -92,6 +96,10 @@ public:
     int32_t fileSize;
     uint32_t id;
     char title[TITLE_SIZE];
+    char author[AUTHOR_SIZE];
+    char edition[65];
+    Dim coverLimit;
+    uint8_t coverQuality;
     PartialRecord()  = default;
     ~PartialRecord() = default;
     static inline auto Make() { return makeUniqueHimem<PartialRecord>(); }
@@ -117,8 +125,6 @@ public:
 
 private:
   static constexpr char const *TAG            = "BooksDir";
-  static constexpr char const *BOOKS_DIR_FILE = MAIN_FOLDER "/books_dir.db";
-  static constexpr char const *NEW_DIR_FILE   = MAIN_FOLDER "/new_dir.db";
   static constexpr char const *APP_NAME       = "EPUB-INKPLATE";
 
   SimpleDBPtr db; ///< The SimpleDB database
@@ -138,18 +144,36 @@ private:
   struct IndexInfo {
     uint32_t id;
     uint16_t dbIndex;
+    char edition[65]{};
+    static IndexInfo make(uint32_t id,uint16_t index,const char *digest) {
+      IndexInfo info{id,index,{}};
+      strlcpy(info.edition,digest,sizeof(info.edition));
+      return info;
+    }
   };
 
   using SortedIndex = HimemMap<HimemString, IndexInfo>; ///< Sorted map of book names and indexes.
   SortedIndex sortedIndex; ///< Books index pointing at the db index of each book
 
+  uint32_t revision{};
+  size_t skipped{};
+  bool available{};
+
   auto clearDb() -> void;
   auto setCoverSize() -> void;
-  auto checkDbContent(char *bookFilename, int16_t &bookIndex, SortedIndex &tempIndex) -> void;
+  auto checkDbContent(char *bookFilename, int16_t &bookIndex, SortedIndex &tempIndex) -> bool;
   auto cleanupDb(char *bookFilename, int16_t &bookIndex) -> bool;
   auto loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_t &bookIndex,
-                        SortedIndex &tempIndex) -> std::pair<bool, bool>;
+                        SortedIndex &tempIndex, bool showProgress) -> std::pair<bool, bool>;
 
+public:
+  bool rebuild();
+private:
+  bool rebuilding = false;
+  bool haveRefreshBackup{};
+  bool backupForRefresh();
+  bool restorePublished();
+  bool refreshContents(char *file, int16_t &index, bool forceInit, bool showProgress);
 public:
   BooksDir() : db(SimpleDB::Make()) {}
   ~BooksDir() {
@@ -176,7 +200,24 @@ public:
    * retrieve the data.
    */
   auto getBookData(uint16_t idx) -> EBookRecordPtr;
-  // auto getBookDataFromDbIndex(uint16_t idx) -> EBookRecordPtr;
+  using Matches = HimemVector<uint16_t>; // Database record numbers in submission order
+  bool find(std::string_view query, Matches &matches, size_t &total);
+  bool projection(uint16_t dbIdx, PartialRecord &record);
+  template<typename Visitor> void visitFilenames(Visitor visitor) const {
+    int16_t index=0;
+    for (const auto &entry:sortedIndex)
+      visitor(index++,entry.first.c_str()+entry.first.find('\0')+1);
+  }
+  template<typename Visitor> void visitEditions(Visitor visitor) const {
+    int16_t ordinal=0;
+    for (const auto &[key,row] : sortedIndex)
+      visitor(ordinal++,key.data()+key.find('\0')+1,row.edition);
+  }
+  int16_t findByFilename(const char *filename) const;
+  bool legacyAlias(uint32_t id,std::string &basename,std::string &edition) const;
+  uint32_t getRevision() const { return revision; }
+  size_t skippedBooks() const { return skipped; }
+  bool isAvailable() const { return available; }
   auto getBookId(uint16_t idx, uint32_t &id) -> bool;
   auto getBookIndex(uint32_t id, uint16_t &idx) -> bool;
   auto setTrackOrder(uint32_t id, int8_t pos) -> void;
@@ -194,7 +235,7 @@ public:
 
   auto getSortedIdxFromId(uint32_t id) -> int16_t {
     int i = 0;
-    for (auto entry : sortedIndex) {
+    for (const auto &entry : sortedIndex) {
       if (entry.second.id == id) {
         return i;
       }
@@ -238,7 +279,7 @@ public:
    * @return true  The refresh process completed successfully.
    * @return false Some error happened.
    */
-  auto refresh(char *bookFilename, int16_t &bookIndex, bool forceInit = false) -> bool;
+  auto refresh(char *bookFilename, int16_t &bookIndex, bool forceInit = false, bool showProgress = true) -> bool;
 
   /**
    * @brief Close the SimpleDB database

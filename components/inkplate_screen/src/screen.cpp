@@ -11,6 +11,11 @@
 #include "screen.hpp"
 
 #include "esp.hpp"
+#if INKPLATE_6PLUS
+#include "reader_trace.hpp"
+#include "reader_paths.hpp"
+#include "esp_timer.h"
+#endif
 
 #include <iomanip>
 
@@ -142,6 +147,7 @@ auto Screen::drawPicture(PicturePtr &picture, Pos pos) -> void {
 #undef NIBBLE2
 
 auto Screen::drawRectangle(Dim dim, Pos pos, uint8_t color) -> void {
+  if (pos.x >= width || pos.y >= height || !dim.width || !dim.height) return;
   uint32_t xMax = pos.x + dim.width;
   uint32_t yMax = pos.y + dim.height;
 
@@ -226,6 +232,10 @@ auto Screen::drawArc(uint16_t xMid, uint16_t yMid, uint8_t radius, Corner corner
 void Screen::drawRoundRectangle(Dim dim, Pos pos,
                                 uint8_t color) //, bool show)
 {
+  if (pos.x >= width || pos.y >= height) return;
+  dim.width = std::min<uint16_t>(width - pos.x, dim.width);
+  dim.height = std::min<uint16_t>(height - pos.y, dim.height);
+  if (dim.width < 22 || dim.height < 22) return drawRectangle(dim, pos, color);
   int16_t xMax = pos.x + dim.width;
   int16_t yMax = pos.y + dim.height;
 
@@ -288,7 +298,7 @@ void Screen::drawRoundRectangle(Dim dim, Pos pos,
     color_mask |= (color_mask << 16);
 
     uint32_t first_mask = ~(0x77777777 << ((pos.x & 0x07) << 2));
-    uint32_t last_mask  = ~(0x77777777 >> ((8 - ((pos.x + dim.width) & 0x07)) << 2));
+    uint32_t last_mask  = ~(0x77777777u >> ((7 - ((pos.x + dim.width - 1) & 0x07)) << 2));
 
     LOG_D("Masks: {:#010x}, {:010x}, {:010x}", first_mask, last_mask, color_mask);
 
@@ -328,7 +338,7 @@ void Screen::drawRoundRectangle(Dim dim, Pos pos,
 
     if (color == 1) {
       uint32_t first_mask = 0xFFFFFFFF << (pos.x & 0x1F);
-      uint32_t last_mask  = 0xFFFFFFFF >> (32 - ((pos.x + dim.width) & 0x1F));
+      uint32_t last_mask  = 0xFFFFFFFFu >> (31 - ((pos.x + dim.width - 1) & 0x1F));
 
       LOG_D("Masks: {:#010x}, {:#010x}", first_mask, last_mask);
 
@@ -350,7 +360,7 @@ void Screen::drawRoundRectangle(Dim dim, Pos pos,
       }
     } else {
       uint32_t first_mask = ~(0xFFFFFFFF << (pos.x & 0x1F));
-      uint32_t last_mask  = ~(0xFFFFFFFF >> (32 - ((pos.x + dim.width) & 0x1F)));
+      uint32_t last_mask  = ~(0xFFFFFFFFu >> (31 - ((pos.x + dim.width - 1) & 0x1F)));
 
       LOG_D("Masks: {:#010x}, {:#010x}", first_mask, last_mask);
 
@@ -378,6 +388,9 @@ void Screen::drawRoundRectangle(Dim dim, Pos pos,
 auto Screen::colorizeRegion(Dim dim, Pos pos,
                             uint8_t color) -> void //, bool show)
 {
+  if (pos.x >= width || pos.y >= height || !dim.width || !dim.height) return;
+  dim.width = std::min<uint16_t>(width - pos.x, dim.width);
+  dim.height = std::min<uint16_t>(height - pos.y, dim.height);
   #if !(INKPLATE_10 || INKPLATE_10_V2)
     if (pixelResolution == PixelResolution::ONE_BIT) {
       color = color == Color::BLACK ? 1 : 0;
@@ -481,6 +494,9 @@ auto Screen::setup(PixelResolution resolution, Orientation orientation) -> void 
 
 auto Screen::setPixelResolution(PixelResolution resolution, bool force) -> void {
   if (force || (pixelResolution != resolution)) {
+    #if INKPLATE_6PLUS
+    panelBaseline = false;
+    #endif
     pixelResolution = resolution;
     if (pixelResolution == PixelResolution::ONE_BIT) {
 
@@ -489,7 +505,8 @@ auto Screen::setPixelResolution(PixelResolution resolution, bool force) -> void 
         frameBuffer3Bit = nullptr;
       }
 
-      if ((frameBuffer1Bit = e_ink.new_frame_buffer_1bit()) != nullptr) {
+      if (!frameBuffer1Bit) frameBuffer1Bit = e_ink.new_frame_buffer_1bit();
+      if (frameBuffer1Bit) {
         frameBuffer1Bit->clear();
       }
       partialCount = 0;
@@ -499,7 +516,8 @@ auto Screen::setPixelResolution(PixelResolution resolution, bool force) -> void 
         frameBuffer1Bit = nullptr;
       }
 
-      if ((frameBuffer3Bit = e_ink.new_frame_buffer_3bit()) != nullptr) {
+      if (!frameBuffer3Bit) frameBuffer3Bit = e_ink.new_frame_buffer_3bit();
+      if (frameBuffer3Bit) {
         frameBuffer3Bit->clear();
       }
     }
@@ -507,6 +525,36 @@ auto Screen::setPixelResolution(PixelResolution resolution, bool force) -> void 
 
   setYOffset();
 }
+
+#if INKPLATE_6PLUS
+const uint8_t *Screen::fixturePortraitPixels() const {
+  if (!ReaderPaths::fixtureProfile || pixelResolution != PixelResolution::ONE_BIT ||
+      orientation != Orientation::RIGHT || !frameBuffer1Bit ||
+      width != 758 || height != 1024 || frameBuffer1Bit->get_data_size() != width * (height / 8))
+    return nullptr;
+  return frameBuffer1Bit->get_data();
+}
+
+void Screen::update(bool noFull) {
+  const auto start = esp_timer_get_time();
+  const bool mono = pixelResolution == PixelResolution::ONE_BIT;
+  const bool partial = mono && panelBaseline && (noFull || (!cleanEveryPage && partialCount > 0));
+  const int mode = partial ? 1 : mono ? 0 : 2;
+  ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, -1);
+  if (partial) {
+    e_ink.partial_update(*frameBuffer1Bit);
+    if (partialCount > 0) --partialCount;
+    ++partialUpdates;
+  } else {
+    if (mono) e_ink.update(*frameBuffer1Bit);
+    else e_ink.update(*frameBuffer3Bit);
+    panelBaseline = mono;
+    partialCount = PARTIAL_COUNT_ALLOWED;
+    ++fullUpdates;
+  }
+  ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, (esp_timer_get_time() - start) / 1000);
+}
+#endif
 
 auto Screen::setOrientation(Orientation orient) -> void {
   orientation = orient;
@@ -534,4 +582,17 @@ auto Screen::setYOffset() -> void {
   }
 
   LOG_I("Setting yOffset to {}", yOffset);
+}
+
+auto Screen::pageFingerprint() const -> uint32_t {
+  // Test sessions select portrait RIGHT, 1-bit. Exclude top and bottom 64 pixels.
+  if (pixelResolution != PixelResolution::ONE_BIT || orientation != Orientation::RIGHT ||
+      !frameBuffer1Bit) return 0;
+  const auto *data = frameBuffer1Bit->get_data();
+  const size_t stride = frameBuffer1Bit->get_line_size();
+  uint32_t hash = 2166136261u;
+  for (size_t base = 0; base + stride <= frameBuffer1Bit->get_data_size(); base += stride) {
+    for (size_t i = 8; i + 8 < stride; ++i) hash = (hash ^ data[base + i]) * 16777619u;
+  }
+  return hash;
 }

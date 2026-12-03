@@ -17,20 +17,20 @@ enum class ConfigIdent {
   #if INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK
     CALIB_A, CALIB_B, CALIB_C, CALIB_D, CALIB_E, CALIB_F, CALIB_DIVIDER,
   #endif
-  FONTS_DB, BATTERY_TRIM, COLUMN_COUNT, BT_KEYPAD_MAC, BT_KEYPAD_TYPE
+  FONTS_DB, BATTERY_TRIM, COLUMN_COUNT, BT_KEYPAD_MAC, BT_KEYPAD_TYPE, MARGIN, SLEEP_IMAGE, CLEAN_EVERY_PAGE, READING_FONT_FAMILY, FRONT_LIGHT_SAVED
 };
 
 #if INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK
   #if DATE_TIME_RTC
-    using Config = ConfigBase<ConfigIdent, 36>;
+    using Config = ConfigBase<ConfigIdent, 41>;
   #else
-    using Config = ConfigBase<ConfigIdent, 33>;
+    using Config = ConfigBase<ConfigIdent, 38>;
   #endif
 #else
   #if DATE_TIME_RTC
-    using Config = ConfigBase<ConfigIdent, 29>;
+    using Config = ConfigBase<ConfigIdent, 34>;
   #else
-    using Config = ConfigBase<ConfigIdent, 26>;
+    using Config = ConfigBase<ConfigIdent, 31>;
   #endif
 #endif
 
@@ -64,6 +64,9 @@ enum class ConfigIdent {
   static int8_t            lineHeight;
   static int8_t            columnCount;
   static int8_t            btKeypadType;
+  static char              readingFontFamily[64];
+  static int8_t            margin, sleepImage, cleanEveryPage, frontLightSaved;
+  static constexpr int8_t  normalMargin = 1, off = 0;
 
   #if DATE_TIME_RTC
     static int8_t showRtc;
@@ -82,17 +85,26 @@ enum class ConfigIdent {
   static const int8_t  defaultOrientation     =  1; // 0 = LEFT, 1 = RIGHT, 2 = BOTTOM
   static const int8_t  defaultFontSize        = 12; // 8, 10, 12, 15 pts
   static const int8_t  defaultTimeout         = 15; // 5, 15, 30 minutes
-  static const int8_t  defaultShowPictures    =  0; // 0 = NO, 1 = YES
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  static constexpr int8_t approvedDefault = 1;
+#else
+  static constexpr int8_t approvedDefault = 0;
+#endif
+  static const int8_t  defaultShowPictures    = approvedDefault; // 0 = NO, 1 = YES
   static const int8_t  defaultUseFontsInBooks =  1; // 0 = NO, 1 = YES
-  static const int8_t  defaultDefaultFont     =  1; // index from the user fonts list
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  static const int8_t  defaultDefaultFont     = -1; // Choose the preferred installed reading family on first use.
+#else
+  static const int8_t  defaultDefaultFont     =  1;
+#endif
   static const int8_t  defaultResolution      =  0; // 0 = 1bit, 1 = 3bits
   static const int8_t  defaultShowHeap        =  0; // 0 = NO, 1 = YES
   static const int8_t  defaultShowTitle       =  1;
   static const int8_t  defaultFrontLight      = 15; // value between 0 and 63
-  static const int8_t  defaultDirView         =  0; // 0 = linear view, 1 = matrix view
+  static const int8_t  defaultDirView         = approvedDefault; // 0 = linear view, 1 = matrix view
   static const int8_t  defaultCoverSize       =  0; // 0 = SMALL, 1 = LARGE
   static const int8_t  theVersion             =  1;
-  static const int8_t  defaultShowRtc         =  0;
+  static const int8_t  defaultShowRtc         = approvedDefault;
   static const double  defaultBatteryTrim     = 4.086 / 4.26;
   static const int8_t  defaultLineHeight      =  1; // 0 = TIGHT, 1 = MEDIUM, 2 = LARGE
   static const int8_t  defaultColumnCount     =  1; // 1 to 4
@@ -137,6 +149,11 @@ enum class ConfigIdent {
       { Config::Ident::CALIB_DIVIDER,    Config::EntryType::INT64,    "calib_divider",      &calibDivider,    &defaultCalib,            0 },
     #endif
 
+    { Config::Ident::READING_FONT_FAMILY, Config::EntryType::STRING,  "reading_font_family", readingFontFamily, "",                     64 },
+    { Config::Ident::FRONT_LIGHT_SAVED,  Config::EntryType::BYTE,     "front_light_saved",  &frontLightSaved, &off,                    0 },
+    { Config::Ident::MARGIN,             Config::EntryType::BYTE,     "margin",             &margin,          &normalMargin,           0 },
+    { Config::Ident::SLEEP_IMAGE,        Config::EntryType::BYTE,     "sleep_image",        &sleepImage,      &off,                    0 },
+    { Config::Ident::CLEAN_EVERY_PAGE,   Config::EntryType::BYTE,     "clean_every_page",   &cleanEveryPage,  &off,                    0 },
     { Config::Ident::FONTS_DB,           Config::EntryType::FONTS_DB, "",                   &fontsDB,         &defaultFont,             0 },
     { Config::Ident::BATTERY_TRIM,       Config::EntryType::DOUBLE,   "battery_trim",       &batteryTrim,     &defaultBatteryTrim,      0 },
     { Config::Ident::LINE_HEIGHT,        Config::EntryType::BYTE,     "line_height",        &lineHeight,      &defaultLineHeight,       0 },

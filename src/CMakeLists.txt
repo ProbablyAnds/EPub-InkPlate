@@ -26,6 +26,11 @@ set(components
     memory_pool
     pictures
     esp_http_server
+    esp_http_client
+    esp-tls
+    mbedtls
+    fatfs
+    esp_driver_uart
     esp_app_format
     pthread
     freetype
@@ -45,3 +50,10 @@ idf_component_register(SRCS ${app_sources} INCLUDE_DIRS "." REQUIRES ${component
 target_add_binary_data(${COMPONENT_TARGET} "embed/favicon.ico" BINARY)
 target_add_binary_data(${COMPONENT_TARGET} "embed/upload_script.html" TEXT)
 
+
+if(DEVICE STREQUAL "INKPLATE_6PLUS")
+  target_add_binary_data(${COMPONENT_TARGET} "embed/paired_upload.html" TEXT)
+  target_add_binary_data(${COMPONENT_TARGET} "embed/r16-splash.bin" BINARY)
+  target_add_binary_data(${COMPONENT_TARGET} "embed/rr-a.epub" BINARY)
+  target_add_binary_data(${COMPONENT_TARGET} "embed/rr-b.epub" BINARY)
+endif()

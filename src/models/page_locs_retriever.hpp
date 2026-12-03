@@ -48,7 +48,7 @@ public:
 #endif
   }
 
-  auto setup(const HimemString &epubFilename) -> bool;
+  auto setup(const HimemString &epubFilename, const EPub *source = nullptr) -> bool;
   auto waitForExit() -> void;
 
   [[nodiscard]] static auto pollPendingQueueAtPageBoundary(void *context) -> bool;

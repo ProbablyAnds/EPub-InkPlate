@@ -8,6 +8,7 @@
 #include "config.hpp"
 #include "controllers/app_controller.hpp"
 #include "controllers/book_controller.hpp"
+#include "controllers/back_lit.hpp"
 #include "controllers/books_dir_controller.hpp"
 #include "controllers/common_actions.hpp"
 #include "controllers/toc_controller.hpp"
@@ -234,7 +235,7 @@ auto BookParamController::powerOff() -> void {
 static MenuViewer::MenuEntry menu[10] = {
   { MenuViewer::Icon::RETURN,      true,  true, nullptr, "Return to the e-books reader"               },
   { MenuViewer::Icon::TOC,         false, true, nullptr, "Table of Content"                           },
-  { MenuViewer::Icon::BOOK_LIST,   true,  true, nullptr, "E-Books list"                               },
+  { MenuViewer::Icon::BOOK_LIST,   true,  true, nullptr, "Back to Library"                               },
   { MenuViewer::Icon::FONT_PARAMS, true,  true, nullptr, BOOK_PARAMS_CAPTION                          },
   { MenuViewer::Icon::REVERT,      true,  true, nullptr, "Revert e-book parameters to default values" },
   { MenuViewer::Icon::DELETE,      true,  true, nullptr, "Delete the current e-book"                  },
@@ -250,16 +251,147 @@ auto BookParamController::setFontCount(uint8_t count) -> void {
   bookParamsFormEntries[3].u.ch.choiceCount = count;
 }
 
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+namespace {
+constexpr int OTHER_ACTIONS_Y = 245;
+constexpr int LIGHT_Y = 374;
+} // namespace
+void BookParamController::showReadingActions() {
+  using namespace TouchControls;
+  auto page = Page::Make(appFonts);
+  page->start(Page::Format{});
+  const int w = Screen::getWidth(), h = Screen::getHeight(), y = h - 2 * ROW;
+  if (moreActions) {
+    heading(*page, "Book options");
+    const char *labels[] = {"Restore text defaults", "Upload from browser", "About this reader",
+                            "Delete this book", "Sleep"};
+    for (int i = 0; i < 5; ++i)
+      action(*page, 0, 1, NAV_Y + i * ROW, labels[i]);
+    action(*page, 0, 1, y, "Back to reading controls", true);
+  } else {
+    std::string progress;
+    if (pageLocs.isComputationCompleted()) {
+      const int n = pageLocs.getPageNbr(bookController.getCurrentPageId()),
+                count = pageLocs.getPageCountOrPercent();
+      if (n >= 0 && count > 0)
+        progress = std::to_string(n + 1) + " / " + std::to_string(count);
+    }
+    heading(*page, "Reading controls", progress);
+    const char *title = epub->getTitle(), *author = epub->getAuthor();
+    if (!title || !*title) {
+      const char *filename = epub->getCurrentFilename().c_str();
+      const char *slash = strrchr(filename, '/');
+      title = slash ? slash + 1 : filename;
+    }
+    label(*page, title, GUTTER, 151, w - 2 * GUTTER, 18);
+    if (author && *author)
+      label(*page, author, GUTTER, 203, w - 2 * GUTTER, 12, SYSTEM_ITALIC_FONT_INDEX);
+    rule(*page, 230);
+    if (menu[1].visible)
+      action(*page, 0, 2, OTHER_ACTIONS_Y, "Contents");
+    action(*page, menu[1].visible ? 1 : 0, menu[1].visible ? 2 : 1, OTHER_ACTIONS_Y, "Book options");
+#if INKPLATE_6PLUS
+    const int level = backLit.requestedLevel();
+    label(*page, "Frontlight", GUTTER, LIGHT_Y - 8, w - 2 * GUTTER, 14);
+    page->putStrAt(std::to_string((level * 100 + 31) / 63) + "%", Pos(w - GUTTER, LIGHT_Y - 8),
+                   Page::Format{.fontSize = 11, .align = HAlign::RIGHT});
+    page->putHighlight(Dim(w - 2 * GUTTER, 10), Pos(GUTTER, LIGHT_Y + 9));
+    const int filled = (w - 2 * GUTTER - 4) * level / 63;
+    if (filled > 0)
+      page->setRegion(Dim(filled, 6), Pos(GUTTER + 2, LIGHT_Y + 11));
+    action(*page, 0, 2, LIGHT_Y + 31, "Dimmer");
+    action(*page, 1, 2, LIGHT_Y + 31, "Brighter");
+#endif
+    rule(*page, y - 16);
+    action(*page, 0, 3, y, "Library");
+    action(*page, 1, 3, y, "Text settings");
+    action(*page, 2, 3, y, "Resume book", true);
+    label(*page, "Tap the page edges to turn. Tap the centre for controls.", GUTTER, h - 26,
+          w - 2 * GUTTER, 9);
+  }
+  page->paint();
+}
+
+void BookParamController::readingAction(const EventMgr::Event &event) {
+  using namespace TouchControls;
+  if (event.kind != EventMgr::EventKind::TAP)
+    return;
+  const int x = event.x, y = event.y, w = Screen::getWidth(), actionsY = Screen::getHeight() - 2 * ROW;
+  if (dismissNotice) {
+    dismissNotice = false;
+    showReadingActions();
+    return;
+  }
+  if (moreActions) {
+    if (y >= actionsY && y < actionsY + ROW) {
+      moreActions = false;
+      showReadingActions();
+    } else if (y >= NAV_Y && y < NAV_Y + 5 * ROW) {
+      switch ((y - NAV_Y) / ROW) {
+      case 0:
+        revertToDefaults();
+        dismissNotice = true;
+        break;
+      case 1:
+        wifiMode();
+        break;
+      case 2:
+        CommonActions::about();
+        dismissNotice = true;
+        break;
+      case 3:
+        deleteBook();
+        break;
+      case 4:
+        powerOff();
+        break;
+      }
+    }
+    return;
+  }
+  if (y >= actionsY && y < actionsY + ROW) {
+    switch (x * 3 / w) {
+    case 0:
+      booksList();
+      break;
+    case 1:
+      bookParameters();
+      break;
+    case 2:
+      returnToBook();
+      break;
+    }
+  } else if (y >= OTHER_ACTIONS_Y && y < OTHER_ACTIONS_Y + ROW) {
+    if (menu[1].visible && x < w / 2)
+      tocCtrl();
+    else {
+      moreActions = true;
+      showReadingActions();
+    }
+  }
+#if INKPLATE_6PLUS
+  else if (y >= LIGHT_Y + 31 && y < LIGHT_Y + 31 + ROW) {
+    const int current = backLit.requestedLevel();
+    const int step = x < w / 2 ? -4 : 4;
+    const int next = std::clamp(current + step, 0, 63);
+    if (next != current)
+      backLit.adjust((next - current) * 4);
+    showReadingActions();
+  }
+#endif
+}
+#endif
+
 auto BookParamController::enter() -> void {
   // Check if the TOC file exists for the current book.
   // If it doesn't, the TOC menu entry will not be shown.
-  auto        filePath = epub->getCurrentFilename();
+  auto filePath = epub->getCurrentFilename();
   struct stat fileStat;
-  auto        dotPos = filePath.find_last_of('.');
+  auto dotPos = filePath.find_last_of('.');
   filePath.replace(dotPos, 5, ".toc");
   menu[1].visible = stat(filePath.c_str(), &fileStat) != -1;
 
-  FontsDB *fontsDB{ nullptr };
+  FontsDB *fontsDB{nullptr};
   config.get(Config::Ident::FONTS_DB, &fontsDB);
   setFontCount(fontsDB ? fontsDB->getStandardFontCount() : 0);
 
@@ -277,7 +409,12 @@ auto BookParamController::enter() -> void {
     menu[7].func = CommonActions::about;
     menu[8].func = [this]() { this->powerOff(); };
 
-    menuViewer->show(menu);
+    #if INKPLATE_6PLUS || TOUCH_TRIAL
+      moreActions=dismissNotice=false;
+      showReadingActions();
+    #else
+      menuViewer->show(menu);
+    #endif
   }
   bookParamsFormIsShown = false;
 }
@@ -326,7 +463,11 @@ auto BookParamController::inputEvent(const EventMgr::Event &event) -> void {
       }
       // }
       // menuViewer.clearHighlight();
-      menuViewer->show(menu, 3, true);
+      #if INKPLATE_6PLUS || TOUCH_TRIAL
+        showReadingActions();
+      #else
+        menuViewer->show(menu, 3, true);
+      #endif
     }
   } else if (deleteCurrentBook) {
     if (confirmData) {
@@ -394,6 +535,10 @@ auto BookParamController::inputEvent(const EventMgr::Event &event) -> void {
     }
   #endif
   else {
+    #if INKPLATE_6PLUS || TOUCH_TRIAL
+      readingAction(event);
+      return;
+    #endif
     if (menuViewer->event(event)) {
       LOG_D("Returning to book controller with updated EPub...");
       bookController.becomeOwnerOfBook(std::move(epub));

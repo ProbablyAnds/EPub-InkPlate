@@ -6,7 +6,12 @@
 // #define DEBUGGING 1
 
 #include "models/toc.hpp"
+#include "models/derived_cache.hpp"
+#include "models/epub_path.hpp"
 #include "models/page_locs.hpp"
+#include <algorithm>
+#include <cctype>
+#include <vector>
 
 // Defined in epub.cpp
 
@@ -26,6 +31,18 @@ auto TOC::buildFilename(EPubPtr &epub) -> HimemString {
   return epubFilename.substr(0, epubFilename.find_last_of('.')) + ".toc";
 }
 
+namespace {
+bool openCache(SimpleDB &db,HimemString name) {
+  struct stat st{};
+  if (stat(name.c_str(),&st)) {
+    if (errno!=ENOENT) return false;
+    name += ".bak";
+    if (stat(name.c_str(),&st)) return false;
+  }
+  return S_ISREG(st.st_mode) && db.open(name);
+}
+}
+
 auto TOC::load(EPubPtr &epub) -> bool {
   LOG_D("load()");
   HimemString filename = buildFilename(epub);
@@ -33,7 +50,7 @@ auto TOC::load(EPubPtr &epub) -> bool {
 
   LOG_D("Reading toc: {}.", filename);
 
-  if (!db->open(filename)) {
+  if (!openCache(*db,filename)) {
     LOG_E("Can't open toc: {}", filename);
     return false;
   }
@@ -48,7 +65,8 @@ auto TOC::load(EPubPtr &epub) -> bool {
     if (db->getRecordSize() == sizeof(versionRecord)) {
       db->getRecord(&versionRecord, sizeof(versionRecord));
       if ((versionRecord.version == TOC_DB_VERSION) &&
-          (strcmp(versionRecord.appName, TOC_NAME) == 0)) {
+          (std::strncmp(versionRecord.appName, TOC_NAME,sizeof(versionRecord.appName)) == 0) &&
+          std::string_view(versionRecord.edition,strnlen(versionRecord.edition,sizeof(versionRecord.edition))) == epub->getEditionDigest()) {
         versionOk = true;
       }
     }
@@ -72,7 +90,9 @@ auto TOC::load(EPubPtr &epub) -> bool {
           while ((idx < count) && db->gotoNext()) {
             if (db->getRecordSize() == sizeof(EntryRecord)) {
               if (!db->getRecord(&entries[idx], sizeof(EntryRecord))) { break; }
-              entries[idx].label = charBuffer.get() + (size_t)entries[idx].label;
+              const size_t offset = reinterpret_cast<size_t>(entries[idx].label);
+              if (offset >= charBufferSize || !std::memchr(charBuffer.get()+offset,0,charBufferSize-offset)) break;
+              entries[idx].label = charBuffer.get() + offset;
               ++idx;
             } else {
               LOG_E("DB corrupted.");
@@ -112,7 +132,7 @@ auto TOC::load(EPubPtr &epub) -> bool {
   return ready;
 }
 
-auto TOC::save(HimemString epubFilename) -> bool {
+auto TOC::save(HimemString epubFilename,std::string_view digest) -> bool {
   LOG_D("save()");
   if (saved) { return true; }
 
@@ -120,8 +140,10 @@ auto TOC::save(HimemString epubFilename) -> bool {
 
   if (!compact()) { return false; }
 
-  if (db->create(filename)) {
+  const HimemString pending = filename + ".new";
+  if (db->create(pending)) {
     VersionRecord versionRecord;
+    if (digest.size() <= 64) std::memcpy(versionRecord.edition,digest.data(),digest.size());
     strcpy(versionRecord.appName, TOC_NAME);
     versionRecord.version = TOC_DB_VERSION;
 
@@ -147,7 +169,10 @@ auto TOC::save(HimemString epubFilename) -> bool {
     LOG_E("Unable to create toc db.");
   }
 
+  saved = saved && db->sync();
   db->close();
+  if (saved) saved = DerivedCache::publishCache(pending.c_str(),filename.c_str());
+
 
   #if DEBUGGING
     show();
@@ -156,212 +181,132 @@ auto TOC::save(HimemString epubFilename) -> bool {
   return saved;
 }
 
-auto hexToBin(char ch) -> unsigned char;
-
-auto TOC::cleanFilename(char *fname) -> void {
-  LOG_D("cleanFilename()");
-
-  char *s = fname;
-  char *d = fname;
-
-  while (*s) {
-    if (*s == '%') {
-      *d++ = (hexToBin(s[1]) << 4) + hexToBin(s[2]);
-      s += 3;
-    } else {
-      *d++ = *s++;
-    }
+namespace {
+std::string_view local(const char *n) {
+  std::string_view name(n);
+  return name.substr(name.find_last_of(':') + 1);
+}
+bool token(std::string_view list, std::string_view sought) {
+  while (!list.empty()) {
+    size_t start = list.find_first_not_of(" \t\r\n");
+    if (start == list.npos) return false;
+    list.remove_prefix(start);
+    size_t end = list.find_first_of(" \t\r\n");
+    if (list.substr(0,end) == sought) return true;
+    if (end == list.npos) break;
+    list.remove_prefix(end);
   }
-
-  *d = 0;
+  return false;
+}
+std::string labelText(pugi::xml_node n, unsigned depth = 0) {
+  if (depth > 20) return {};
+  std::string s;
+  for (auto child : n.children()) {
+    if (child.type() == pugi::node_pcdata || child.type() == pugi::node_cdata) s += child.value();
+    else s += labelText(child,depth + 1);
+    if (s.size() >= 512) break;
+  }
+  return s;
+}
+pugi::xml_node childNamed(pugi::xml_node parent, std::string_view name) {
+  for (auto n : parent.children()) if (local(n.name()) == name) return n;
+  return {};
+}
 }
 
-/// @brief Recursively processes navigation points in an NCX (Navigation Control eXtensible)
-/// document.
-///
-/// Parses each navPoint element to extract the label and file reference, resolves the file
-/// to its corresponding spine itemref index, and builds a table of contents structure.
-/// Handles fragment identifiers (anchors) by storing them in an infos map for later lookup.
-///
-/// @param node Reference to the current XML navPoint node being processed.
-/// @param level The hierarchical depth level of this navPoint (0 for root level).
-///
-/// @return true if all navPoint elements were successfully processed and resolved;
-///         false if any inconsistency is found (missing manifest item, missing spine reference,
-///         malformed navPoint structure, or unable to resolve spine itemref).
-///
-/// @details
-/// - Extracts navLabel/text content as the TOC entry label.
-/// - Parses content/@src attribute to get the file reference and optional fragment ID.
-/// - Allocates memory from charPool for label and filename strings.
-/// - Resolves the filename to a manifest item ID via OPF document.
-/// - Maps the item ID to its index in the spine's itemref list.
-/// - If a fragment ID exists, stores the mapping (itemrefIndex, fragment_id) -> entry_index.
-/// - Recursively processes nested navPoint children with incremented level.
-///
-/// @note Assumes opf, charPool, and related class members are properly initialized.
-///       Returns false with error logging on any critical data structure mismatch.
-auto TOC::doNavPoints(pugi::xml_node &node, uint8_t level) -> bool {
-  LOG_D("doNavPoints()");
-
-  xml_attribute attr;
-
-  do {
-    const char *label = node.child("navLabel").child("text").text().as_string();
-    const char *fname = node.child("content").attribute("src").value();
-
-    xml_node    n;
-
-    EntryRecord entry;
-    std::string theId;
-    char *      filenameToFind;
-
-    entry.label = charPool->allocate(strlen(label) + 1);
-    if (entry.label == nullptr) {
-      LOG_E("Unable to allocate memory for TOC label.");
-      return false;
-    }
-    strcpy(entry.label, label);
-    entry.pageId = PageId(0, -1);
-    entry.level  = level;
-
-    const char *hashPos = strchr(fname, '#');
-    if (hashPos != nullptr) {
-      theId.assign(hashPos + 1);
-      filenameToFind = charPool->allocate(hashPos - fname + 1);
-      if (filenameToFind == nullptr) {
-        LOG_E("Unable to allocate memory for TOC filename.");
-        return false;
+void TOC::addTarget(const std::string &label, std::string_view href, uint8_t level) {
+  if (entries.size() >= 2048 || label.empty() || href.empty()) return;
+  auto hash = href.find('#');
+  auto path = href.substr(0,hash);
+  std::string fragment;
+  if (hash != href.npos && !EpubPath::decode(href.substr(hash+1),fragment,false)) return;
+  const auto base = navFilename.substr(0,navFilename.find_last_of('/')+1);
+  auto target = path.empty() ? navFilename : EpubPath::resolve(base,path);
+  if (target.empty()) return;
+  auto package = document->getOpf().find_child(packagePred);
+  std::string_view id;
+  for (auto n : package.find_child(manifestPred).children()) {
+    if (document->filenameLocate(n.attribute("href").value()).c_str() == target) { id = n.attribute("id").value(); break; }
+  }
+  if (id.empty()) return;
+  int16_t index = 0;
+  for (auto n : package.find_child(spinePred).children()) {
+    if (id == n.attribute("idref").value()) {
+      EntryRecord entry;
+      size_t len = std::min<size_t>(label.size(),512);
+      if (len < label.size()) while (len && (uint8_t(label[len]) & 0xc0) == 0x80) --len;
+      entry.label = charPool->allocate(len+1);
+      if (!entry.label) return;
+      std::memcpy(entry.label,label.data(),len); entry.label[len] = 0;
+      entry.level = level;
+      entry.pageId = PageId(index,fragment.empty() ? 0 : -1);
+      if (!fragment.empty()) {
+        infos.emplace(std::make_pair(index,fragment),uint16_t(entries.size()));
+        someIds = true;
       }
-      strlcpy(filenameToFind, fname, hashPos - fname + 1);
-    } else {
-      theId.clear();
-      filenameToFind = charPool->allocate(strlen(fname) + 1);
-      if (filenameToFind == nullptr) {
-        LOG_E("Unable to allocate memory for TOC filename.");
-        return false;
-      }
-      strcpy(filenameToFind, fname);
+      entries.push_back(entry);
+      return;
     }
+    ++index;
+  }
+}
 
-    cleanFilename(filenameToFind);
+void TOC::navList(pugi::xml_node list, uint8_t level) {
+  if (level >= 15 || entries.size() >= 2048) return;
+  for (auto li : list.children()) {
+    if (local(li.name()) != "li") continue;
+    if (auto a = childNamed(li,"a")) addTarget(labelText(a),a.attribute("href").value(),level);
+    if (auto nested = childNamed(li,"ol")) navList(nested,level+1);
+  }
+}
 
-    if ((n = opf->find_child(packagePred).find_child(manifestPred)) &&
-        (n = oneByAttr(n, "item", "opf:item", "href", filenameToFind))) {
-      // Is the node with the same filename is found, we then search the
-      // itemref in the spine with the same id associated with the item.
-      if ((attr = n.attribute("id"))) {
-        const char *idref = attr.value();
-
-        if ((n = opf->find_child(packagePred).find_child(spinePred))) {
-
-          int16_t index = 0;
-          bool    found    = false;
-
-          for (auto nn : n.children()) {
-            if (strcmp(nn.attribute("idref").value(), idref) == 0) {
-              found = true;
-              break;
-            }
-            ++index;
-          }
-
-          if (found) {
-            entry.pageId.itemrefIndex = index;
-            if (!theId.empty()) {
-              infos.insert(std::make_pair(std::make_pair(index, theId),
-                                          static_cast<int16_t>(entries.size())));
-              someIds = true;
-            } else {
-              entry.pageId.offset = 0;
-            }
-            entries.push_back(entry);
-          } else {
-            LOG_E("Unable to find reference {} in spine", idref);
-            return false;
-          }
-        } else {
-          LOG_E("No spine in OPF!!");
-          return false;
-        }
-      } else {
-        LOG_E("NCX inconsistency.");
-        return false;
-      }
-    } else {
-      LOG_E("OPF inconsistency.");
-      return false;
-    }
-
-    if ((n = node.child("navPoint"))) {
-      if (!doNavPoints(n, level + 1)) { return false; }
-    }
-
-    node = node.next_sibling();
-  } while (node);
-
+bool TOC::doNavPoints(pugi::xml_node &node, uint8_t level) {
+  if (level >= 15 || entries.size() >= 2048) return true;
+  for (auto point = node; point; point = point.next_sibling()) {
+    if (local(point.name()) != "navPoint") continue;
+    auto label = childNamed(childNamed(point,"navLabel"),"text");
+    addTarget(labelText(label),childNamed(point,"content").attribute("src").value(),level);
+    auto nested = childNamed(point,"navPoint");
+    if (nested) doNavPoints(nested,level+1);
+  }
   return true;
 }
 
-auto TOC::loadFromEpub(EPub &epub) -> bool {
-  LOG_D("loadFromEpub()");
-
-  xml_node      node, node2;
-  xml_attribute attr;
-  const char *  filename = nullptr;
-
-  opf = &epub.getOpf();
-
+bool TOC::loadFromEpub(EPub &epub) {
   clean();
-
-  // Retrieve the ncx filename
-  // Sometimes, the id is "ncx", sometimes "toc"
-
-  if (((node = opf->find_child(packagePred).find_child(manifestPred)) &&
-       ((node2 = oneByAttr(node, "item", "opf:item", "id", "ncx")) ||
-        (node2 = oneByAttr(node, "item", "opf:item", "id", "toc")))) &&
-      (strcmp(node2.attribute("media-type").value(), "application/x-dtbncx+xml") == 0)) {
-    filename = node2.attribute("href").value();
+  document = &epub;
+  auto manifest = epub.getOpf().find_child(packagePred).find_child(manifestPred);
+  pugi::xml_node nav, ncx;
+  for (auto n : manifest.children()) {
+    if (token(n.attribute("properties").value(),"nav")) nav = n;
+    if (std::string_view(n.attribute("media-type").value()) == "application/x-dtbncx+xml") ncx = n;
   }
-
-  // If filename was not found, returns gracefully. This is usually related
-  // to a version 3 epub format that doesn't supply a V2 table of content.
-
-  if (filename == nullptr) { return true; }
-
-  // retrieve the ncx file data
-
-  uint32_t ncxSize;
-  bool     result = false;
-
-  auto     ncxData = epub.retrieveFile(filename, ncxSize);
-  if (ncxData == nullptr) { return false; }
-
-  auto ncxOpf = std::make_unique<pugi::xml_document>();
-  if (ncxOpf == nullptr) { return false; }
-
-  // parse xml and load navPoint entries
-
-  xml_parse_result res = ncxOpf->load_buffer_inplace(ncxData.get(), ncxSize);
-  if (res.status != status_ok) {
-    LOG_E("xml load error: {}", res.description());
-  } else {
-    if ((node = ncxOpf->child("ncx").child("navMap").child("navPoint"))) {
-      if (!charPool) { charPool = CharPool::Make(); }
-      if ((charPool != nullptr) && doNavPoints(node, 0)) {
-        result = !entries.empty();
-      } else {
-        LOG_E("Unable to load nav points.");
-      }
+  if (!nav && !ncx) return true;
+  charPool = CharPool::Make();
+  if (!charPool) return false;
+  for (auto item : {nav,ncx}) {
+    if (!item) continue;
+    navFilename = item.attribute("href").value();
+    uint32_t size{};
+    auto data = epub.retrieveFile(navFilename.c_str(),size);
+    if (!data) continue;
+    navFilename = epub.filenameLocate(navFilename.c_str()).c_str();
+    pugi::xml_document doc;
+    if (!doc.load_buffer_inplace(data.get(),size)) continue;
+    if (item == nav) {
+      auto tocNav = doc.find_node([](pugi::xml_node n) {
+        if (local(n.name()) != "nav") return false;
+        for (auto a : n.attributes()) if (local(a.name()) == "type" && token(a.value(),"toc")) return true;
+        return false;
+      });
+      if (auto list = childNamed(tocNav,"ol")) navList(list,0);
+    } else {
+      auto points = childNamed(childNamed(doc.document_element(),"navMap"),"navPoint");
+      if (points) doNavPoints(points,0);
     }
+    if (!entries.empty()) return true;
   }
-
-  #if DEBUGGING
-    show();
-    showInfo();
-  #endif
-
-  return result;
+  return true;
 }
 
 auto TOC::compact() -> bool {
@@ -424,33 +369,22 @@ auto TOC::set(std::string &id, int32_t currentOffset) -> void {
   auto itemrefIndex = pageLocs.getCurrentItemrefIndex();
   if (itemrefIndex < 0) { return; }
 
-  Infos::iterator infosIt = infos.find(std::make_pair(itemrefIndex, id));
-
-  if (infosIt != infos.end()) {
-    entries[infosIt->second].pageId.offset = currentOffset;
-  }
+  auto [first,end] = infos.equal_range({itemrefIndex,id});
+  for (; first != end; ++first) entries[first->second].pageId.offset = currentOffset;
 }
 
 auto TOC::set(int32_t currentOffset) -> void {
   auto itemrefIndex = pageLocs.getCurrentItemrefIndex();
   if (itemrefIndex < 0) { return; }
-  int16_t idx = -1;
-
   for (auto &e : entries) {
-    ++idx;
-    if (e.pageId.itemrefIndex == itemrefIndex) {
-      break;
-    }
-  }
-  if ((idx >= 0) && (idx < (int16_t)entries.size())) {
-    entries[idx].pageId.offset = currentOffset;
+    if (e.pageId.itemrefIndex == itemrefIndex) { e.pageId.offset=currentOffset; break; }
   }
 }
 
-auto TOC::exists(const HimemString &epubFilename) -> bool {
+auto TOC::exists(const HimemString &epubFilename,std::string_view digest) -> bool {
   HimemString filename = epubFilename.substr(0, epubFilename.find_last_of('.')) + ".toc";
   auto        db              = SimpleDB::Make();
-  if (!db->open(filename)) { return false; }
+  if (!db || !openCache(*db,filename)) return false;
 
   VersionRecord versionRecord;
   bool          ok = false;
@@ -458,7 +392,8 @@ auto TOC::exists(const HimemString &epubFilename) -> bool {
   if ((db->getRecordCount() > 0) && db->gotoFirst() &&
       (db->getRecordSize() == sizeof(versionRecord)) &&
       db->getRecord(&versionRecord, sizeof(versionRecord)) &&
-      (versionRecord.version == TOC_DB_VERSION) && (strcmp(versionRecord.appName, TOC_NAME) == 0)) {
+      (versionRecord.version == TOC_DB_VERSION) && !std::strncmp(versionRecord.appName,TOC_NAME,sizeof(versionRecord.appName)) &&
+      std::string_view(versionRecord.edition,strnlen(versionRecord.edition,sizeof(versionRecord.edition))) == digest) {
     ok = true;
   }
 

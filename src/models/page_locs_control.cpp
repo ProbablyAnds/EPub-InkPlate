@@ -10,6 +10,8 @@ namespace {
 
   auto sendToMgrChecked(const PageLocs::QueueData &msg, const char *ctx, bool critical = false)
   -> bool {
+    // An interactive request waits by polling the map so it can be cancelled.
+    if (msg.req == PageLocs::Req::ASAP_READY && msg.correlationId == UINT32_MAX) return true;
     const int attempts = critical ? kCriticalSendRetries : 1;
     for (int i = 0; i < attempts; ++i) {
       if (PageLocs::send(msg) >= 0) { return true; }
@@ -50,9 +52,9 @@ namespace {
  *
  * Returns false if either retriever setup or control queue/thread setup fails.
  */
-auto PageLocsControl::setup(const HimemString &epubFilename) -> bool {
+auto PageLocsControl::setup(const HimemString &epubFilename, const EPub *source) -> bool {
 
-  if (!retrieverTask.setup(epubFilename)) {
+  if (!retrieverTask.setup(epubFilename, source)) {
     LOG_E("Unable to setup retriever task");
     return false;
   }

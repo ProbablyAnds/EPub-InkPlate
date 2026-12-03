@@ -17,6 +17,7 @@
 // ---------------------------------------------------------------------------
 
 #pragma once
+#include <cstdint>
 #include "global.hpp"
 #include "himem.hpp"
 #include "non_copyable.hpp"

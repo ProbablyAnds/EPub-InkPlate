@@ -2,7 +2,10 @@
 //
 // MIT License. Look at file licenses.txt for details.
 
+#include <unistd.h>
+
 #include "models/epub.hpp"
+#include "models/epub_path.hpp"
 
 #include "config.hpp"
 #include "fonts.hpp"
@@ -224,16 +227,13 @@ auto EPub::getOpfFilename(std::string &filename) -> bool {
 }
 
 auto EPub::getUniqueIdentifier() -> std::string {
-  xml_attribute attr;
-  xml_node      node, node2;
-  const char *  id;
-
-  if ((node = opf.find_child(packagePred)) && (id = node.attribute("unique-identifier").value()) &&
-      (node2 = node.find_child(metadataPred)) &&
-      (node2.find_child_by_attribute("dc:identifier", "id", id))) {
-    return node2.text().get();
-  }
-  return "";
+  const auto package = opf.find_child(packagePred);
+  const auto reference = package.attribute("unique-identifier");
+  if (!reference || !*reference.value()) return {};
+  const auto identifier = package.find_child(metadataPred).find_child_by_attribute("id",reference.value());
+  const std::string_view name = identifier.name();
+  if (name != "identifier" && !name.ends_with(":identifier")) return {};
+  return identifier.child_value();
 }
 
 auto hexToBin(char ch) -> uint8_t {
@@ -297,7 +297,9 @@ auto EPub::getKeys() -> bool {
     }
   }
 
-  unique_id.erase(std::remove_if(unique_id.begin(), unique_id.end(), ::isspace), unique_id.end());
+  unique_id.erase(std::remove_if(unique_id.begin(), unique_id.end(), [](char c) {
+    return c==' ' || c=='\t' || c=='\r' || c=='\n';
+  }), unique_id.end());
   sha1(unique_id);
 
   return true;
@@ -350,29 +352,8 @@ auto EPub::getOpf(std::string &filename) -> bool {
 }
 
 auto EPub::filenameLocate(const char *fname) -> HimemString {
-  char        name[256];
-  uint8_t     idx   = 0;
-  const char *s = fname;
-  while ((idx < 255) && (*s != 0)) {
-    if (*s == '%') {
-      name[idx++] = (hexToBin(s[1]) << 4) + hexToBin(s[2]);
-      s += 3;
-    } else if ((*s == '/') && (s[1] == '.') && (s[2] == '.') && (s[3] == '/')) {
-      while (idx > 0) {
-        idx -= 1;
-        if (name[idx] == '/') { break; }
-      }
-      s += idx > 0 ? 3 : 4;
-    } else {
-      name[idx++] = *s++;
-    }
-  }
-  name[idx] = 0;
-
-  HimemString filename = opfBasePath;
-  filename.append(name);
-
-  return filename;
+  const auto member = EpubPath::resolve(opfBasePath.c_str(),fname);
+  return HimemString(member.c_str());
 }
 
 auto EPub::retrieveFile(const char *fname, uint32_t &size) -> FileContentPtr {
@@ -789,8 +770,13 @@ auto EPub::getItem(pugi::xml_node itemref, ItemInfo &item) -> bool {
 /// - Falls back to global configuration defaults for any unset parameters.
 auto EPub::retrieveBookFormatParams() -> void {
   constexpr int8_t default_value = -1;
+  #if INKPLATE_6PLUS || TOUCH_TRIAL
+    const bool useEdition = !editionDigest.empty();
+  #else
+    constexpr bool useEdition = false;
+  #endif
 
-  if (bookParams == nullptr) {
+  if (bookParams == nullptr || useEdition) {
 
     bookFormatParams = { .ident = Screen::IDENT,
                          .orientation =
@@ -802,6 +788,7 @@ auto EPub::retrieveBookFormatParams() -> void {
                          .useFontsInBook = default_value,
                          .font           = default_value,
                          .columnCount    = default_value,
+                         .margin         = default_value,
                          .screenDim      = { 0, 0 } };
   } else {
     bookParams->get(BookParams::Ident::SHOW_PICTURES,     &bookFormatParams.showPictures);
@@ -812,6 +799,23 @@ auto EPub::retrieveBookFormatParams() -> void {
     bookParams->get(BookParams::Ident::COLUMN_COUNT,      &bookFormatParams.columnCount);
   }
 
+  bookFormatParams.margin = editionOverrides.margin;
+  bookFormatParams.ident = Screen::IDENT;
+  if (useEdition) {
+    bookFormatParams.showPictures = editionOverrides.showPictures;
+    bookFormatParams.fontSize = editionOverrides.fontSize;
+    bookFormatParams.lineHeight = editionOverrides.lineHeight;
+    bookFormatParams.useFontsInBook = editionOverrides.useFontsInBook;
+    bookFormatParams.font = editionOverrides.font;
+    bookFormatParams.columnCount = 1;
+    if (!editionFont.empty()) {
+      FontsDB *db = nullptr;
+      config.get(Config::Ident::FONTS_DB, &db);
+      bookFormatParams.font = db ? db->findFamily(editionFont.c_str()) : -1;
+    }
+  }
+  if (bookFormatParams.margin < 0) config.get(Config::Ident::MARGIN, &bookFormatParams.margin);
+  std::snprintf(bookFormatParams.edition, sizeof(bookFormatParams.edition), "%s", editionDigest.c_str());
   config.get(Config::Ident::ORIENTATION, &bookFormatParams.orientation);
   config.get(Config::Ident::SHOW_TITLE,  &bookFormatParams.showTitle);
 
@@ -829,6 +833,7 @@ auto EPub::retrieveBookFormatParams() -> void {
   }
   if (bookFormatParams.font == default_value) {
     config.get(Config::Ident::DEFAULT_FONT, &bookFormatParams.font);
+    bookFormatParams.font = resolvedDefaultFont(bookFormatParams.font);
   }
   if (bookFormatParams.columnCount == default_value) {
     config.get(Config::Ident::COLUMN_COUNT, &bookFormatParams.columnCount);
@@ -837,6 +842,15 @@ auto EPub::retrieveBookFormatParams() -> void {
   bookFormatParams.screenDim = Dim(Screen::getWidth(), Screen::getHeight());
 
   // if (!bookFormatParams.useFontsInBook) fonts.clear();
+}
+
+int8_t EPub::resolvedDefaultFont(int8_t legacyIndex) {
+  FontsDB *db = nullptr;
+  config.get(Config::Ident::FONTS_DB,&db);
+  if (!db || !db->getStandardFontCount()) return 0;
+  HimemString family;
+  config.get(Config::Ident::READING_FONT_FAMILY,family);
+  return db->resolveFamily(legacyIndex,family.c_str());
 }
 
 auto EPub::openParams(const HimemString &epubFilename) -> bool {
@@ -848,10 +862,7 @@ auto EPub::openParams(const HimemString &epubFilename) -> bool {
     int8_t version = 0;
 
     bookParams->get(BookParams::Ident::VERSION, &version);
-    if ((version != BOOK_PARAMS_VERSION)) {
-      unlink(paramsFilename.c_str());
-      bookParams->read();
-    }
+    if (version != BOOK_PARAMS_VERSION) bookParams.reset();
   } else {
     LOG_E("Unable to allocate memory for book parameters.");
     return false;
@@ -916,7 +927,11 @@ auto EPub::open(const HimemString &epubFilename) -> bool {
 
   getEncryptionXml();
 
-  if (!openParams(epubFilename)) { return failOpen(); }
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  if (editionDigest.empty()) bookParams.reset(); // Shelf metadata scans never create or rewrite sidecars.
+#else
+  if (!openParams(epubFilename)) return failOpen();
+#endif
 
   retrieveBookFormatParams();
 
@@ -925,8 +940,7 @@ auto EPub::open(const HimemString &epubFilename) -> bool {
   clearItemData(currentItemInfo);
 
   if (pageLocsInstance) {
-    // PageLocs will regenerate the table of content. Remove the existing TOC file and
-    // prepare the TOC object for that.
+    // Build the replacement TOC privately. Publication retains the prior valid cache until success.
     toc = TOC::Make();
     if (toc == nullptr) {
       LOG_E("Unable to allocate memory for the book table of content.");
@@ -935,18 +949,7 @@ auto EPub::open(const HimemString &epubFilename) -> bool {
 
     toc->loadFromEpub(*this);
 
-    auto filePath = epubFilename;
-    auto dotPos   = filePath.find_last_of('.');
 
-    if (dotPos != std::string::npos) {
-      filePath.replace(dotPos, 5, ".toc");
-
-      struct stat fileStat;
-      if (stat(filePath.c_str(), &fileStat) != -1) {
-        LOG_D("Deleting file : {}", filePath);
-        unlink(filePath.c_str());
-      }
-    }
   }
 
   currentFilename   = epubFilename;
@@ -1042,46 +1045,30 @@ auto EPub::getMeta(const std::string &name) -> const char * {
 auto EPub::getCoverFilename() -> const char * {
   if (!fileIsOpen) { return nullptr; }
 
-  xml_node      node;
-  xml_attribute attr;
-
-  const char *  itemref  = nullptr;
-  const char *  filename = nullptr;
-
-  // First, try to find its from metadata
-
-  if ((node = opf.find_child(packagePred).find_child(metadataPred)) &&
-      (node = oneByAttr(node, "meta", "opf:meta", "name", "cover")) &&
-      (itemref = node.attribute("content").value())) {
-
-    for (auto n : opf.find_child(packagePred).find_child(manifestPred).children()) {
-      if ((strcmp(n.name(), "item") == 0) || (strcmp(n.name(), "opf:item") == 0)) {
-        if ((((attr = n.attribute("id")) && (strcmp(attr.value(), itemref) == 0)) ||
-             ((attr = n.attribute("properties")) && (strcmp(attr.value(), itemref) == 0))) &&
-            (attr = n.attribute("href"))) {
-          filename = attr.value();
-          break;
-        }
-      }
+  auto package = opf.find_child(packagePred);
+  auto manifest = package.find_child(manifestPred);
+  auto cover = oneByAttr(package.find_child(metadataPred),"meta","opf:meta","name","cover");
+  const std::string_view legacy = cover.attribute("content").value();
+  const char *fallback = "";
+  for (auto n : manifest.children()) {
+    const std::string_view media = n.attribute("media-type").value();
+    const char *href = n.attribute("href").value();
+    if (!*href || !media.starts_with("image/")) continue;
+    const std::string_view id = n.attribute("id").value();
+    std::string_view properties = n.attribute("properties").value();
+    while (!properties.empty()) {
+      size_t first = properties.find_first_not_of(" \t\r\n");
+      if (first == properties.npos) break;
+      properties.remove_prefix(first);
+      size_t end = properties.find_first_of(" \t\r\n");
+      if (properties.substr(0,end) == "cover-image") return href;
+      if (end == properties.npos) break;
+      properties.remove_prefix(end);
     }
+    if (!legacy.empty() && id == legacy) return href;
+    if (id == "cover-picture" || id == "cover") fallback = href;
   }
-
-  if (filename == nullptr) {
-    // Look inside manifest
-    for (auto n : opf.find_child(packagePred).find_child(manifestPred).children()) {
-      if ((strcmp(n.name(), "item") == 0) || (strcmp(n.name(), "opf:item") == 0)) {
-        if ((attr = n.attribute("id")) &&
-            ((strcmp(attr.value(), "cover-picture") == 0) ||
-             (strcmp(attr.value(), "cover") == 0)) &&
-            (attr = n.attribute("href"))) {
-          filename = attr.value();
-          break;
-        }
-      }
-    }
-  }
-
-  return filename == nullptr ? "" : filename;
+  return fallback;
 }
 
 /// @brief Get the number of items in the spine of the book.
@@ -1109,7 +1096,7 @@ auto EPub::getItemCount() -> int16_t {
 auto EPub::getItemAtIndex(int16_t itemrefIndex) -> bool {
   if (!fileIsOpen) { return false; }
 
-  if (currentItemInfo.itemrefIndex == itemrefIndex) { return true; }
+  if (currentItemInfo.itemrefIndex == itemrefIndex && currentItemInfo.data) return true;
 
   xml_node node = xml_node();
   int16_t  index = 0;
@@ -1127,8 +1114,10 @@ auto EPub::getItemAtIndex(int16_t itemrefIndex) -> bool {
   bool res = false;
 
   if ((currentItemInfo.data == nullptr) || (currentItemRef != node)) {
-    if ((res = getItem(node, currentItemInfo))) { currentItemRef = node; }
-    currentItemInfo.itemrefIndex = itemrefIndex;
+    if ((res = getItem(node, currentItemInfo))) {
+      currentItemRef = node;
+      currentItemInfo.itemrefIndex = itemrefIndex;
+    }
   }
   return res;
 }

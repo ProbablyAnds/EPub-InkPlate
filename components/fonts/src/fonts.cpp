@@ -92,11 +92,9 @@ auto Fonts::setup() -> bool {
 
       for (int i = 0; i < 3; ++i) {
         const auto descr = fontsDB->getFontFaceDescriptor(i);
-        if (descr) {
-          LOG_D("Loading font {}...", (*descr)->name);
-          if (!add(*descr)) {
-            LOG_E("Unable to load font {}", (*descr)->name);
-          }
+        if (!descr || !*descr || !add(*descr)) {
+          LOG_E("Required application font {} could not be loaded", i);
+          return false;
         }
       }
     } else {

@@ -14,6 +14,14 @@
   #include "freertos/FreeRTOS.h"
   #include "freertos/task.h"
 
+  #include "helpers/reader_selftest.hpp"
+  #if INKPLATE_6PLUS
+    #include "controllers/catalog_transport.hpp"
+    #include "helpers/original_6plus_setup.hpp"
+    #include "reader_trace.hpp"
+    #include "esp_attr.h"
+    #include "esp_sleep.h"
+  #endif
   #include "alloc.hpp"
   #include "battery.hpp"
   #include "config.hpp"
@@ -49,6 +57,91 @@
 
   static bool                  appInitialized = false;
 
+  #if INKPLATE_6PLUS
+    #include "glcd_font.hpp"
+    #include "reader_health.hpp"
+    #include "controllers/clock.hpp"
+    #include "controllers/original_touch.hpp"
+    #include "viewers/reader_shell.hpp"
+
+    extern const unsigned char r16Splash[] asm("_binary_r16_splash_bin_start");
+    static void coldSplash() {
+      if (esp_reset_reason() != ESP_RST_POWERON) return;
+      screen.setup(Screen::PixelResolution::ONE_BIT, Screen::Orientation::RIGHT);
+      screen.drawGlyph(r16Splash, Dim(520, 288), Pos(119, 368), 65);
+      screen.update();
+    }
+
+    // The recovery surface uses only the original driver’s compiled bitmap glyphs.
+    static void romText(const char *line, int x, int y, int scale=3) {
+      for (auto ch=reinterpret_cast<const unsigned char *>(line);*ch && x+5*scale<Screen::getWidth();++ch,x+=6*scale) {
+        for (unsigned col=0;col<5;++col) {
+          auto bits=font[*ch*5+col];
+          for (unsigned row=0;row<8;++row) if (bits & (1<<row))
+            screen.colorizeRegion(Dim(scale,scale),Pos(x+col*scale,y+row*scale),Screen::BLACK);
+        }
+      }
+    }
+    static void showDeviceError(const char *message,const char *hint) {
+      screen.setup(Screen::PixelResolution::ONE_BIT,Screen::Orientation::RIGHT);
+      romText("Startup recovery",24,68,5);
+      romText(message,28,156);
+      romText(hint,28,208);
+      romText("Press Wake to retry.",28,310);
+      screen.update();
+    }
+    static void recoveryPages(const char *message,const char *hint) {
+      showDeviceError(message,hint);
+      if (!eventMgr.setup()) return;
+      enum class Help { Fault, Card, Usb };
+      Help help=Help::Fault;
+      auto paint=[&] {
+        screen.clear();
+        if (help==Help::Fault) {
+          romText("Startup recovery",24,68,5);
+          romText(message,28,156);romText(hint,28,205);
+          romText("Retry initialization",28,302,4);
+          romText("Card preparation",28,414,4);
+          romText("USB maintenance",28,526,4);
+          for (int y:{371,483,595}) screen.colorizeRegion(Dim(710,2),Pos(24,y),Screen::BLACK);
+        } else if (help==Help::Card) {
+          romText("Card preparation",24,68,5);
+          romText("Power down before removing the card.",28,158);
+          romText("Back up the readable files.",28,218);
+          romText("Use FAT32, fonts, fonts_list.xml,",28,278);
+          romText("config.txt and a books folder.",28,332);
+        } else {
+          romText("USB maintenance",24,68,5);
+          romText("Connect a USB data cable.",28,158);
+          romText("Use the original I6P app image",28,218);
+          romText("and the computer recovery guide.",28,278);
+          romText("Verify the backup before flashing.",28,338);
+        }
+        if (help!=Help::Fault) romText("Back",28,514,4);
+        romText("Power down",28,724,4);romText("Press Wake to retry after sleep.",28,808);
+        screen.update();
+      };
+      paint();
+      EventMgr::Event event{};
+      while (OriginalTouch::receive(event,90000)) {
+        if (event.kind==EventMgr::EventKind::WAKEUP_BUTTON) break;
+        if (event.kind!=EventMgr::EventKind::TAP) continue;
+        if (event.y>=690 && event.y<805) break;
+        if (help!=Help::Fault) {if (event.y>=470 && event.y<605) help=Help::Fault; else continue;}
+        else if (event.y>=260 && event.y<372) {eventMgr.parkTouch();inkplate_platform.restart();}
+        else if (event.y>=372 && event.y<484) help=Help::Card;
+        else if (event.y>=484 && event.y<597) help=Help::Usb;
+        else continue;
+        paint();
+      }
+      eventMgr.parkTouch();
+    }
+    static void showStorageError(const char *message) {
+      recoveryPages(message,"Check the microSD card.");
+    }
+    static RTC_NOINIT_ATTR uint32_t platformRetry;
+  #endif
+
   auto appIsInitialized() -> bool {
     return appInitialized;
   }
@@ -59,7 +152,10 @@
 
     LOG_D("EPub-Inkplate Startup. ({})", esp_timer_get_time());
 
-    bool nvsMgrRes = nvsMgr.setup();
+    #if INKPLATE_6PLUS
+      ReaderTrace::boot();
+      ReaderSelfTest::selectBootProfile();
+    #endif
 
     #if DEBUGGING
       for (int i = 10; i > 0; i--) {
@@ -96,15 +192,71 @@
 
       // Initialize the platform first, to be able to use its delay and
       // deep sleep functions in case of critical errors.
-      bool inkplateErr = !inkplate_platform.setup(true);
+      #if INKPLATE_6PLUS
+        const char *platformFailure = Original6Plus::setup();
+        bool inkplateErr = platformFailure != nullptr;
+        ReaderTrace::mark(ReaderTrace::Point::Platform, !inkplateErr);
+        if (inkplateErr) {
+          LOG_E("Platform startup failed: {}", platformFailure);
+          ReaderSelfTest::bootFailure(platformFailure);
+          // The I2C-controlled shutdown may itself be unavailable at this point.
+          // Give the onboard peripherals one fresh boot, then wait for Wake.
+          constexpr uint32_t retryTag = 0x52523250;
+          if (esp_reset_reason() != ESP_RST_SW || platformRetry != retryTag) {
+            platformRetry = retryTag;
+            vTaskDelay(pdMS_TO_TICKS(500));
+            esp_restart();
+          }
+          platformRetry = 0;
+          if (Original6Plus::panelReady) showDeviceError("Input or hardware unavailable.", "Use USB recovery.");
+          while (!gpio_get_level(INT_PIN)) vTaskDelay(pdMS_TO_TICKS(25));
+          esp_sleep_enable_ext0_wakeup(INT_PIN, LEVEL);
+          esp_deep_sleep_start();
+        }
+        platformRetry = 0;
+        coldSplash();
+        if (!inkplateErr && !sd_card.setup()) {
+          ReaderHealth::record(ReaderHealth::Fault::Card);
+          ReaderSelfTest::bootFailure("card-mount");
+          showStorageError("Cannot read the card.");
+          inkplate_platform.deep_sleep(INT_PIN, LEVEL);
+          return;
+        }
+      #else
+        bool inkplateErr = !inkplate_platform.setup(true);
+      #endif
       if (inkplateErr) {
+        #if INKPLATE_6PLUS
+          ReaderSelfTest::bootFailure("platform-card");
+        #endif
         LOG_E("Inkplate Platform Setup Error. Restarting!");
         inkplate_platform.restart();
       }
 
       // Initialize the Config object, reading the config.txt file. If there
       // is an error reading the config file, it will be created with default values.
-      bool configErr = !config.read();
+      #if INKPLATE_6PLUS
+        ReaderSelfTest::cardMounted();
+        if (!ReaderSelfTest::prepareStorage()) ReaderSelfTest::bootFailure("fixture-storage");
+        bool nvsMgrRes = nvsMgr.setup(ReaderSelfTest::resetFixturePositions());
+        bool configErr = ReaderSelfTest::fixtureProfile()
+          ? !config.readFrom(std::string(ReaderPaths::root()) + "/config.txt") : !config.read();
+        if (!nvsMgrRes) ReaderSelfTest::bootFailure("nvs");
+        if (configErr) ReaderSelfTest::bootFailure("config");
+        ReaderSelfTest::configureDisplay();
+      #else
+        bool nvsMgrRes = nvsMgr.setup();
+        bool configErr = !config.read();
+      #endif
+      #if INKPLATE_6PLUS
+        if (configErr || !nvsMgrRes) {
+          ReaderHealth::record(configErr ? ReaderHealth::Fault::Settings : ReaderHealth::Fault::ReadPosition);
+          recoveryPages(configErr ? "Cannot read settings." : "Reading state unavailable.",
+                          configErr ? "Check card config.txt." : "Use USB recovery.");
+          inkplate_platform.deep_sleep(INT_PIN,LEVEL);
+          return;
+        }
+      #endif
       if (configErr) { LOG_E("Config Error."); }
       #if DATE_TIME_RTC
         else {
@@ -114,7 +266,11 @@
           HimemString timeZone;
 
           config.get(Config::Ident::TIME_ZONE, timeZone);
-          setenv("TZ", timeZone.c_str(), 1);
+          setenv("TZ", timeZone.empty() ? "UTC0" : timeZone.c_str(), 1);
+          tzset();
+          #if INKPLATE_6PLUS
+            Clock::restore();
+          #endif
 
           // Set battery trim factor from config, if available. This is used to
           // calibrate the battery voltage readings.
@@ -146,9 +302,29 @@
         config.get(Config::Ident::ORIENTATION,      (int8_t *)&orientation);
         config.get(Config::Ident::PIXEL_RESOLUTION, (int8_t *)&resolution);
 
+        #if INKPLATE_6PLUS
+          if (orientation != Screen::Orientation::RIGHT && orientation != Screen::Orientation::LEFT)
+            orientation = Screen::Orientation::RIGHT;
+          if (resolution != Screen::PixelResolution::THREE_BITS) resolution = Screen::PixelResolution::ONE_BIT;
+          int8_t clean = 0;
+          config.get(Config::Ident::CLEAN_EVERY_PAGE, &clean);
+          screen.setCleanEveryPage(clean == 1);
+        #endif
         screen.setup(resolution, orientation);
 
-        eventMgr.setup();
+        #if INKPLATE_6PLUS
+          const bool inputReady = eventMgr.setup();
+          ReaderTrace::mark(ReaderTrace::Point::InputSetup, inputReady);
+          if (!inputReady) {
+            ReaderHealth::record(ReaderHealth::Fault::Input);
+          ReaderSelfTest::bootFailure("touch-setup");
+            showDeviceError("Touch could not start.", "Restart to retry touch.");
+            inkplate_platform.deep_sleep(INT_PIN, LEVEL);
+            return;
+          }
+        #else
+          eventMgr.setup();
+        #endif
         eventMgr.setOrientation(orientation);
 
         #if REGRESSION_TEST
@@ -177,18 +353,48 @@
           inkplate_platform.deep_sleep(INT_PIN, LEVEL);
         }
 
-        MsgViewer::show(MsgViewer::MsgType::INFO, false, true, "Starting", "One moment please...");
+        #if !INKPLATE_6PLUS
+          MsgViewer::show(MsgViewer::MsgType::INFO, false, true, "Starting", "One moment please...");
+        #endif
 
+        #if INKPLATE_6PLUS
+          ReaderSelfTest::beforeLibrary();
+          if (!ReaderSelfTest::fixtureProfile() && esp_timer_get_time()>2600000 &&
+              esp_reset_reason()!=ESP_RST_DEEPSLEEP) {
+            auto boot=Page::Make(appFonts);
+            if (boot) {
+              boot->start(Page::Format{});
+              ReaderShell::status(*boot);
+              ReaderShell::text(*boot,"Preparing reader",24,102,710,20);
+              ReaderShell::box(*boot,24,136,710,112);
+              ReaderShell::text(*boot,"Opening Library",43,184,675,13);
+              ReaderShell::text(*boot,"Card and required fonts are ready.",43,225,675,11);
+              boot->paint();
+            }
+          }
+        #endif
         booksDirController.setup();
+        #if INKPLATE_6PLUS
+          ReaderTrace::mark(ReaderTrace::Point::Library);
+          Catalog::recoverPendingImports();
+        #endif
 
         appInitialized = true;
 
         LOG_D("Initialization completed");
         appController.start();
       } else {
+        #if INKPLATE_6PLUS
+          ReaderHealth::record(ReaderHealth::Fault::Fonts);
+          ReaderSelfTest::bootFailure("fonts");
+        #endif
         LOG_E("Font loading error.");
-        MsgViewer::show(MsgViewer::MsgType::ALERT, false, true, "Font Loading Problem!",
-                        "Unable to read required fonts. Entering Deep Sleep. " MSG);
+        #if INKPLATE_6PLUS
+          showStorageError("Required fonts missing.");
+        #else
+          MsgViewer::show(MsgViewer::MsgType::ALERT, false, true, "Font Loading Problem!",
+                          "Unable to read required fonts. Entering Deep Sleep. " MSG);
+        #endif
         ESP::delay(500);
         inkplate_platform.deep_sleep(INT_PIN, LEVEL);
       }

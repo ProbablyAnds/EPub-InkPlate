@@ -114,7 +114,7 @@ public:
   static constexpr int STOP_TOTAL_TIMEOUT_MS = 4000; // 4 second hard limit
 private:
   static constexpr const char *TAG                = "PageLocs";
-  static constexpr const int8_t LOCS_FILE_VERSION = 4;
+  static constexpr const int8_t LOCS_FILE_VERSION = 5;
 
   bool completed{false};
   bool aborted{false};
@@ -130,6 +130,7 @@ private:
 
   PagesMap pagesMap;
   ItemsSet itemsSet;
+  ItemsSet finishedItems;
   int16_t itemCount{0};
   std::atomic<uint32_t> generatedPageEntryCount{0};
 
@@ -145,7 +146,7 @@ private:
   };
 
   auto show() -> void;
-  auto retrieveAsap(int16_t itemrefIndex) -> bool;
+  std::condition_variable_any pagesChanged;
   auto checkAndFind(const PageId &pageId) -> PagesMap::iterator;
 
   // ----- Page Locations computation -----
@@ -191,6 +192,12 @@ public:
   auto getNextPageId(const PageId &pageId, int16_t count = 1) -> const PageId *;
   auto getPrevPageId(const PageId &pageId, int count = 1) -> const PageId *;
   auto getPageId(const PageId &pageId) -> const PageId *;
+  bool atOrdinal(int oneBased, PageId &target);
+  enum class Availability { Ready, Waiting, Missing };
+  Availability locateReady(PageId anchor, PageId &mapped);
+  Availability turnReady(PageId from, int steps, PageId &to, int16_t &wantedSpine);
+  void prioritize(int16_t spine);
+  void itemComplete(int16_t spine);
 
   auto getItemInfo() -> const EPub::ItemInfo & { return itemInfo; }
   auto getPagesMap() -> const PagesMap & { return pagesMap; }
@@ -231,6 +238,7 @@ public:
       std::scoped_lock guard(mutex);
       pagesMap.clear();
       itemsSet.clear();
+      finishedItems.clear();
       generatedPageEntryCount.store(0);
       completed                   = false;
       aborted                     = false;

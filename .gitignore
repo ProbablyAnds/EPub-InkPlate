@@ -34,3 +34,6 @@ vgcore.*
 report.*
 test/results/*
 *.log
+/build-i6p/
+/build-rrui/
+__pycache__/

@@ -309,12 +309,13 @@ auto MsgViewer::confirm(const EventMgr::Event &event, ConfirmDataPtr confirmData
 /**
  * @brief Last-resort OOM handler.
  *
- * Clears persistent state on embedded builds, forces a full refresh so the
- * alert is visible, displays a restart instruction, and finally deep-sleeps
+ * Forces a full refresh so the alert is visible, displays a restart instruction, and finally deep-sleeps
  * (embedded) or exits (Linux).
  */
 auto MsgViewer::outOfMemory(const char *reason) -> void {
-  #if EPUB_INKPLATE_BUILD
+  #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+    std::printf("RRTRACE out-of-memory 1\n");
+  #elif EPUB_INKPLATE_BUILD
     nvs_handle_t nvsHandle;
     esp_err_t    err;
 

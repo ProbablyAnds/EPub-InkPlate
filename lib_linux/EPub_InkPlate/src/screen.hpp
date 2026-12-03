@@ -26,9 +26,12 @@
 class Screen : NonCopyable {
   public:
     static constexpr int8_t IDENT        = 99;
-    static constexpr uint16_t RESOLUTION = 166; ///< Pixels per inch
+    #if RIBBIT_HOST_I6P
+    static constexpr uint16_t RESOLUTION = 212, PORTRAIT_WIDTH = 758, PORTRAIT_HEIGHT = 1024;
+    #else
+    static constexpr uint16_t RESOLUTION = 166, PORTRAIT_WIDTH = 600, PORTRAIT_HEIGHT = 800;
+    #endif
 
-    static std::unique_ptr<guchar[]> pixels;
 
     enum class Orientation : int8_t {
       LEFT, RIGHT, TOP, BOTTOM
@@ -46,6 +49,7 @@ class Screen : NonCopyable {
     auto drawRoundRectangle(Dim dim, Pos pos, Color color) -> void;
     auto colorizeRegion(Dim dim, Pos pos, Color color) -> void;
     auto clear() -> void;
+    void setCleanEveryPage(bool) {}
     auto update(bool noFull = false) -> void; // Parameter only used by the InkPlate version
     auto test() -> void;
 
@@ -67,7 +71,8 @@ class Screen : NonCopyable {
       int rows, cols, stride;
     };
 
-    PictureData pictureData;
+    PictureData pictureData{};
+    void allocatePicture();
     PixelResolution pixelResolution;
     Orientation orientation;
 

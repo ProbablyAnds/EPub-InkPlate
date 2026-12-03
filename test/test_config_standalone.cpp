@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -197,8 +198,8 @@ static int s_fail = 0;
 static void testFixtureConfigRead() {
   CFGS_LOG("--- fixture config read ---");
 
-  Config cfg(CONFIG_FILE, false);
-  CFGS_CHECK(cfg.read(), "read() succeeds on fixture config file");
+  Config cfg(HimemString(CONFIG_FILE), false);
+  CFGS_CHECK(cfg.read(true), "read() succeeds on fixture config file");
 
   int8_t byteVal        = -1;
   int8_t defaultFontVal = -1;
@@ -257,7 +258,8 @@ static void testFixtureConfigRead() {
                                        : expectedFonts.size();
 
     for (std::size_t i = 0; i < maxToCheck; ++i) {
-      const auto got = fontsDB->getFontFaceDescriptor(i);
+      const auto entry = fontsDB->getFontFaceDescriptor(i);
+      const auto got = entry ? entry->get() : nullptr;
       CFGS_CHECK(got != nullptr, "FontsDB entry exists");
       if (got == nullptr) continue;
 
@@ -277,12 +279,44 @@ static void testFixtureConfigRead() {
   CFGS_CHECK(!cfg.isModified(), "isModified() is false after read-only fixture load");
 }
 
+static void testInterruptedSave() {
+  namespace fs = std::filesystem;
+  char pattern[] = "/tmp/ribbit-settings-XXXXXX";
+  const char *dir = mkdtemp(pattern);
+  CFGS_CHECK(dir != nullptr, "disposable settings directory");
+  if (!dir) return;
+  auto path = fs::path(dir) / "config.txt";
+  Config cfg(HimemString(path.c_str()), false);
+  CFGS_CHECK(cfg.read(), "new settings can be initialized");
+  cfg.put(ConfigIdent::FONT_SIZE, int8_t{10});
+  CFGS_CHECK(cfg.save(), "first complete settings generation");
+  cfg.put(ConfigIdent::FONT_SIZE, int8_t{15});
+  CFGS_CHECK(cfg.save(), "second complete settings generation");
+  { std::ofstream out(path); out << "# RibbitReader settings v1\nfont_size = 8\n"; }
+  int8_t size = 0;
+  CFGS_CHECK(cfg.read() && cfg.get(ConfigIdent::FONT_SIZE,&size) && size == 10,
+             "whole-line truncation recovers last published settings");
+  cfg.put(ConfigIdent::FONT_SIZE,int8_t{12});
+  CFGS_CHECK(cfg.save(), "save after recovery succeeds");
+  fs::remove(path);
+  CFGS_CHECK(cfg.read() && cfg.get(ConfigIdent::FONT_SIZE,&size) && size == 10,
+             "publishing after recovery preserved a usable backup");
+  { std::ofstream out(path); out << "font_size = 8\nfront_light = invalid\n"; }
+  CFGS_CHECK(cfg.read(true) && cfg.get(ConfigIdent::FONT_SIZE,&size) && size == 10,
+             "bad numeric value recovers without applying earlier invalid-generation fields");
+  { std::ofstream out(path); out << "font_size = 15\n"; }
+  CFGS_CHECK(cfg.read(true) && cfg.get(ConfigIdent::FONT_SIZE,&size) && size == 15,
+             "plain legacy settings remain readable");
+  fs::remove_all(dir);
+}
+
 int main() {
   CFGS_LOG("============================================");
   CFGS_LOG(" Config standalone verification");
   CFGS_LOG("============================================");
 
   testFixtureConfigRead();
+  testInterruptedSave();
 
   CFGS_LOG("--------------------------------------------");
   CFGS_LOG("RESULT: pass=%d fail=%d", s_pass, s_fail);

@@ -4,6 +4,7 @@
 
 #define __PAGE_LOCS__ 1
 #include "models/page_locs.hpp"
+#include "models/derived_cache.hpp"
 
 #include "config.hpp"
 #include "controllers/event_mgr.hpp"
@@ -24,6 +25,8 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <fstream>
 #include <ios>
 #include <iostream>
@@ -46,7 +49,7 @@ auto PageLocs::setupPagesComputation(EPubPtr &epub) -> void {
   computationDone.store(false);
 
   controlTask = PageLocsControl::Make();
-  controlTask->setup(epub->getCurrentFilename());
+  controlTask->setup(epub->getCurrentFilename(), epub.get());
 
   #if EPUB_LINUX_BUILD
     mq_unlink("/mgr");
@@ -67,100 +70,6 @@ auto PageLocs::setupPagesComputation(EPubPtr &epub) -> void {
     }
 
   #endif
-}
-
-// Reference-counted: >0 means at least one thread is blocking on mgrQueue
-std::atomic<int> relax{ 0 }; // Deprecated; use correlationId instead
-
-/**
- * Request on-demand ASAP retrieval for one itemref and wait for correlated
- * ASAP_READY reply with timeout.
- */
-auto PageLocs::retrieveAsap(int16_t itemrefIndex) -> bool {
-  // Hardening #1: Use correlation IDs for safe request/response matching
-  if (!controlTask) { return false; }
-
-  uint32_t requestId = telemetry.nextRequestId.fetch_add(1);
-  telemetry.asapRequestsSubmitted.fetch_add(1);
-
-  // SHOW_IT("retrieveAsap: Sending GET_ASAP with correlationId={}", requestId);
-  PageLocsControl::QueueData cmd{ .req           = PageLocsControl::Req::GET_ASAP,
-                                  .itemrefIndex  = itemrefIndex,
-                                  .itemrefCount  = 0,
-                                  .correlationId = requestId };
-
-  if (PageLocsControl::send(cmd) < 0) {
-    LOG_W("retrieveAsap: failed to send GET_ASAP");
-    telemetry.queueSendFailures.fetch_add(1);
-    return false;
-  }
-
-  // Callers of retrieveAsap() hold PageLocs::mutex while waiting for ASAP_READY.
-  // Allow retriever inserts to bypass mutex acquisition in that specific phase.
-  relax.fetch_add(1, std::memory_order_relaxed);
-
-  bool      gotReply = false;
-  bool      matched  = false;
-  QueueData queueData;
-
-  #if EPUB_LINUX_BUILD
-    timespec ts{};
-    clock_gettime(CLOCK_REALTIME, &ts);
-    constexpr int64_t ASAP_REPLY_TIMEOUT_MS = 60000;
-    const int64_t     nsecTotal = static_cast<int64_t>(ts.tv_nsec) + ASAP_REPLY_TIMEOUT_MS * 1000000LL;
-    ts.tv_sec += static_cast<time_t>(nsecTotal / 1000000000LL);
-    ts.tv_nsec = static_cast<long>(nsecTotal % 1000000000LL);
-
-    while (mq_timedreceive(mgrQueue, (char *)&queueData, sizeof(queueData), nullptr, &ts) >= 0) {
-      if (queueData.correlationId == requestId && queueData.req == Req::ASAP_READY) {
-        gotReply = true;
-        matched  = true;
-        break;
-      } else {
-        LOG_W("retrieveAsap: mismatched reply (wanted corrId={}, got req={} corrId={} itemref={})",
-              requestId, static_cast<int>(queueData.req), queueData.correlationId,
-              queueData.itemrefIndex);
-        telemetry.asapRepliesMismatched.fetch_add(1);
-      }
-    }
-  #else
-    constexpr TickType_t ASAP_REPLY_TIMEOUT = pdMS_TO_TICKS(60000);
-
-    while (receive(queueData, ASAP_REPLY_TIMEOUT) == pdTRUE) {
-      if (queueData.correlationId == requestId && queueData.req == Req::ASAP_READY) {
-        gotReply = true;
-        matched  = true;
-        break;
-      } else {
-        LOG_W("retrieveAsap: mismatched reply (wanted corrId={}, got req={} corrId={} itemref={})",
-              requestId, static_cast<int>(queueData.req), queueData.correlationId,
-              queueData.itemrefIndex);
-        telemetry.asapRepliesMismatched.fetch_add(1);
-      }
-    }
-  #endif
-
-  if (!gotReply) {
-    telemetry.asapReplyTimeouts.fetch_add(1);
-    LOG_W("retrieveAsap: timeout waiting for ASAP reply "
-          "(itemref={}, corrId={}, relax={}, submitted={} matched={} mismatched={} "
-          "timeouts={})",
-          itemrefIndex, requestId, relax.load(std::memory_order_relaxed),
-          static_cast<unsigned long long>(telemetry.asapRequestsSubmitted.load()),
-          static_cast<unsigned long long>(telemetry.asapRepliesMatched.load()),
-          static_cast<unsigned long long>(telemetry.asapRepliesMismatched.load()),
-          static_cast<unsigned long long>(telemetry.asapReplyTimeouts.load()));
-    relax.fetch_sub(1, std::memory_order_relaxed);
-    return false;
-  }
-
-  if (matched) {
-    telemetry.asapRepliesMatched.fetch_add(1);
-  }
-
-  relax.fetch_sub(1, std::memory_order_relaxed);
-
-  return matched;
 }
 
 /**
@@ -297,18 +206,6 @@ auto PageLocs::startNewDocument(EPubPtr &epub, int16_t itemrefIndex) -> void {
 auto PageLocs::insert(PageId &id, PageInfo &info) -> void {
   // LOG_I("Inserting page: PageId{itemref={} offset={}} PageInfo{size={} pageNumber={}}",
   //       id.itemrefIndex, id.offset, info.size, info.pageNumber);
-  if (controlTask && (relax.load(std::memory_order_relaxed) > 0)) {
-    // A waiter is blocked in retrieveAsap() while holding PageLocs::mutex.
-    // Insert directly to avoid starving retriever progress until timeout.
-    auto inserted = pagesMap.insert(std::make_pair(id, info));
-    if (inserted.second) {
-      itemsSet.insert(id.itemrefIndex);
-      generatedPageEntryCount.fetch_add(1, std::memory_order_relaxed);
-      telemetry.mapInsertions.fetch_add(1);
-    }
-    return;
-  }
-
   bool contentious = false;
   int  attempts     = 0;
 
@@ -319,6 +216,7 @@ auto PageLocs::insert(PageId &id, PageInfo &info) -> void {
         itemsSet.insert(id.itemrefIndex);
         generatedPageEntryCount.fetch_add(1, std::memory_order_relaxed);
         telemetry.mapInsertions.fetch_add(1);
+        pagesChanged.notify_all();
       }
       mutex.unlock();
       if (contentious) {
@@ -338,11 +236,20 @@ auto PageLocs::insert(PageId &id, PageInfo &info) -> void {
 auto PageLocs::checkAndFind(const PageId &pageId) -> PageLocs::PagesMap::iterator {
   if (pageId.itemrefIndex < 0) { return pagesMap.end(); }
 
-  PagesMap::iterator it = pagesMap.find(pageId);
-  if (!completed && (it == pagesMap.end())) {
-    if (retrieveAsap(pageId.itemrefIndex)) { it = pagesMap.find(pageId); }
-  }
-  return it;
+  auto it = pagesMap.find(pageId);
+  if (it != pagesMap.end() || completed || aborted || !controlTask) return it;
+  prioritize(pageId.itemrefIndex);
+  ++telemetry.asapRequestsSubmitted;
+  // The caller already owns this mutex once. Temporarily release it while the
+  // retriever inserts pages. Concurrent readers and the writer always lock the map.
+  std::unique_lock<std::recursive_timed_mutex> lock(mutex,std::adopt_lock);
+  bool changed = pagesChanged.wait_for(lock,std::chrono::seconds(8),[&] {
+    return pagesMap.contains(pageId) || completed || aborted || finishedItems.contains(pageId.itemrefIndex);
+  });
+  lock.release();
+  if (changed) ++telemetry.asapRepliesMatched;
+  else ++telemetry.asapReplyTimeouts;
+  return pagesMap.find(pageId);
 }
 
 /**
@@ -350,124 +257,109 @@ auto PageLocs::checkAndFind(const PageId &pageId) -> PageLocs::PagesMap::iterato
  * multiple pages and crossing item boundaries.
  */
 auto PageLocs::getNextPageId(const PageId &pageId, int16_t count) -> const PageId * {
-
-  if (isControlTaskReadyToBeStopped()) { stopControlTask(); }
-
-  {
-    std::scoped_lock   guard(mutex);
-    PagesMap::iterator it = checkAndFind(pageId);
-    if (it == pagesMap.end()) {
-      it = checkAndFind(PageId(0, 0));
-    } else {
-      PageId id = pageId;
-      bool   done = false;
-      for (int16_t cptr = count; cptr > 0; cptr--) {
-        PagesMap::iterator prev = it;
-        do {
-          id.offset += abs(it->second.size);
-          it = pagesMap.find(id);
-          if (it == pagesMap.end()) {
-            // We have reached the end of the current item. Move to the next
-            // item and try again.
-            id.itemrefIndex += 1;
-            id.offset = 0;
-            it        = checkAndFind(id);
-            if (it == pagesMap.end()) {
-              // We have reached the end of the list. If stepping one page at
-              // a time, go to the first page.
-              it   = (count > 1) ? prev : checkAndFind(PageId(0, 0));
-              done = true;
-            }
-          }
-        } while (!done && (it->second.size < 0));
-        if (done) { break; }
-      }
+  if (isControlTaskReadyToBeStopped()) stopControlTask();
+  std::scoped_lock guard(mutex);
+  auto it = checkAndFind(pageId);
+  if (it == pagesMap.end()) return nullptr;
+  auto last = it;
+  while (count > 0) {
+    PageId next{it->first.itemrefIndex, it->first.offset + std::abs(it->second.size)};
+    auto candidate = pagesMap.find(next);
+    if (candidate == it || candidate == pagesMap.end()) {
+      if (next.itemrefIndex + 1 >= itemCount) break;
+      candidate = checkAndFind(PageId{int16_t(next.itemrefIndex + 1),0});
     }
-    return (it == pagesMap.end()) ? nullptr : &it->first;
+    if (candidate == pagesMap.end()) break;
+    it = candidate;
+    if (it->second.size >= 0) { last = it; --count; }
   }
+  return &last->first;
 }
 
-/**
- * Resolve previous navigable page from current page id, optionally stepping by
- * multiple pages and crossing item boundaries.
- */
 auto PageLocs::getPrevPageId(const PageId &pageId, int count) -> const PageId * {
-
-  if (isControlTaskReadyToBeStopped()) { stopControlTask(); }
-
-  {
-    std::scoped_lock   guard(mutex);
-
-    PagesMap::iterator it = checkAndFind(pageId);
-    if (it == pagesMap.end()) {
-      it = checkAndFind(PageId(0, 0));
-    } else {
-      PageId id           = it->first;
-      auto   stepBackNoWrap = [&](PagesMap::iterator &iter, PageId &page) -> bool {
-                                if (iter == pagesMap.begin()) { return false; }
-                                iter--;
-                                page = iter->first;
-                                return true;
-                              };
-
-      bool done = false;
-      for (int16_t cptr = count; cptr > 0; cptr--) {
-        do {
-          if (id.offset == 0) {
-            int16_t targetItemref = id.itemrefIndex;
-
-            if (targetItemref == 0) {
-              if (count == 1) {
-                if (itemCount > 0) {
-                  targetItemref = itemCount - 1;
-                }
-                else {
-                  done = true;
-                }
-              } else {
-                done = true;
-              }
-            } else {
-              targetItemref--;
-            }
-
-            if (!done) {
-              PagesMap::iterator firstInItem = checkAndFind(PageId(targetItemref, 0));
-              if ((firstInItem != pagesMap.end()) &&
-                  (firstInItem->first.itemrefIndex == targetItemref)) {
-                PagesMap::iterator nextItem =
-                  pagesMap.lower_bound(PageId(static_cast<int16_t>(targetItemref + 1), 0));
-                if (nextItem == pagesMap.begin()) {
-                  it   = pagesMap.end();
-                  done = true;
-                } else {
-                  it = nextItem;
-                  it--;
-                  if (it->first.itemrefIndex != targetItemref) {
-                    it   = pagesMap.end();
-                    done = true;
-                  } else {
-                    id = it->first;
-                  }
-                }
-              } else {
-                it   = pagesMap.end();
-                done = true;
-              }
-            }
-          } else {
-            if (!stepBackNoWrap(it, id)) {
-              it   = pagesMap.end();
-              done = true;
-            }
-          }
-
-        } while (!done && (it->second.size < 0));
-        if (done) { break; }
-      }
+  if (isControlTaskReadyToBeStopped()) stopControlTask();
+  std::scoped_lock guard(mutex);
+  auto it = checkAndFind(pageId);
+  if (it == pagesMap.end()) return nullptr;
+  auto last = it;
+  while (count > 0) {
+    const int16_t index = it->first.itemrefIndex;
+    if (!it->first.offset) {
+      if (index == 0 || checkAndFind(PageId{int16_t(index - 1),0}) == pagesMap.end()) break;
+      it = pagesMap.lower_bound(PageId{index,0});
     }
-    return (it == pagesMap.end()) ? nullptr : &it->first;
+    if (it == pagesMap.begin()) break;
+    --it;
+    if (it->second.size >= 0) { last = it; --count; }
   }
+  return &last->first;
+}
+
+void PageLocs::itemComplete(int16_t spine) {
+  std::scoped_lock guard(mutex);
+  finishedItems.insert(spine);
+  pagesChanged.notify_all();
+}
+void PageLocs::prioritize(int16_t spine) {
+  if (controlTask && spine >= 0 && spine < itemCount) {
+    PageLocsControl::send({.req = PageLocsControl::Req::GET_ASAP, .itemrefIndex = spine,
+                           .correlationId = UINT32_MAX});
+  }
+}
+PageLocs::Availability PageLocs::locateReady(PageId anchor, PageId &mapped) {
+  std::scoped_lock guard(mutex);
+  if (anchor.itemrefIndex < 0 || anchor.itemrefIndex >= itemCount || anchor.offset < 0) return Availability::Missing;
+  auto end = pagesMap.upper_bound(anchor);
+  if (end != pagesMap.begin()) {
+    auto it = std::prev(end);
+    if (it->first.itemrefIndex == anchor.itemrefIndex && it->second.size >= 0 &&
+        (it->first.offset == anchor.offset || int64_t(anchor.offset) < int64_t(it->first.offset) + it->second.size)) {
+      mapped = it->first;
+      return Availability::Ready;
+    }
+  }
+  return completed || aborted || finishedItems.contains(anchor.itemrefIndex) ? Availability::Missing : Availability::Waiting;
+}
+PageLocs::Availability PageLocs::turnReady(PageId from, int steps, PageId &to, int16_t &wanted) {
+  std::scoped_lock guard(mutex);
+  auto it = pagesMap.find(from);
+  if (it == pagesMap.end()) return Availability::Missing;
+  to = from;
+  while (steps != 0) {
+    int16_t index = it->first.itemrefIndex;
+    if (steps > 0) {
+      PageId expected{index, int32_t(int64_t(it->first.offset) + std::abs(it->second.size))};
+      auto next = pagesMap.find(expected);
+      if (next == it || next == pagesMap.end()) {
+        if (!completed && !finishedItems.contains(index)) { wanted=index; return Availability::Waiting; }
+        if (index + 1 >= itemCount) break;
+        wanted = index + 1;
+        next = pagesMap.find({wanted,0});
+        if (next == pagesMap.end()) return completed || aborted ? Availability::Missing : Availability::Waiting;
+      }
+      it = next;
+      if (it->second.size >= 0) { to = it->first; --steps; }
+    } else {
+      if (!it->first.offset) {
+        if (!index) break;
+        wanted = index - 1;
+        if (!completed && !finishedItems.contains(wanted)) return Availability::Waiting;
+      }
+      if (it == pagesMap.begin()) break;
+      --it;
+      if (it->second.size >= 0) { to = it->first; ++steps; }
+    }
+  }
+  return Availability::Ready;
+}
+bool PageLocs::atOrdinal(int oneBased, PageId &target) {
+  if (isControlTaskReadyToBeStopped()) stopControlTask();
+  std::scoped_lock guard(mutex);
+  if (!completed || oneBased < 1 || oneBased > pageCount) return false;
+  for (const auto &[id, info] : pagesMap) {
+    if (info.size >= 0 && info.pageNumber == oneBased - 1) { target = id; return true; }
+  }
+  return false;
 }
 
 /**
@@ -517,6 +409,7 @@ auto PageLocs::computationCompleted() -> void {
     completed                   = true;
     controlTaskReadyToBeStopped = true;
     computationDone.store(true);
+    pagesChanged.notify_all();
 
     // This cannot be done here!!!!
     // epub->toc->save(currentFilename);
@@ -539,12 +432,11 @@ auto PageLocs::computationCompleted() -> void {
  * Mark computation as aborted and notify user-facing layer with reason.
  */
 auto PageLocs::computationAborted(std::string reason) -> void {
-  MsgViewer::show(MsgViewer::MsgType::ALERT, true, false, "Pages Computation Aborted",
-                  "Unable to complete pages location computation for this book. "
-                  "This book cannot be read on this device. Reason: %s.",
-                  reason.c_str());
+  LOG_W("Pagination stopped: {}",reason);
+  std::scoped_lock guard(mutex);
   controlTaskReadyToBeStopped = true;
   aborted                     = true;
+  pagesChanged.notify_all();
   completed                   = true;
   pendingSave                 = false;
 
@@ -587,7 +479,7 @@ auto PageLocs::checkForFormatChanges(EPubPtr &epub, int16_t itemrefIndex, bool f
   if (force ||
       (memcmp(epub->getBookFormatParams(), &currentFormatParams, sizeof(currentFormatParams)) !=
        0) ||
-      (!controlTask && !TOC::exists(epub->getCurrentFilename()))) {
+      (!controlTask && !TOC::exists(epub->getCurrentFilename(),epub->getEditionDigest()))) {
 
     showLoadIcon(Dim(500, 500));
 
@@ -632,129 +524,76 @@ auto PageLocs::checkForFormatChanges(EPubPtr &epub, int16_t itemrefIndex, bool f
 /**
  * Load persisted page locations and associated format metadata from .locs file.
  */
-auto PageLocs::load(const std::string &epubFilename) -> bool {
-  std::string   filename = epubFilename.substr(0, epubFilename.find_last_of('.')) + ".locs";
-  std::ifstream file(filename, std::ios::in | std::ios::binary);
-
-  LOG_D("Loading pages location from file {}.", filename);
-
-  int8_t  version;
-  int16_t pgCount;
-
-  if (!file.is_open()) {
-    LOG_I("Unable to open pages location file '{}': errno{}d ({}). Calculating locations...",
-          filename, errno, std::strerror(errno));
-    return false;
+namespace {
+void crcBytes(uint32_t &crc, const void *data, size_t length) {
+  auto bytes = static_cast<const uint8_t *>(data);
+  for (size_t i = 0; i < length; ++i) {
+    crc ^= bytes[i];
+    for (int j = 0; j < 8; ++j) crc = (crc >> 1) ^ (0xedb88320u & (0u-(crc & 1u)));
   }
-
-  bool ok = false;
-  while (true) {
-    if (file.read(reinterpret_cast<char *>(&version), 1).fail()) { break; }
-    if (version != LOCS_FILE_VERSION) { break; }
-
-    if (file.read(reinterpret_cast<char *>(&currentFormatParams), sizeof(currentFormatParams))
-        .fail()) {
-      break;
-    }
-    if (file.read(reinterpret_cast<char *>(&pgCount), sizeof(pgCount)).fail()) { break; }
-
-    pagesMap.clear();
-    generatedPageEntryCount.store(0);
-
-    int16_t pageNbr = 0;
-
-    for (int16_t i = 0; i < pgCount; ++i) {
-      PageId   pageId;
-      PageInfo pageInfo;
-
-      if (file.read(reinterpret_cast<char *>(&pageId.itemrefIndex), sizeof(pageId.itemrefIndex))
-          .fail()) {
-        break;
-      }
-      if (file.read(reinterpret_cast<char *>(&pageId.offset), sizeof(pageId.offset)).fail()) { break; }
-      if (file.read(reinterpret_cast<char *>(&pageInfo.size), sizeof(pageInfo.size)).fail()) { break; }
-      pageInfo.pageNumber = (pageInfo.size >= 0) ? pageNbr++ : -1;
-
-      pageLocs.insert(pageId, pageInfo);
-    }
-
-    pageCount = pageNbr;
-    ok        = !file.fail();
-    break;
-  }
-
-  file.close();
-
-  if (!ok) {
-    LOG_E("Page locations load failed for '{}' (fail={} bad={} eof={})", filename,
-          file.fail() ? 1 : 0, file.bad() ? 1 : 0, file.eof() ? 1 : 0);
-  }
-
-  LOG_D("Page locations load {}.", ok ? "Success" : "Error");
-
-  completed = ok;
-
-  return ok;
 }
 
-/**
- * Persist current page locations and format metadata to .locs file.
- */
+}
+auto PageLocs::load(const std::string &epubFilename) -> bool {
+  const auto name = epubFilename.substr(0,epubFilename.find_last_of('.')) + ".locs";
+  FILE *file = std::fopen(name.c_str(),"rb");
+  if (!file && errno == ENOENT) file = std::fopen((name + ".bak").c_str(),"rb");
+  if (!file) return false;
+  uint32_t crc = UINT32_MAX, expected{};
+  auto read = [&](auto &value) {
+    if (std::fread(&value,1,sizeof(value),file) != sizeof(value)) return false;
+    crcBytes(crc,&value,sizeof(value));
+    return true;
+  };
+  int8_t version{};
+  int16_t entries{}, visible{};
+  EPub::BookFormatParams format{};
+  bool ok = read(version) && version == LOCS_FILE_VERSION && read(format) && read(entries) && entries > 0;
+  clear();
+  PageCompare before;
+  PageId previous{};
+  for (int i = 0; ok && i < entries; ++i) {
+    PageId id;
+    PageInfo info;
+    ok = read(id.itemrefIndex) && read(id.offset) && read(info.size) &&
+         id.itemrefIndex >= 0 && id.offset >= 0 && info.size && info.size != INT32_MIN &&
+         int64_t(id.offset) + std::abs(info.size) <= INT32_MAX && (i == 0 || before(previous,id));
+    if (ok) {
+      previous = id;
+      info.pageNumber = info.size > 0 ? visible++ : -1;
+      insert(id,info);
+    }
+  }
+  ok = ok && visible && std::fread(&expected,1,sizeof(expected),file) == sizeof(expected) &&
+       expected == ~crc && std::fgetc(file) == EOF && !std::ferror(file);
+  if (std::fclose(file)) ok = false;
+  if (!ok) { clear(); return false; }
+  currentFormatParams = format;
+  pageCount = visible;
+  completed = true;
+  computationDone.store(true);
+  return true;
+}
+
 auto PageLocs::save(const std::string &epubFilename) -> bool {
-  std::string   filename = epubFilename.substr(0, epubFilename.find_last_of('.')) + ".locs";
-  std::ofstream file(filename, std::ios::out | std::ios::binary);
-
-  LOG_D("Saving pages location to file {}", filename);
-
-  if (!file.is_open()) {
-    LOG_E("Not able to open pages location file '{}': errno={} ({})", filename, errno,
-          std::strerror(errno));
-    return false;
+  if (pagesMap.empty() || pagesMap.size() > INT16_MAX) return false;
+  const auto name = epubFilename.substr(0,epubFilename.find_last_of('.')) + ".locs";
+  const auto pending = name + ".new";
+  FILE *file = std::fopen(pending.c_str(),"wb");
+  if (!file) return false;
+  uint32_t crc = UINT32_MAX;
+  auto write = [&](const auto &value) {
+    crcBytes(crc,&value,sizeof(value));
+    return std::fwrite(&value,1,sizeof(value),file) == sizeof(value);
+  };
+  int16_t count = pagesMap.size();
+  bool ok = write(LOCS_FILE_VERSION) && write(currentFormatParams) && write(count);
+  for (const auto &[id,info] : pagesMap) {
+    if (!(ok = ok && write(id.itemrefIndex) && write(id.offset) && write(info.size))) break;
   }
-
-  int16_t savedPageCount = pagesMap.size();
-
-  while (true) {
-    if (file.write(reinterpret_cast<const char *>(&LOCS_FILE_VERSION), 1).fail()) { break; }
-    if (file.write(reinterpret_cast<const char *>(&currentFormatParams),
-                   sizeof(currentFormatParams))
-        .fail()) {
-      break;
-    }
-    if (file.write(reinterpret_cast<const char *>(&savedPageCount), sizeof(savedPageCount)).fail()) {
-      break;
-    }
-
-    for (auto &pageMapEntry : pagesMap) {
-      if (file.write(reinterpret_cast<const char *>(&pageMapEntry.first.itemrefIndex),
-                     sizeof(pageMapEntry.first.itemrefIndex))
-          .fail()) {
-        break;
-      }
-      if (file.write(reinterpret_cast<const char *>(&pageMapEntry.first.offset),
-                     sizeof(pageMapEntry.first.offset))
-          .fail()) {
-        break;
-      }
-      if (file.write(reinterpret_cast<const char *>(&pageMapEntry.second.size),
-                     sizeof(pageMapEntry.second.size))
-          .fail()) {
-        break;
-      }
-    }
-
-    break;
-  }
-
-  bool res = !file.fail();
-  file.close();
-
-  if (!res) {
-    LOG_E("Page locations save failed for '{}' (fail={} bad={} eof={})", filename,
-          file.fail() ? 1 : 0, file.bad() ? 1 : 0, file.eof() ? 1 : 0);
-  }
-
-  LOG_D("Page locations save {}.", res ? "Success" : "Error");
-
-  return res;
+  crc = ~crc;
+  ok = ok && std::fwrite(&crc,1,sizeof(crc),file) == sizeof(crc) && !std::fflush(file) && !fsync(fileno(file));
+  if (std::fclose(file)) ok = false;
+  if (!ok) return false;
+  return DerivedCache::publishCache(pending,name);
 }

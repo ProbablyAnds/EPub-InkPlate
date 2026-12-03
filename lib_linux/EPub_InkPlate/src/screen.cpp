@@ -15,18 +15,13 @@
 #define BYTES_PER_PIXEL 3
 
 Screen                    Screen::singleton;
-std::unique_ptr<guchar[]> Screen::pixels = nullptr;
 
 uint16_t                  Screen::width;
 uint16_t                  Screen::height;
 
 const uint8_t             Screen::LUT1BIT[8] = { 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01 };
 
-auto freePixels(guchar *pixels, gpointer data) -> void {
-  if (Screen::pixels != nullptr) {
-    Screen::pixels.reset();
-  }
-}
+
 
 inline void setRgb(guchar *a, int row, int col, int stride, guchar color) {
   int p = row * stride + col * BYTES_PER_PIXEL;
@@ -56,9 +51,10 @@ auto Screen::drawPicture(PicturePtr &picture, Pos pos) -> void {
   // LOG_I("Picture position: [{}, {}], dimensions: [{}, {}], bpp: {}", pos.x, pos.y, dim.width, dim.height, bpp);
 
   if (pixelResolution == PixelResolution::ONE_BIT) {
-    static int16_t err[601];
+    // The widest surface is the portrait height after rotation. Each pixel diffuses two columns ahead.
+    static int16_t err[std::max(PORTRAIT_WIDTH,PORTRAIT_HEIGHT)+2];
     int16_t        error;
-    memset(err, 0, 601 * 2);
+    memset(err, 0, sizeof(err));
 
     if (bpp == 4) {
       uint16_t w = (dim.width + 1) >> 1;
@@ -309,8 +305,7 @@ auto Screen::test() -> void {
 }
 
 auto Screen::update(bool noFull) -> void {
-  gtk_image_set_from_pixbuf(GTK_IMAGE(pictureData.picture),
-                            gtk_image_get_pixbuf(pictureData.picture));
+  gtk_widget_queue_draw(GTK_WIDGET(pictureData.picture));
 }
 
 extern void exitApp();
@@ -320,9 +315,7 @@ static auto destroyApp(GtkWidget *widget, gpointer data) -> void {
   LOG_I("Exiting application...");
   exitApp();
   gtk_main_quit();
-  if (Screen::pixels != nullptr) {
-    Screen::pixels.reset();
-  }
+
 }
 
 auto Screen::setup(PixelResolution resolution, Orientation orientation) -> void {
@@ -337,31 +330,8 @@ auto Screen::setup(PixelResolution resolution, Orientation orientation) -> void 
 
   gtk_init(nullptr, nullptr);
 
-  pictureData.rows   = height;
-  pictureData.cols   = width;
-  pictureData.stride = width * BYTES_PER_PIXEL;
-  pictureData.stride += (4 - (pictureData.stride % 4)) % 4; // ensure multiple of 4
-
-  pixels = std::make_unique<guchar[]>(height * pictureData.stride);
-  memset(pixels.get(), 255, height * pictureData.stride); // clear to white
-
-  for (int r = 0; r < height; ++r)
-    for (int c = 0; c < width; ++c) setRgb(pixels.get(), r, c, pictureData.stride, 255);
-
-  GdkPixbuf *pb = gdk_pixbuf_new_from_data(pixels.get(),
-                                           GDK_COLORSPACE_RGB, // colorspace
-                                           0,                  // has_alpha
-                                           8,                  // bits-per-sample
-                                           width,              // rows
-                                           height,             // cols
-                                           pictureData.stride, // rowstride
-                                           freePixels,         // destroy_fn
-                                           nullptr             // destroy_fn_data
-                                           );
-
-  pictureData.picture = GTK_IMAGE(gtk_image_new_from_pixbuf(pb));
-  // g_object_unref(
-  //     pb); // transfer sole ownership to the GtkImage; freePixels fires when it's destroyed
+  pictureData.picture=GTK_IMAGE(gtk_image_new());
+  allocatePicture();
 
   window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
 
@@ -413,13 +383,24 @@ auto Screen::setPixelResolution(PixelResolution resolution, bool force) -> void 
   }
 }
 
+void Screen::allocatePicture() {
+  auto *buffer=gdk_pixbuf_new(GDK_COLORSPACE_RGB,false,8,width,height);
+  if(!buffer) return;
+  pictureData.rows=height;pictureData.cols=width;
+  pictureData.stride=gdk_pixbuf_get_rowstride(buffer);
+  gdk_pixbuf_fill(buffer,0xffffffff);
+  gtk_image_set_from_pixbuf(pictureData.picture,buffer);
+  g_object_unref(buffer);
+}
 auto Screen::setOrientation(Orientation orient) -> void {
+  const auto oldWidth=width;
   orientation = orient;
   if ((orientation == Orientation::LEFT) || (orientation == Orientation::RIGHT)) {
-    width  = 600;
-    height = 800;
+    width  = PORTRAIT_WIDTH;
+    height = PORTRAIT_HEIGHT;
   } else {
-    width  = 800;
-    height = 600;
+    width  = PORTRAIT_HEIGHT;
+    height = PORTRAIT_WIDTH;
   }
+  if(pictureData.picture && width!=oldWidth) allocatePicture();
 }

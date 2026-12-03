@@ -5,6 +5,7 @@
 #pragma once
 
 #include "global.hpp"
+#include "screen.hpp"
 #include "himem.hpp"
 
 #include <unordered_map>
@@ -37,11 +38,12 @@ class BookViewer {
 
     uint16_t pageBottom;
     PageId current_page_id{ -1, -1 };
+    bool presented{};
 
     PagePtr page{ nullptr };
 
     auto recreatePage(EPubPtr &epub) -> bool;
-    auto buildPageAt(const PageId &pageId, EPubPtr &epub) -> void;
+    auto buildPageAt(const PageId &pageId, EPubPtr &epub) -> bool;
 
     struct PageEnd {
       bool operator()(Page::Format &fmt) const { return false; }
@@ -65,6 +67,7 @@ class BookViewer {
      * This can happen if the page is a cover page or if there was an error preparing the page.
      */
     auto preparePage(const PageId &pageId, EPubPtr &epub) -> bool;
+    bool paintCover(EPubPtr &epub);
 
     /**
      * @brief Display a prepared page.
@@ -74,10 +77,12 @@ class BookViewer {
      * If the page was not prepared or if there was an error during preparation,
      * this function may not display anything or may display an error message.
      */
-    auto displayPage(const PageId &pageId) -> void;
+    auto displayPage(const PageId &pageId, bool partial = false) -> void;
+    bool repaint(const PageId &pageId, bool partial);
 
-    auto showFakeCover(EPubPtr &epub) -> void;
 
+    static uint16_t frameY(int y) { return (int32_t(Screen::getHeight())*y + 512)/1024; }
+    static uint16_t frameX(int x) { return (int32_t(Screen::getWidth())*x + 379)/758; }
     static constexpr int16_t TITLE_FONT      = 2;
     static constexpr int16_t TITLE_FONT_SIZE = 8;
 };

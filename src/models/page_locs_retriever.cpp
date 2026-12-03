@@ -40,7 +40,7 @@ namespace {
 /**
  * Initialize retriever dependencies, queue, and worker thread.
  */
-auto PageLocsRetriever::setup(const HimemString &epubFilename) -> bool {
+auto PageLocsRetriever::setup(const HimemString &epubFilename, const EPub *source) -> bool {
 
   epub = EPub::Make();
   if (epub == nullptr) {
@@ -54,6 +54,7 @@ auto PageLocsRetriever::setup(const HimemString &epubFilename) -> bool {
   epub->setPageLocsInstance(true);
   epub->getFonts().setGlyphLoadMode(Font::GlyphLoadMode::METRICS_ONLY);
 
+  if (source) epub->bindEdition(source->getEditionDigest(), source->getEditionOverrides(), source->getEditionFont());
   if (!epub->open(epubFilename)) {
     LOG_E("Unable to open the book");
     return false;
@@ -234,7 +235,7 @@ auto PageLocsRetriever::task() -> void {
 
       case Req::COMPLETED:
         SHOW_IT("{:40c} ----> COMPLETED", ' ');
-        epub->toc->save(epub->getCurrentFilename());
+        epub->toc->save(epub->getCurrentFilename(),epub->getEditionDigest());
         break;
       }
     }
@@ -256,6 +257,7 @@ auto PageLocsRetriever::retrieve_item(Req req, int16_t itemrefIndex, uint32_t co
   abortCurrentItem.store(false, std::memory_order_relaxed);
 
   bool                       done = buildPageLocs(itemrefIndex);
+  if (done) pageLocs.itemComplete(itemrefIndex);
 
   bool                       aborted  = abortCurrentItem.load(std::memory_order_relaxed);
   bool                       stopping = stopRequested.load(std::memory_order_relaxed);
@@ -329,10 +331,16 @@ auto PageLocsRetriever::buildPageLocs(int16_t itemrefIndex) -> bool {
       pageTop            = titleFont->getCharsHeight(BookViewer::TITLE_FONT_SIZE) + 10;
     }
 
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+    pageTop = BookViewer::frameY(showTitle ? 126 : 30);
+    pageBottom = BookViewer::frameY(86);
+#endif
     Page::Format fmt = {
       .lineHeightFactor = epub->getLineHeightFactor(),
       .fontIndex        = idx,
       .fontSize         = epub->getBookFormatParams()->fontSize,
+      .screenLeft       = epub->horizontalInset(),
+      .screenRight      = epub->horizontalInset(),
       .screenTop        = pageTop,
       .screenBottom     = pageBottom,
     };

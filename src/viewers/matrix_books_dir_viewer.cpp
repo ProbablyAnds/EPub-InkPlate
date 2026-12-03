@@ -37,6 +37,17 @@ auto MatrixBooksDirViewer::setup() -> void {
   pagenbrFontHeight    = pageNbrFont->getLineHeight(ScreenBottom::FONT_SIZE) + 10;
 
   firstEntryYpos = (titleFontHeight << 1) + authorFontHeight + SPACE_BELOW_INFO + 30;
+  #if INKPLATE_6PLUS || TOUCH_TRIAL
+  firstEntryYpos = shelfTop();
+  const int w = Screen::getWidth() - 2 * TouchControls::GUTTER;
+  columnCount = std::max(1, w / (BooksDir::coverDim.width + 22));
+  lineCount = std::max(1, (Screen::getHeight() - firstEntryYpos - pagenbrFontHeight) /
+                              (BooksDir::coverDim.height + 85));
+  booksPerPage = lineCount * columnCount;
+  pageCount = std::max(1, (booksDir.getBookCount() + booksPerPage - 1) / booksPerPage);
+  currentPageNbr = currentBookIdx = currentItemIdx = -1;
+  return;
+#endif
   headerHeight   = firstEntryYpos - 20;
 
   lineCount = (Screen::getHeight() - firstEntryYpos - pagenbrFontHeight - SPACE_ABOVE_PAGENBR +
@@ -54,7 +65,7 @@ auto MatrixBooksDirViewer::setup() -> void {
   firstEntryYpos += vertSpaceBetweenEntries;
 
   booksPerPage = lineCount * columnCount;
-  pageCount    = (booksDir.getBookCount() + booksPerPage - 1) / booksPerPage;
+  pageCount = std::max(1, (booksDir.getBookCount() + booksPerPage - 1) / booksPerPage);
 
   currentPageNbr = -1;
   currentBookIdx = -1;
@@ -73,9 +84,11 @@ auto MatrixBooksDirViewer::showPage(int16_t page_nbr, int16_t hightlight_item_id
 
   if (last > booksDir.getBookCount()) { last = booksDir.getBookCount(); }
 
+  #if !(INKPLATE_6PLUS || TOUCH_TRIAL)
   int16_t      xpos     = 5;
   int16_t      ypos     = firstEntryYpos;
   int16_t      line_pos = 0;
+  #endif
 
   Page::Format fmt = {
     .lineHeightFactor = 0.9,
@@ -99,37 +112,50 @@ auto MatrixBooksDirViewer::showPage(int16_t page_nbr, int16_t hightlight_item_id
     PicturePtr picture =
       Picture::Make(book->coverDim, (uint8_t *)book->coverBitmap, book->coverSize(), 4);
 
+    #if INKPLATE_6PLUS || TOUCH_TRIAL
+    const int cellWidth = (Screen::getWidth()-2*TouchControls::GUTTER)/columnCount;
+    const int left = TouchControls::GUTTER + item_idx % columnCount * cellWidth;
+    const int top = firstEntryYpos + (item_idx / columnCount) * (BooksDir::coverDim.height + 85);
+    page->putPicture(std::move(picture),
+                     Pos(left + (cellWidth - book->coverDim.width) / 2,
+                         top + (BooksDir::coverDim.height - book->coverDim.height) / 2));
+    TouchControls::label(*page, book->title[0] ? book->title : book->filename, left + 4,
+                         top + BooksDir::coverDim.height + 33, cellWidth - 8, 10);
+    TouchControls::label(*page, book->author[0] ? book->author : book->filename, left + 4,
+                         top + BooksDir::coverDim.height + 64, cellWidth - 8, 9,
+                         SYSTEM_ITALIC_FONT_INDEX);
+#else
     page->putPicture(std::move(picture),
                      Pos(xpos + ((BooksDir::coverDim.width - book->coverDim.width) >> 1),
                          ypos + ((BooksDir::coverDim.height - book->coverDim.height) >> 1)));
 
-    #if !(INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK || TOUCH_TRIAL || TOUCH_MENU)
-      if (item_idx == currentItemIdx) {
-        page->putHighlight(Dim(BooksDir::coverDim.width + 4, BooksDir::coverDim.height + 4),
-                           Pos(xpos - 2, ypos - 2));
-        page->putHighlight(Dim(BooksDir::coverDim.width + 6, BooksDir::coverDim.height + 6),
-                           Pos(xpos - 3, ypos - 3));
+#if !(INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK || TOUCH_TRIAL || TOUCH_MENU)
+    if (item_idx == currentItemIdx) {
+      page->putHighlight(Dim(BooksDir::coverDim.width + 4, BooksDir::coverDim.height + 4),
+                         Pos(xpos - 2, ypos - 2));
+      page->putHighlight(Dim(BooksDir::coverDim.width + 6, BooksDir::coverDim.height + 6),
+                         Pos(xpos - 3, ypos - 3));
 
-        fmt.fontIndex = TITLE_FONT;
-        fmt.fontSize  = TITLE_FONT_SIZE;
-        fmt.fontStyle = FaceStyle::NORMAL;
+      fmt.fontIndex = TITLE_FONT;
+      fmt.fontSize = TITLE_FONT_SIZE;
+      fmt.fontStyle = FaceStyle::NORMAL;
 
-        char title[MAX_TITLE_SIZE];
-        title[MAX_TITLE_SIZE - 1] = 0;
+      char title[MAX_TITLE_SIZE];
+      title[MAX_TITLE_SIZE - 1] = 0;
 
-        #pragma GCC diagnostic push
-        #pragma GCC diagnostic ignored "-Wstringop-truncation"
-        strncpy(title, book->title, MAX_TITLE_SIZE - 1);
-        if (strlen(book->title) > (MAX_TITLE_SIZE - 1)) {
-          strcpy(&title[MAX_TITLE_SIZE - 5], " ...");
-        }
-        #pragma GCC diagnostic pop
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-truncation"
+      strncpy(title, book->title, MAX_TITLE_SIZE - 1);
+      if (strlen(book->title) > (MAX_TITLE_SIZE - 1)) {
+        strcpy(&title[MAX_TITLE_SIZE - 5], " ...");
+      }
+#pragma GCC diagnostic pop
 
         page->setLimits(fmt);
         page->newParagraph(fmt);
-        #if EPUB_INKPLATE_BUILD
+#if EPUB_INKPLATE_BUILD
           if (nvsMgr.idExists(book->id)) { page->addText("[Reading] ", fmt); }
-        #endif
+#endif
         page->addText(title, fmt);
         page->endParagraph(fmt);
 
@@ -141,7 +167,7 @@ auto MatrixBooksDirViewer::showPage(int16_t page_nbr, int16_t hightlight_item_id
         page->addText(book->author, fmt);
         page->endParagraph(fmt);
       }
-    #endif
+#endif
 
     line_pos++;
 
@@ -152,8 +178,12 @@ auto MatrixBooksDirViewer::showPage(int16_t page_nbr, int16_t hightlight_item_id
     } else {
       ypos += BooksDir::coverDim.height + vertSpaceBetweenEntries;
     }
+#endif
   }
 
+  #if INKPLATE_6PLUS || TOUCH_TRIAL
+    shelfHeader(*page);
+  #else
   #if INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK || TOUCH_TRIAL || TOUCH_MENU
     fmt.screenTop = 18;
     page->setLimits(fmt);
@@ -164,8 +194,8 @@ auto MatrixBooksDirViewer::showPage(int16_t page_nbr, int16_t hightlight_item_id
 
   page->putRounded(Dim(Screen::getWidth() - 20, headerHeight), Pos(10, 10));
 
-  ScreenBottom::show(page, currentPageNbr, pageCount);
-
+  #endif
+  ScreenBottom::show(page, currentPageNbr, std::max<int16_t>(1, pageCount));
   page->paint();
 }
 
@@ -280,6 +310,10 @@ auto MatrixBooksDirViewer::highlight(int16_t item_idx) -> void {
 auto MatrixBooksDirViewer::clearHighlight() -> void {
   if (currentItemIdx == -1) { return; }
 
+  #if INKPLATE_6PLUS || TOUCH_TRIAL
+    showPage(currentPageNbr, -1);
+    return;
+  #endif
   page->setComputeMode(Page::ComputeMode::DISPLAY);
 
   // Clear the highlighting of the current item
@@ -342,7 +376,9 @@ auto MatrixBooksDirViewer::showPageAndHighlight(int16_t book_idx) -> int16_t {
     showPage(page_nbr, item_idx);
     currentPageNbr = page_nbr;
   } else {
+    #if !(INKPLATE_6PLUS || TOUCH_TRIAL)
     if (item_idx != currentItemIdx) { highlight(item_idx); }
+    #endif
   }
   currentBookIdx = book_idx;
   return currentBookIdx;

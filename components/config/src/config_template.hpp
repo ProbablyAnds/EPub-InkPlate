@@ -8,7 +8,13 @@
 #include "fonts_db.hpp"
 
 #include <array>
-#include <fstream>
+#include <cstdio>
+#include <cstdlib>
+#include <cerrno>
+#include <cmath>
+#include <climits>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <inttypes.h>
 
 template <class IdType, int cfg_size>
@@ -32,11 +38,17 @@ class ConfigBase {
     static constexpr char const *TAG = "Config";
 
     static CfgType cfg;
-    const std::string config_filename;
+    std::string config_filename;
+    bool readOnly = false;
+    bool recoveredBackup = false;
+    static constexpr const char *startMarker = "# RibbitReader settings v1\n";
+    static constexpr const char *endMarker = "# End of RibbitReader settings\n";
 
     bool modified;
     bool comment;
 
+    void resetValues();
+    bool readValues(FILE *file);
     auto parseLine(char *buff, char **caption, char **value) -> bool;
 
   public:
@@ -57,7 +69,8 @@ class ConfigBase {
     auto put(IdType id, HimemString &val) -> void;
     auto put(IdType id, double val) -> void;
 
-    auto read() -> bool;
+    bool readFrom(const std::string &filename) { config_filename=filename; return read(false); }
+    auto read(bool readOnly = false) -> bool;
     auto save(bool force = false) -> bool;
 
     [[nodiscard]] inline auto isModified() -> bool { return modified; }
@@ -214,77 +227,37 @@ void ConfigBase<IdType, cfg_size>::put(IdType id, double val) {
 
 template <class IdType, int cfg_size>
 auto ConfigBase<IdType, cfg_size>::parseLine(char *buff, char **caption, char **value) -> bool {
-  bool done = false;
-
-  for (;;) {
-    uint8_t size = strlen(buff);
-    if ((size > 0) && (buff[size - 1] == '\n')) { buff[size - 1] = 0; }
-
-    // Get rid of blank lines, spaces at beginning of line and comments
-
-    char *str = buff;
-    while (*str == ' ') ++str;
-    if ((*str == '#') || (*str == 0)) { break; }
-
-    // isolate caption
-
-    *caption = str;
-    while ((*str != 0) && (*str != ' ') && (*str != '=')) ++str;
-    if (*str == 0) { break; }
-    if (*str == '=') {
-      *str++ = 0;
-    } else {
-      *str++ = 0;
-      while (*str == ' ') ++str;
-      if (*str++ != '=') { break; }
-    }
-    while (*str == ' ') ++str;
-    if (*str == 0) { break; }
-
-    // isolate value
-
-    if (*str == '"') {
-      ++str;
-      *value = str;
-      while ((*str != 0) && (*str != '"')) ++str;
-      if (*str == '"') {
-        *str = 0;
-      }
-      else {
-        break;
-      }
-    } else {
-      *value = str;
-      while (*str != 0) ++str;
-      --str;
-      while (*str == ' ') --str;
-      *++str = 0;
-    }
-    done = true;
-    break;
+  char *start = buff;
+  while (*start == ' ' || *start == '\t') ++start;
+  if (!*start || *start == '#') return false;
+  char *equal = strchr(start, '=');
+  if (!equal) return false;
+  char *end = equal;
+  while (end > start && (end[-1] == ' ' || end[-1] == '\t')) --end;
+  if (end == start) return false;
+  *end = 0;
+  *caption = start;
+  start = equal + 1;
+  while (*start == ' ' || *start == '\t') ++start;
+  end = start + strlen(start);
+  while (end > start && (end[-1] == ' ' || end[-1] == '\t' ||
+                         end[-1] == '\r' || end[-1] == '\n')) --end;
+  if (start < end && *start == '"') {
+    if (end - start < 2 || end[-1] != '"') return false;
+    ++start;
+    --end;
   }
-
-  return done;
+  *end = 0;
+  *value = start;
+  return true;
 }
 
 // ----- read() -----
 
 template <class IdType, int cfg_size>
-auto ConfigBase<IdType, cfg_size>::read() -> bool {
-  FontsDB *fontsDB     = nullptr;
-  uint8_t  fontIndex    = 0;
-  int8_t * fontIndexRef = nullptr;
-
-  // First, initialize all configs to default values
+void ConfigBase<IdType, cfg_size>::resetValues() {
   for (auto &entry : cfg) {
     switch (entry.type) {
-    case EntryType::FONTS_DB:
-      fontsDB = (FontsDB *)entry.value;
-      // For the FONTS_DB entry, default_value points to the byte config variable
-      // that stores the selected user font index.
-      fontIndexRef = (int8_t *)entry.default_value;
-      fontIndex    = (fontIndexRef != nullptr) ? *fontIndexRef : 0;
-      break;
     case EntryType::STRING:
       strlcpy((char *)entry.value, (char *)entry.default_value, entry.max_size);
       break;
@@ -305,120 +278,159 @@ auto ConfigBase<IdType, cfg_size>::read() -> bool {
     }
   }
 
-  std::ifstream file(config_filename);
+}
 
-  if (!file.is_open()) {
-    return save(true);
-  }
-
-  std::array<char, 128> buff{};
-  char *                caption;
-  char *                value;
-
-  while (!file.eof()) {
-    file.getline(buff.data(), buff.size());
-    if (parseLine(buff.data(), &caption, &value)) {
-      LOG_D("Caption: {}, value: {}", caption, value);
-      if (*caption == '\0') { continue; }
-      for (auto &entry : cfg) {
-        if (strcmp(caption, entry.caption) == 0) {
-          switch (entry.type) {
-          case EntryType::STRING:
-            strlcpy((char *)entry.value, value, entry.max_size);
-            break;
-          case EntryType::INT:
-            *((int32_t *)entry.value) = atoi(value);
-            break;
-          case EntryType::INT64:
-            *((int64_t *)entry.value) = atol(value);
-            break;
-          case EntryType::FONTS_DB:
-            // FontsDB is an object pointer entry, not a scalar config value.
-            // Its associated selected font index is handled via default_font.
-            break;
-          case EntryType::DOUBLE:
-            *((double *)entry.value) = atof(value);
-            break;
-          case EntryType::BYTE:
-            *((int8_t *)entry.value) = atoi(value);
-            break;
-          default:
-            break;
-          }
-          break;
-        }
+template <class IdType, int cfg_size>
+bool ConfigBase<IdType, cfg_size>::readValues(FILE *file) {
+  resetValues();
+  std::array<char, 512> buff{};
+  bool valid = true, framed = false, complete = false, recognized = false;
+  while (valid && fgets(buff.data(), buff.size(), file)) {
+    if (!strchr(buff.data(), '\n') && !feof(file)) { valid = false; break; }
+    if (strcmp(buff.data(), startMarker) == 0) { framed = true; continue; }
+    if (strcmp(buff.data(), endMarker) == 0) { complete = true; continue; }
+    char *caption = nullptr, *value = nullptr;
+    if (!parseLine(buff.data(), &caption, &value)) {
+      const char *first = buff.data() + strspn(buff.data(), " \t\r\n");
+      valid = !*first || *first == '#';
+      continue;
+    }
+    for (auto &entry : cfg) {
+      if (strcmp(caption, entry.caption) != 0) continue;
+      recognized = true;
+      char *end = nullptr;
+      errno = 0;
+      switch (entry.type) {
+      case EntryType::STRING:
+        valid = strlen(value) < entry.max_size;
+        if (valid) strlcpy(static_cast<char *>(entry.value), value, entry.max_size);
+        break;
+      case EntryType::DOUBLE: {
+        double n = strtod(value, &end);
+        valid = !errno && end != value && !*end && std::isfinite(n);
+        if (valid) *static_cast<double *>(entry.value) = n;
+        break;
       }
+      case EntryType::INT:
+      case EntryType::INT64:
+      case EntryType::BYTE: {
+        int64_t n = strtoll(value, &end, 10);
+        valid = !errno && end != value && !*end;
+        if (!valid) break;
+        if (entry.type == EntryType::INT64) *static_cast<int64_t *>(entry.value) = n;
+        if (entry.type == EntryType::INT) {
+          valid = n >= INT32_MIN && n <= INT32_MAX;
+          if (valid) *static_cast<int32_t *>(entry.value) = n;
+        }
+        if (entry.type == EntryType::BYTE) {
+          valid = n >= INT8_MIN && n <= INT8_MAX;
+          if (valid) *static_cast<int8_t *>(entry.value) = n;
+        }
+        break;
+      }
+      case EntryType::FONTS_DB: break;
+      }
+      break;
     }
   }
+  valid = valid && recognized && !ferror(file) && (!framed || complete);
+  return fclose(file) == 0 && valid;
+}
 
-  file.close();
-
-  if (fontIndexRef != nullptr) {
-    fontIndex = *fontIndexRef;
+template <class IdType, int cfg_size>
+auto ConfigBase<IdType, cfg_size>::read(bool readOnly) -> bool {
+  this->readOnly = readOnly;
+  modified = false;
+  recoveredBackup = false;
+  FILE *file = fopen(config_filename.c_str(), "r");
+  const bool missing = !file && errno == ENOENT;
+  if (!file && !missing) return false;
+  if (!file || !readValues(file)) {
+    const auto backup = config_filename + ".bak";
+    if (FILE *prior = fopen(backup.c_str(), "r")) {
+      if (!readValues(prior)) return false;
+      recoveredBackup = true;
+    } else {
+      if (!missing || errno != ENOENT || readOnly) return false;
+      resetValues();
+      if (!save(true)) return false;
+    }
   }
-
-  return (fontsDB != nullptr) ? fontsDB->load(fontIndex) : true;
+  for (const auto &entry : cfg) {
+    if (entry.type != EntryType::FONTS_DB) continue;
+    const int8_t index = entry.default_value ? *static_cast<const int8_t *>(entry.default_value) : 0;
+    HimemString family;
+    if constexpr (requires { IdType::READING_FONT_FAMILY; }) get(IdType::READING_FONT_FAMILY, family);
+    auto *faces = static_cast<FontsDB *>(entry.value);
+    if (!faces->load(index, family.c_str())) return false;
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+    if constexpr (requires { IdType::READING_FONT_FAMILY; }) {
+      if (!readOnly && family.empty() && faces->getStandardFontCount()) {
+        family = faces->getStandardFontName(faces->resolveFamily(index, ""));
+        put(IdType::READING_FONT_FAMILY, family);
+        if (!save()) LOG_W("Reading font preference will be saved with the next settings change");
+      }
+    }
+#endif
+  }
+  return true;
 }
 
 // ----- save() -----
 
 template <class IdType, int cfg_size>
 auto ConfigBase<IdType, cfg_size>::save(bool force) -> bool {
-  if (force || modified) {
-    std::ofstream file(config_filename);
-    if (!file.is_open()) { return false; }
-
-    if (comment) {
-      file << "# EPub-InkPlate Config File\n"
-        "# -------------------------\n"
-        "#\n"
-        "# (This file will be reinitialized automatically)\n"
-        "#\n"
-        "# Please respect the content format:\n"
-        "#\n"
-        "# - Comments start with # (no comment on parameter lines).\n"
-        "# - Parameters are of the form 'param_name = value' or 'param_name = \"value\"'.\n"
-        "# - Blank lines are allowed.\n"
-        "# - The following parameters are recognized:\n"
-        "#\n";
-
-      for (auto &entry : cfg) {
-        if (entry.type != EntryType::FONTS_DB) {
-          file << "#      " << entry.caption << std::endl;
-        }
-      }
-
-      file << "# ---\n\n";
+  if (readOnly) return false;
+  if (!force && !modified) return true;
+  const std::string pending = config_filename + ".new", backup = config_filename + ".bak";
+  FILE *file = fopen(pending.c_str(), "w");
+  if (!file) return false;
+  bool ok = fputs(startMarker, file) >= 0;
+  if (comment) ok = ok && fputs("# EPub-InkPlate settings\n", file) >= 0;
+  for (const auto &entry : cfg) {
+    if (!ok) break;
+    int written = 0;
+    switch (entry.type) {
+    case EntryType::STRING: {
+      const char *v = static_cast<const char *>(entry.value);
+      if (strpbrk(v, "\n\r")) { ok = false; break; }
+      written = fprintf(file, "%s = \"%s\"\n", entry.caption, v);
+      break;
     }
-
-    for (auto &entry : cfg) {
-      switch (entry.type) {
-      case EntryType::STRING:
-        file << entry.caption << " = \"" << (char *)entry.value << '"' << std::endl;
-        break;
-      case EntryType::INT:
-        file << entry.caption << " = " << *(int32_t *)entry.value << std::endl;
-        break;
-      case EntryType::INT64:
-        file << entry.caption << " = " << *(int64_t *)entry.value << std::endl;
-        break;
-      case EntryType::FONTS_DB:
-        // Do not serialize object entries.
-        break;
-      case EntryType::DOUBLE:
-        file << entry.caption << " = " << *(double *)entry.value << std::endl;
-        break;
-      case EntryType::BYTE:
-        file << entry.caption << " = " << +*(int8_t *)entry.value << std::endl;
-        break;
-      default:
-        break;
-      }
+    case EntryType::INT:
+      written = fprintf(file, "%s = %" PRId32 "\n", entry.caption, *static_cast<int32_t *>(entry.value));
+      break;
+    case EntryType::INT64:
+      written = fprintf(file, "%s = %" PRId64 "\n", entry.caption, *static_cast<int64_t *>(entry.value));
+      break;
+    case EntryType::BYTE:
+      written = fprintf(file, "%s = %d\n", entry.caption, int(*static_cast<int8_t *>(entry.value)));
+      break;
+    case EntryType::DOUBLE:
+      written = fprintf(file, "%s = %.12g\n", entry.caption, *static_cast<double *>(entry.value));
+      break;
+    case EntryType::FONTS_DB: break;
     }
-
-    file.close();
-    modified = false;
+    ok = ok && written >= 0;
   }
+  ok = ok && fputs(endMarker, file) >= 0 && fflush(file) == 0 && fsync(fileno(file)) == 0;
+  if (fclose(file) != 0) ok = false;
+  if (!ok) return false;
+  struct stat st{};
+  const bool live = stat(config_filename.c_str(), &st) == 0;
+  if (!live && errno != ENOENT) return false;
+  if (live && recoveredBackup) {
+    if (unlink(config_filename.c_str())) return false;
+  } else if (live) {
+    if (unlink(backup.c_str()) && errno != ENOENT) return false;
+    if (rename(config_filename.c_str(), backup.c_str())) return false;
+  }
+  if (rename(pending.c_str(), config_filename.c_str())) {
+    if (live && !recoveredBackup) rename(backup.c_str(), config_filename.c_str());
+    return false;
+  }
+  recoveredBackup = false;
+  modified = false;
   return true;
 }
 
@@ -433,7 +445,7 @@ auto ConfigBase<IdType, cfg_size>::save(bool force) -> bool {
     for (auto entry : cfg) {
       switch (entry.type) {
       case EntryType::STRING:
-        LOG_D("{} = \"{}\"", entry.caption, (char *)entry.value);
+        LOG_D("{} = <text setting>", entry.caption);
         break;
       case EntryType::INT:
         LOG_D("{} = {}", entry.caption, *(int32_t *)entry.value);

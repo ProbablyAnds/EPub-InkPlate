@@ -1,0 +1,1093 @@
+#!/usr/bin/env python3
+"""Flash only the factory app on the registered original 6PLUS and verify the running reader."""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import http.client
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+FACTORY = 0x10000
+SLOT = 0x3F0000
+NETWORK_CHECKS = {"ui-title", "isolation", "root", "redirect", "redirect-origin", "untrusted-ca",
+                  "collection", "pagination", "interrupted", "denied", "damaged", "storage", "cancel",
+                  "ui-import", "duplicate", "digest", "index"}
+FIXTURE = Path(__file__).resolve().parents[1] / "src/embed/rr-a.epub"
+
+
+class Failure(Exception):
+    def __init__(self, step, reason, status="FAIL"):
+        super().__init__(reason)
+        self.step, self.reason, self.status = step, reason, status
+
+
+def require(condition, step, reason):
+    if not condition:
+        raise Failure(step, reason)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def build_image(build):
+    args = json.loads((build / "flasher_args.json").read_text())
+    desc = json.loads((build / "project_description.json").read_text())
+    require(desc["target"] == "esp32" and re.search(r"-I6P-", desc["project_version"]),
+            "build-target", "build must identify a classic ESP32 I6P")
+    app = args["app"]
+    require(int(app["offset"], 0) == FACTORY and
+            args["flash_files"].get(app["offset"]) == app["file"], "build-target", "factory mapping differs")
+    image = (build / app["file"]).resolve()
+    data = image.read_bytes()
+    require(256 < len(data) <= SLOT and data[0] == 0xe9 and data[23] == 1 and
+            data[-32:].hex() == sha(data[:-32]), "build-image", "incorrect ESP image size, header or digest")
+    require(data[32:36] == bytes.fromhex("3254cdab") and b"-I6P-" in data[48:80],
+            "build-target", "application descriptor differs from the I6P project")
+    elf_digest = data[176:208].hex()
+    require(elf_digest == sha((build / desc["app_elf"]).read_bytes()),
+            "build-image", "application descriptor differs from the build ELF")
+    table_entry = args["partition-table"]
+    require(int(table_entry["offset"], 0) == 0x8000, "partition", "unexpected partition table offset")
+    table = (build / table_entry["file"]).read_bytes()
+    parts = {}
+    for pos in range(0, len(table) - 31, 32):
+        magic, typ, sub, offset, size, label, flags = struct.unpack_from("<HBBII16sI", table, pos)
+        if magic != 0x50aa:
+            break
+        parts[label.rstrip(b"\0")] = (typ, sub, offset, size, flags)
+    require(parts == {b"nvs": (1, 2, 0x9000, 0x4000, 0), b"otadata": (1, 0, 0xd000, 0x2000, 0),
+                      b"phy_init": (1, 1, 0xf000, 0x1000, 0), b"factory": (0, 0, FACTORY, SLOT, 0)},
+            "partition", "partition map differs from stock 4 MiB reader")
+    return image, table, elf_digest, sha(data), desc["project_version"]
+
+
+def esptool(args, command, timeout=450):
+    # Logs from esptool may contain hardware identifiers. Never export its raw output.
+    try:
+        p = subprocess.run([sys.executable, "-m", "esptool", "--chip", "esp32", "--port",
+                            args.port, "--baud", str(args.baud), *command], capture_output=True,
+                           timeout=timeout, text=True, errors="replace")
+    except subprocess.TimeoutExpired:
+        raise Failure(command[0], "esptool timed out") from None
+    require(p.returncode == 0, command[0], "esptool failed (check the port, build and activated SDK)")
+    return p.stdout + p.stderr
+
+
+def identify_and_flash(args, image, table):
+    dump = args.backup.read_bytes()
+    require(len(dump) == 0x400000 and sha(dump) == args.backup_sha256,
+            "backup", "current-reader full backup size or SHA-256 differs")
+    require(dump[0x8000:0x8000 + len(table)] == table and b"-I6P-" in dump[FACTORY+48:FACTORY+80],
+            "backup", "backup lacks matching working I6P or stock partition map")
+    require(re.fullmatch(r"(?:[a-f\d]{2}:){5}[a-f\d]{2}", args.expected_mac.lower()),
+            "identity", "invalid registered reader MAC")
+    detected = esptool(args, ["flash_id"]).lower()
+    require(re.search(r"mac:\s*" + re.escape(args.expected_mac.lower()) + r"\b", detected) and
+            re.search(r"detected flash size:\s*4\s*mb", detected), "identity",
+            "chip MAC or 4 MiB flash size differs from the registered reader")
+    with tempfile.TemporaryDirectory() as tmp:
+        observed = Path(tmp) / "partition.bin"
+        esptool(args, ["read_flash", "0x8000", str(len(table)), str(observed)])
+        require(observed.read_bytes() == table, "partition", "device partition table differs")
+    if not args.test_only:
+        esptool(args, ["write_flash", "--flash_size", "keep", hex(FACTORY), str(image)])
+    esptool(args, ["verify_flash", hex(FACTORY), str(image)])
+
+
+class Link:
+    def __init__(self, serial, run, report, live=False, mac=None, frame_dir=None):
+        self.s, self.run, self.report = serial, run, report
+        self.overall = time.monotonic() + 720
+        self.trace = report["events"]
+        self.stage = ""
+        self.live = live
+        self.mac = mac
+        self.pending_reboot = False
+        self.disconnected = False
+        self.reopened = False
+        self.delay_match = False
+        self.frame_dir = frame_dir
+        self.frames = None
+
+    def reconnect(self):
+        self.s.close()
+        deadline = time.monotonic() + 45
+        while True:
+            try:
+                self.s.open()
+                self.disconnected = False
+                self.reopened = True
+                self.pending_reboot = True
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise Failure("serial-reconnect", "registered USB port did not return") from None
+                time.sleep(.5)
+
+    def send(self, line):
+        try:
+            self.s.write(line.encode("ascii") + b"\n")
+            self.s.flush()
+        except OSError:
+            self.disconnected = True
+            raise Failure(self.stage or "serial", "USB serial write failed") from None
+
+    def pulse_reset(self):
+        self.s.dtr = False
+        self.s.rts = True
+        time.sleep(.15)
+        self.s.reset_input_buffer()
+        self.s.rts = False
+
+    def boot(self, stage, elf, *, reset=None):
+        previous = self.stage
+        planned = reset is None and self.pending_reboot
+        if reset is None:
+            reset = not planned
+        self.pending_reboot = False
+        self.stage = stage
+        if stage == "touchloop" and self.frame_dir is not None:
+            from reader_trace import FixtureFrames
+            self.frames = FixtureFrames(self.frame_dir, self.run)
+        if reset:
+            if self.live:
+                print(f"{stage}: reset", flush=True)
+            self.pulse_reset()
+        elif stage == "rearm":
+            print("Waiting for the reader to wake. Press Wake if it is sleeping.", flush=True)
+        # A failed USB write during the browser stage leaves its bounded 60s
+        # acknowledgement timeout running on the reader. Allow it to park itself.
+        wait_seconds = 120 if stage == "rearm" else 90 if planned and previous in ("network", "netstress") else 45
+        self.wait("wait-window", wait_window=True, timeout=wait_seconds, parked_from=previous if planned else None)
+        self.send(f"RR1 {self.run} {stage}")
+        value = self.wait("identity", timeout=8)
+        if value != elf:
+            # With no MATCH the bounded firmware handshake returns to ordinary boot.
+            self.pending_reboot = True
+            raise Failure("identity", "running ELF SHA-256 differs")
+        suffix = f" {self.mac.lower()}" if stage in ("rearm","legacy") else ""
+        if self.delay_match:
+            # The USB bridge rebooted the board on re-open before the fixture could
+            # park. Keep this verified boot in its five-second pre-I/O handshake.
+            time.sleep(4)
+            self.delay_match = False
+        self.send(f"MATCH {self.run} {elf}{suffix}")
+
+    def diagnostic(self, raw, stage=None):
+        # Extract only ESP32 exception class, PC, backtrace program counters and ROM reset code.
+        # Omit registers, stack/memory dumps, serial payloads and any text that follows these fields.
+        sample = {}
+        if (stage or self.stage) == "touchloop" and raw.lstrip().startswith(b"RRTRACE "):
+            from reader_trace import diagnostic
+            event = diagnostic(raw)
+            if event is not None:
+                timeline = self.report.setdefault("touch_dispatch_trace", [])
+                if len(timeline) < 256:
+                    timeline.append(event)
+                return
+        cause = re.search(rb"panic'ed \((LoadProhibited|StoreProhibited|InstrFetchProhibited|"
+                          rb"IllegalInstruction|LoadStoreAlignment|LoadStoreError|Interrupt wdt timeout|"
+                          rb"Unhandled debug exception|Stack protection fault|Cache disabled but cached memory region accessed)", raw)
+        if cause:
+            sample["exception"] = cause[1].decode()
+        for key in (b"PC", b"EPC1", b"EPC2", b"EPC3", b"EPC4"):
+            addr = re.search(rb"\b" + key + rb"\s*:\s*(0x[0-9a-fA-F]{8})\b", raw)
+            if addr:
+                sample[key.decode()] = addr[1].decode().lower()
+        if b"Backtrace:" in raw:
+            pcs = re.findall(rb"\b(0x[0-9a-fA-F]{8}):0x[0-9a-fA-F]{8}\b", raw.split(b"Backtrace:", 1)[1])
+            if pcs:
+                sample["backtrace_pc"] = [p.decode().lower() for p in pcs[:32]]
+        for driver in (b"EInk", b"Battery", b"TouchScreen", b"FrontLight", b"RTC", b"SDCard"):
+            if driver + b" setup not completed!" in raw:
+                sample["platform_setup_failed"] = driver.decode()
+                break
+        preflight = re.search(rb"RR-ELAN.*Readiness check failed on attempt ([12])", raw)
+        elan = re.search(rb"RR-ELAN boot ((?:-?\d{1,6},){13}-?\d{1,6})\s*$", raw)
+        bus = re.search(rb"RR-I2C (boot|settled|clear|wire|display|battery|touch-fail|park|touch-off|light-off|card-idle|display-off) ([01]),([01]),([0-9]{1,5}),([0-9])\s*$", raw)
+        if bus:
+            sample["i2c"] = dict(stage=bus[1].decode(), sda=int(bus[2]), scl=int(bus[3]),
+                                 observed_edges=int(bus[4]), clear_pulses=int(bus[5]))
+        ack = re.search(rb"RR-ACK (boot|display|battery|touch-fail|park|display-off) ([0-9]{1,2}),([0-9]{1,5}),([0-9]{1,5}),([0-9]{1,5})\s*$", raw)
+        if ack:
+            sample["i2c_ack"] = dict(stage=ack[1].decode(), attempt=int(ack[2]), mcp_status=int(ack[3]),
+                                     rtc_status=int(ack[4]), elapsed_ms=int(ack[5]))
+        controller_reset = re.search(rb"RR-I2C-RESET ([0-9]{1,5})\s*$", raw)
+        if controller_reset:
+            sample["i2c_controller_reset"] = int(controller_reset[1])
+        if elan:
+            sample["touch_probe"] = dict(zip(("attempt", "initial_irq", "mcp_dir", "mcp_pins", "mcp_latch",
+                "hw_irq_before", "hw_irq_after", "hw_rx", "hw_hello", "sw_tx", "sw_irq_before", "sw_irq_after",
+                "sw_rx", "sw_hello"), map(int, elan[1].split(b","))))
+        if preflight:
+            sample["touch_ready_failed_attempt"] = int(preflight[1])
+        if b"TouchScreen" in raw:
+            for message, stage in ((b"Timeout waiting for interrupt", "reset_irq_timeout"),
+                                   (b"Unable to do a software reset", "reset_hello_failed"),
+                                   (b"Setup error: NULL Device", "i2c_device_allocate"),
+                                   (b"Setup error: Not initialized", "i2c_device_initialize")):
+                if message in raw:
+                    sample["touch_setup"] = stage
+                    break
+        tls_error = re.search(rb"mbedtls_ssl_handshake returned ([-+]?0x[0-9a-fA-F]{1,8})\b", raw)
+        if tls_error:
+            sample["tls_handshake_code"] = tls_error[1].decode().lower()
+        reset = re.search(rb"\brst:(0x[0-9a-fA-F]{1,2})\b", raw)
+        if reset:
+            sample["reset_code"] = reset[1].decode().lower()
+        sdk_reset = re.fullmatch(rb"RR-RESET ([0-9]{1,2})", raw.strip())
+        if sdk_reset:
+            sample["esp_reset_reason"] = int(sdk_reset[1])
+        if sample:
+            entries = self.report.setdefault("diagnostics", [])
+            if len(entries) < 384:
+                entries.append(dict(boot=stage or self.stage, **sample))
+                if self.live:
+                    print(f"{stage or self.stage}: {sample}", flush=True)
+
+    def capture_panic(self, raw):
+        self.diagnostic(raw)
+        deadline = time.monotonic() + 2.5
+        for _ in range(48):
+            if time.monotonic() >= deadline:
+                break
+            try:
+                raw = self.s.read_until(b"\n", 2048)
+            except OSError:
+                break
+            self.diagnostic(raw)
+            if b"RR1 WAIT" in raw:
+                break
+
+    def wait(self, step, *, wait_window=False, status="PASS", timeout=95, parked_from=None):
+        deadline = min(time.monotonic() + timeout, self.overall)
+        while time.monotonic() < deadline:
+            try:
+                raw = self.s.read_until(b"\n", 2048)
+            except OSError:
+                self.disconnected = True
+                raise Failure(step, "USB serial connection lost") from None
+            if not raw:
+                continue
+            if any(word in raw for word in (b"Guru Meditation", b"panic'ed", b"Task watchdog got triggered",
+                                             b"Brownout detector was triggered", b"abort() was called")):
+                self.capture_panic(raw)
+                raise Failure(step, "reader panic, brownout or watchdog")
+            line = raw.strip()
+            if self.stage == "touchloop" and self.frames is not None:
+                try:
+                    if self.frames.feed(raw):
+                        continue
+                except (ValueError, OSError):
+                    raise Failure("touch-frames", "invalid, incomplete or unwritable fixture framebuffer") from None
+                if getattr(self.frames, "label", None) and line.startswith(f"RR1 {self.run} ".encode()):
+                    raise Failure("touch-frames", "fixture framebuffer interrupted before its verified end")
+            self.diagnostic(raw, parked_from)
+            if step == "dispatcher" and (mark := re.fullmatch(rb"RRTRACE app ([0-9]{1,12}),10,([13]),0", line)):
+                self.report.setdefault("dispatcher_ready", []).append({"boot": self.stage, "boot_ms": int(mark[1]),
+                    "controller": "library" if mark[2] == b"1" else "book"})
+                return
+            if line == b"RR1 WAIT":
+                if wait_window:
+                    if self.reopened:
+                        self.delay_match = bool(parked_from)
+                        if self.delay_match:
+                            self.report["usb_reopen_reset_before_park"] = True
+                        self.reopened = False
+                    return
+                raise Failure(step, "reader restarted before the requested assertion")
+            prefix = f"RR1 {self.run} ".encode()
+            if not line.startswith(prefix):
+                continue
+            if wait_window and parked_from:
+                if line == prefix + b"reset-ready READY -":
+                    self.trace.append({"boot": parked_from, "step": "reset-ready", "status": "READY", "value": "-"})
+                    if self.live:
+                        print(f"{parked_from}: quiesced, USB reset for {self.stage}", flush=True)
+                    # Original 6PLUS lab reader needed four seconds of panel/peripheral
+                    # quiescence after rendering before its next externally requested reset.
+                    # This wait belongs to the USB harness and never delays ordinary reading.
+                    time.sleep(4)
+                    self.pulse_reset()
+                    parked_from = None
+                # A timed-out prior handshake can emit its terminal failure just before parking.
+                continue
+            fields = line[len(prefix):].decode("ascii", "replace").split(" ", 2)
+            require(len(fields) == 3 and re.fullmatch(r"[a-z0-9-]{1,40}", fields[0]),
+                    step, "malformed serial test event")
+            name, outcome, value = fields
+            # Keep only structured observations. Owner titles, endpoints and all raw logs are excluded.
+            require(re.fullmatch(r"[A-Za-z0-9.,:_-]{1,80}", value), name, "malformed observation")
+            self.trace.append({"boot": self.stage, "step": name, "status": outcome,
+                               "value": "local endpoint" if name == "upload" and outcome == "READY" else value})
+            if self.live:
+                print(f"{self.stage}: {name} {outcome} {self.trace[-1]['value']}", flush=True)
+            if outcome == "OBSERVED" and name == "touch-sensor-check":
+                require(re.fullmatch(r"[0-3],[0-3],[0-9]+", value), name, "invalid sensor response")
+                axes, irq, stack = map(int, value.split(","))
+                self.report["touch_sensor"] = {"verified_resolution_axes_mask": axes, "observed_irq_axes_mask": irq,
+                                               "worker_stack_low_water_bytes": stack}
+                continue
+            if outcome == "OBSERVED" and name in ("timeout-retries", "connect-retries", "connect-reasons"):
+                require(re.fullmatch(r"[0-9]+,[0-9]+,[0-9]+", value), name, "invalid transport retry counts")
+                key, labels = {
+                    "timeout-retries": ("tls_timeout_retries", ("attempted", "recovered", "exhausted")),
+                    "connect-retries": ("tls_connect_retries", ("attempted", "recovered", "exhausted")),
+                    "connect-reasons": ("tls_retry_reasons", ("initial_timeout", "peer_reset", "peer_eof")),
+                }[name]
+                self.report[key] = dict(zip(labels, map(int, value.split(","))))
+                continue
+            if outcome == "OBSERVED" and name == "network-check":
+                require(value in NETWORK_CHECKS, name, "unknown catalog assertion")
+                self.report.setdefault("catalog_assertions", {})[value] = "PASS"
+                continue
+            if outcome == "OBSERVED" and name == "catalog-stage":
+                require(value in ("params-accepted","shelf-ready","profile-validated","online-home",
+                                  "feed-selected","wifi-start","wifi-ready","tls-start","root-feed",
+                                  "collection-feed","publication"), name, "unknown catalog phase")
+                continue
+            if outcome == "OBSERVED" and name in ("idle-inputs","idle-observation"):
+                require(re.fullmatch(r"\d+,\d+,\d+,\d+,\d+",value),name,"invalid idle observation")
+                continue
+            if outcome == "OBSERVED" and name in ("download-sha256", "download-resume-sha256"):
+                hashes = self.report["download_verification"]
+                key = "card_after_reset_sha256" if name == "download-resume-sha256" else "card_before_reset_sha256"
+                hashes[key] = value
+                require(value == hashes["fixture_sha256"], name, "on-card EPUB SHA-256 differs from source")
+                continue
+            if outcome == "OBSERVED" and name in ("shelf-empty", "shelf-single"):
+                require(value == ("0" if name == "shelf-empty" else "1"), name, "incorrect shelf count")
+                continue
+            if outcome == "OBSERVED" and name == "empty-and-zero-matches":
+                require(value == "0", name, "unexpected library result count")
+                continue
+            if outcome == "OBSERVED" and name in ("catalog-lan-only-joins", "upload-lan-only", "reconnect-cycles", "demo-sleep-restore"):
+                require(value.isdecimal() and int(value) > 0, name, "fixture LAN route unverified")
+                continue
+            if outcome == "OBSERVED" and name in ("resume-nvs", "resume-render-position"):
+                require(re.fullmatch(r"-?[0-9]+,-?[0-9]+", value), name, "invalid fixture passage")
+                continue
+            if outcome == "METRIC" and name in ("ready-resources", "catalog-resources", "render-resources", "reconnect-1", "reconnect-10", "first-join", "first-get", "stress-failure"):
+                nums = value.split(",")
+                require(len(nums) == 8 and all(n.isdecimal() for n in nums), name, "invalid resource report")
+                labels = ("internal_free", "internal_low_water", "internal_largest", "psram_free",
+                          "psram_low_water", "psram_largest", "stack_low_water", "boot_ms")
+                sample = dict(boot=self.stage, sample=name, **dict(zip(labels, map(int, nums))))
+                self.report.setdefault("resources", []).append(sample)
+                if self.stage in ("resume", "start", "extstart") and name in ("ready-resources", "render-resources"):
+                    # Conservative margins below the measured original I6P's 137KiB internal
+                    # low water, 62KiB contiguous block and 19KiB main-task stack margin.
+                    require(sample["internal_free"] >= 65536 and sample["internal_largest"] >= 16384
+                            and sample["psram_free"] >= 1048576 and sample["stack_low_water"] >= 4096,
+                            name, "fixture rendering headroom fell below the I6P reserve")
+                continue
+            if outcome in ("FAIL", "BLOCKED"):
+                self.pending_reboot = True
+                if name == "platform-card":
+                    driver = next((d.get("platform_setup_failed") for d in reversed(self.report.get("diagnostics", []))
+                                   if d["boot"] == self.stage and d.get("platform_setup_failed")), None)
+                    if driver:
+                        value = driver + " setup failed"
+                raise Failure(name, value, outcome)
+            if name in ("save", "resume", "download-save", "download-resume", "capacity-cleanup",
+                        "sleep-wake-page", "touch-complete", "cleanup", "legacy-bound", "display-ui",
+                        "publisher-save", "publisher-resume",
+                        "idle-never-external-wake","idle-sample"):
+                self.pending_reboot = True
+            require(name == step and outcome == status, step, "unexpected serial test event: " + name)
+            required = {"app-ready": "ready-resources", "forward-page": "render-resources", "catalog": "catalog-resources"}.get(name)
+            if required:
+                require(any(m["boot"] == self.stage and m["sample"] == required
+                            for m in self.report.get("resources", [])), required, "device resource sample missing")
+            return value
+        if self.stage == "touchloop" and getattr(self.frames, "label", None):
+            raise Failure("touch-frames", "fixture framebuffer timed out before its verified end")
+        raise Failure(step, "serial deadline expired")
+
+    def ready(self):
+        self.wait("card-fonts")
+        self.wait("app-ready")
+
+
+class InterfaceHTTPConnection(http.client.HTTPConnection):
+    """Connect to a numeric LAN peer over the same interface as the controlled catalog."""
+    def __init__(self, host, port, interface, source, timeout):
+        super().__init__(host, port, timeout=timeout)
+        self.interface = interface
+        self.source = source
+
+    def connect(self):
+        require(hasattr(socket, "SO_BINDTODEVICE"), "upload-route",
+                "this host cannot pin the browser test to the catalog interface")
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(self.timeout)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, self.interface.encode() + b"\0")
+            sock.bind((self.source, 0))
+            sock.connect((self.host, self.port))
+        except OSError:
+            sock.close()
+            raise
+        self.sock = sock
+
+
+def upload(endpoint, fixture, state_dir=None):
+    address, separator, code = endpoint.partition(",")
+    require(separator and re.fullmatch(r"[0-9]{6}", code), "upload", "missing physical session challenge")
+    host, port = address.rsplit(":", 1)
+    ip = ipaddress.IPv4Address(host)
+    require(ip.is_private and not ip.is_loopback and not ip.is_multicast and not ip.is_unspecified and
+            0 < int(port) < 65536, "upload", "invalid reader LAN endpoint")
+    origin = f"http://{ip}" + ("" if int(port) == 80 else f":{port}")
+    # A distinct, valid EPUB edition exercises publication and indexing even
+    # though the fixture card already contains both embedded books.
+    edition = io.BytesIO(FIXTURE.read_bytes())
+    with zipfile.ZipFile(edition, "a") as archive:
+        archive.comment = b"RibbitReader paired browser qualification"
+    body = edition.getvalue()
+    checksum = hashlib.sha256(body).hexdigest()
+    import lan_catalog
+    try:
+        routes = lan_catalog.upload_routes(fixture, ip, state_dir)
+    except (OSError, KeyError, ValueError):
+        raise Failure("upload-route", "no configured interface reaches the directly attached reader subnet") from None
+    # The reader starts a fresh station session for upload. A successful incoming
+    # GET on the previous session doesn't establish the host's outgoing route.
+    failures = []
+    conn = None
+    for interface, source in routes:
+        candidate = InterfaceHTTPConnection(str(ip), int(port), interface, source, timeout=5)
+        try:
+            candidate.request("GET", "/")
+            probe = candidate.getresponse()
+            landing = probe.read(65537)
+            if probe.status != 200 or len(landing) > 65536 or b"<title>Local book transfer</title>" not in landing:
+                failures.append("fixture-mismatch")
+                continue
+            conn = candidate
+            break
+        except TimeoutError:
+            failures.append("timeout")
+        except OSError as exc:
+            failures.append(f"socket-{exc.errno}" if isinstance(exc.errno, int) else "socket")
+        except http.client.HTTPException:
+            failures.append("http")
+        finally:
+            if conn is not candidate:
+                candidate.close()
+    if conn is None:
+        raise Failure("upload-route", "read-only fixture probe failed on configured LAN routes (" + ", ".join(failures) + ")")
+    configured = getattr(fixture, "interfaces", None) or [route[0] for route in routes]
+    route_index = configured.index(interface) + 1
+    stage = "pair"
+    def request(method, path, payload=None, headers=None):
+        conn.request(method, path, payload, headers or {})
+        res = conn.getresponse()
+        data = res.read(8193)
+        require(len(data) <= 8192, "upload", "unexpected API reply size")
+        return res.status, data
+    try:
+        conn.timeout = 30
+        if conn.sock:
+            conn.sock.settimeout(conn.timeout)
+        for method, path in (("GET", "/rr-a.epub"), ("POST", "/upload/rr-upload.epub"), ("GET","/status")):
+            status, _ = request(method,path)
+            require(status in (400,401,403,404,405), "upload", "unexpected access to an unpaired route")
+        status, data = request("POST","/pair",code,{"Origin":origin,"Content-Type":"text/plain"})
+        require(status == 200,"upload","pairing failed")
+        token = json.loads(data).get("token")
+        require(isinstance(token,str) and re.fullmatch("[0-9a-f]{32}",token), "upload","invalid pairing response")
+        headers={"Origin":origin,"Authorization":"Bearer "+token,"X-Request-ID":secrets.token_hex(16)}
+        stage = "intake"
+        status, data = request("POST","/intake",body,{**headers,"Content-Type":"application/epub+zip"})
+        require(status in (200,201),"upload","intake failed")
+        receipt = json.loads(data)
+        require(receipt.get("state")=="added" and receipt.get("digest")==checksum,"upload","publication receipt differs")
+        stage = "status"
+        for _ in range(2):
+            status, data = request("GET","/status",headers=headers)
+            saved=json.loads(data)
+            require(status==200 and saved.get("state")==receipt["state"] and saved.get("digest")==checksum,
+                    "upload","durable receipt differs")
+        return {"configured_index":route_index,"preflight_count":len(failures)+1,"state":"added","sha256":checksum}
+    except (OSError, http.client.HTTPException) as exc:
+        if isinstance(exc, TimeoutError):
+            reason = "timeout"
+        elif isinstance(exc, http.client.HTTPException):
+            reason = type(exc).__name__
+        else:
+            reason = f"socket-{exc.errno}" if isinstance(exc.errno, int) else "socket"
+        raise Failure("upload", f"route {route_index} {stage} {reason}") from None
+    finally:
+        conn.close()
+
+
+def offline(link):
+    link.ready()
+    require(link.wait("fixture-count") == "2", "fixture-count", "missing duplicate-title fixture")
+    link.wait("search-title")
+    first = link.wait("first-page")
+    # v1 changes the approved page geometry. Verify both source positions and
+    # the independent rendered frames across turn, Back, reset and deep sleep.
+    require(re.fullmatch(r"0,0,(?!00000000)[0-9a-f]{8}", first), "first-page","invalid initial passage or blank frame")
+    second = link.wait("forward-page")
+    require(re.fullmatch(r"1,0,(?!00000000)[0-9a-f]{8}",second) and second[-8:]!=first[-8:],
+            "forward-page","next passage did not paint a distinct frame")
+    if link.report.get("build", "").startswith("3.1.0-rrui-I6P-"):
+        require((first, second) == ("0,0,1c28f03a", "1,0,9f9fdd6f"),
+                "fixture-page-pixels", "the original 6PLUS fixture frames differ from the reviewed v1 pages")
+    require(link.wait("back-page") == first, "back-page", "previous page did not reappear")
+    link.wait("back-results")
+    link.wait("search-author")
+    require(link.wait("save") == second, "save", "stored position differs")
+    return second
+
+
+TOUCH_STEPS = ("book", "previous", "forward", "menu", "caller", "shelf", "find", "letter", "results", "details", "reopen")
+TOUCH_FRAMES = {"book", "book-menu", "shelf", "find", "results"}
+
+
+def touch_loop(link, elf):
+    link.overall += 270
+    link.boot("touchloop", elf)
+    link.ready()
+    link.wait("dispatcher", timeout=12)
+    samples = {}
+    link.report["touch_loop"] = {"status": "IN PROGRESS", "input": "ELAN packet replay",
+                                 "light_wake": "fixture timer", "samples": samples}
+    previous = None
+    fields = ("elapsed_ms", "raw_reports", "taps", "light_sleep_entries", "light_sleep_returns",
+              "completed_full_refreshes", "completed_partial_refreshes")
+    try:
+        for label in TOUCH_STEPS:
+            step = "touch-" + label
+            raw = link.wait(step, timeout=100)
+            require(re.fullmatch(r"[0-9]+(?:,[0-9]+){6}", raw), step, "invalid UI loop observation")
+            sample = dict(zip(fields, map(int, raw.split(","))))
+            samples[label] = sample
+            if previous is not None:
+                require(sample["raw_reports"] - previous["raw_reports"] >= 2 and
+                        sample["taps"] == previous["taps"] + 1, step, "missing sensor or gesture queue dispatch")
+                full_delta = sample["completed_full_refreshes"] - previous["completed_full_refreshes"]
+                partial_delta = sample["completed_partial_refreshes"] - previous["completed_partial_refreshes"]
+                require(full_delta >= 0 and partial_delta >= 0 and full_delta + partial_delta > 0,
+                        step, "screen driver completed no refresh")
+                if label == "letter":
+                    require(partial_delta > 0, step, "keyboard keystroke did not complete a partial refresh")
+                if label in ("previous", "menu", "find", "results"):
+                    require(sample["elapsed_ms"] >= 7000, step, "idle touch interval too short")
+                if label == "forward":
+                    require(sample["elapsed_ms"] >= 15500 and
+                            sample["light_sleep_entries"] > previous["light_sleep_entries"] and
+                            sample["light_sleep_returns"] > previous["light_sleep_returns"], step,
+                            "normal idle loop did not return from light sleep")
+            previous = sample
+        link.wait("touch-complete")
+        require(link.frames is not None and set(link.frames.saved) == TOUCH_FRAMES, "touch-frames",
+                "missing verified framebuffer captures")
+        link.report["touch_loop"].update(status="PASS", frames=sorted(link.frames.saved))
+    except Exception:
+        link.report["touch_loop"]["status"] = "FAIL"
+        raise
+
+
+def network_params(link, fixture, station):
+    params = (str(int(time.time())), fixture.url, fixture.sha256, fixture.ca_pem.encode().hex(),
+              station.get("ssid", "").encode().hex() or "-",
+              station.get("password", "").encode().hex() or "-")
+    for arg in params:
+        link.send(arg)
+
+
+def load_station(profile):
+    if not profile:
+        return {}
+    require(profile.stat().st_mode & 0o077 == 0, "station-profile",
+            "use a private file for the temporary test station profile")
+    station = json.loads(profile.read_text())
+    require(isinstance(station, dict) and isinstance(station.get("ssid"), str) and
+            isinstance(station.get("password", ""), str) and 1 <= len(station["ssid"].encode()) <= 32
+            and len(station.get("password", "").encode()) <= 64, "station-profile",
+            "expected ssid and optional password fields")
+    return station
+
+
+def load_fixture(profile_path):
+    profile = json.loads(profile_path.read_text())
+    fixture = SimpleNamespace(interface=profile.get("interface"), interfaces=profile.get("interfaces", []),
+                              **{k: profile[k] for k in ("url", "sha256", "ca_pem")})
+    target = urlsplit(fixture.url)
+    networks = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    require(target.scheme == "https" and target.port and not target.username and not target.password
+            and not target.query and not target.fragment and target.hostname
+            and any(ipaddress.IPv4Address(target.hostname) in ipaddress.IPv4Network(n) for n in networks)
+            and re.fullmatch(r"[0-9a-f]{64}", fixture.sha256) and len(fixture.ca_pem) <= 2500
+            and "-----BEGIN CERTIFICATE-----" in fixture.ca_pem, "lan-profile",
+            "expected the public profile from the local HTTPS test catalog")
+    return fixture
+
+
+def rearm_demo(link, elf, args):
+    fixture, station = load_fixture(args.lan_profile), load_station(args.station_profile)
+    link.boot("rearm", elf, reset=False)
+    link.ready()
+    link.wait("owner-context")
+    link.wait("demo-params", status="READY")
+    network_params(link, fixture, station)
+    link.wait("demo")
+    link.wait("dispatcher", timeout=12)
+    link.report["demo_ready"] = True
+
+
+def cleanup_fixture(link, elf, *, lost_usb=False):
+    for attempt in range(2 if lost_usb else 1):
+        try:
+            link.boot("cleanup", elf)
+            link.wait("cleanup")
+            link.report["cleanup"] = "PASS"
+            return
+        except Failure as exc:
+            # A physical USB reattach can reset the reader before the prior stage
+            # parks. Retry only bootstrap failures before fixture storage was touched.
+            startup = (exc.step.startswith("i2c-") or exc.step.startswith("platform-") or
+                       exc.step in ("touch-driver", "card-mount", "wait-window"))
+            if not lost_usb or attempt or not startup:
+                raise
+            link.report["cleanup_first_startup_failure"] = {"step": exc.step, "reason": exc.reason}
+
+
+def validate_physical_sensor(report):
+    """Validate this original 6PLUS's sensor IRQ responses and task stack measurements."""
+    sensor = report.get("touch_sensor", {})
+    gestures = report.get("gesture_vectors", {})
+    require(sensor.get("verified_resolution_axes_mask") == 3, "touch-sensor-axes",
+            "onboard controller did not confirm both resolution commands")
+    require(sensor.get("observed_irq_axes_mask") == 3, "touch-sensor-irq",
+            "physical interrupt missing from a resolution response")
+    require(gestures.get("status") == "PASS", "touch-gesture-vectors", "production gesture queue unverified")
+    for sample in (sensor, gestures):
+        free = sample.get("worker_stack_low_water_bytes")
+        require(type(free) is int and free >= 1024, "touch-worker-stack",
+                "touch worker retained less than the 1024-byte tested margin")
+
+
+def bind_legacy(link,elf,inventory):
+    base=inventory.with_suffix("")
+    records=[]
+    for entry in inventory.read_text().splitlines():
+        checksum, filename=entry.split(maxsplit=1)
+        path=Path(filename)
+        if len(path.parts)!=2 or path.parts[0]!="books" or path.suffix.lower()!=".epub":
+            continue
+        require(re.fullmatch("[0-9a-f]{64}",checksum) and hashlib.sha256((base/path).read_bytes()).hexdigest()==checksum,
+                "legacy-inventory","pre-upgrade backup hash differs")
+        records.append((checksum,path.name.encode().hex()))
+    require(0<len(records)<=200,"legacy-inventory","no eligible pre-upgrade snapshot records")
+    link.boot("legacy",elf)
+    link.wait("legacy-inventory",status="READY")
+    link.send(str(len(records)))
+    for digest,name in sorted(records):
+        link.send(digest)
+        link.send(name)
+    result=link.wait("legacy-bound",timeout=180)
+    require(re.fullmatch(r"[0-9]+,[0-9]+",result),"legacy-inventory","missing inventory count")
+    link.report["legacy_inventory"]={"exact_matches":int(result.split(",")[0]),"backed_up":len(records)}
+
+def exercise_controls(link, elf, args, saved):
+    link.boot("resume", elf)
+    link.ready()
+    observed = link.wait("resume")
+    expected = "999,0,00000000" if args.inject == "resume" else saved
+    require(observed == expected, "resume", "book, passage or framebuffer after reset differs")
+    link.report["offline"] = "PASS"
+    touch_loop(link, elf)
+    link.overall += 180
+    link.boot("sleep", elf)
+    link.ready()
+    worker = link.wait("touch-gesture-vectors")
+    require(worker.isdecimal() and int(worker) > 0, "touch-worker-stack", "missing post-gesture worker stack margin")
+    link.report["gesture_vectors"] = {"status": "PASS", "worker_stack_low_water_bytes": int(worker)}
+    require(link.wait("frontlight-control") == "20,22,20", "frontlight-control", "unexpected control levels")
+    require(link.wait("frontlight-slider") == "20,24,20", "frontlight-slider", "held slider did not apply expected levels")
+    require(link.wait("text-size") == "12,15", "text-size", "fixture font size did not change")
+    link.wait("settings-ui-save", timeout=120)
+    passage = link.wait("sleep-enter")
+    link.boot("wake", elf, reset=False)
+    link.ready()
+    link.wait("settings-ui-restore", timeout=120)
+    require(link.wait("sleep-wake-cause") == "timer", "sleep-wake-cause", "unexpected wake source")
+    require(link.wait("sleep-wake-page") == passage, "sleep-wake-page", "passage lost across deep sleep")
+    validate_physical_sensor(link.report)
+    link.report["sleep_and_controls"] = "PASS"
+    link.boot("storage",elf)
+    link.ready()
+    link.wait("storage-ui",timeout=150)
+    link.report["storage"]="PASS"
+    link.wait("display-ui",timeout=120)
+    link.report["display"]="Portrait, landscape, grayscale full refresh, mono restore and manual clean passed"
+
+def qualify_publisher_font(link, elf):
+    from publisher_font_fixture import build
+    archive, original_font = build()
+    require(0 < len(archive) <= 65536, "publisher-size", "generated EPUB exceeds serial fixture limit")
+    expected = sha(archive)
+    link.overall += 240
+    link.boot("publisher", elf)
+    link.wait("publisher-intake", status="READY")
+    # A failed sender must let the bounded receiver close its .part and park before cleanup.
+    link.pending_reboot = True
+    link.send(f"EPUB {len(archive)} {expected}")
+    for offset in range(0, len(archive), 1024):
+        require(link.wait("publisher-chunk", status="READY") == str(offset), "publisher-chunk", "unexpected byte offset")
+        block = archive[offset:offset+1024]
+        try:
+            if link.s.write(block) != len(block):
+                raise OSError("short write")
+            link.s.flush()
+        except OSError:
+            link.disconnected = True
+            raise Failure("publisher-transfer", "USB fixture write interrupted") from None
+    card = link.wait("publisher-card")
+    link.ready()
+    opened = link.wait("publisher-edition")
+    decoded = link.wait("publisher-decoded")
+    saved = link.wait("publisher-save")
+    require(card == opened == expected, "publisher-card", "published edition SHA-256 differs from generated EPUB")
+    require(decoded == original_font, "publisher-decoded", "decoded bytes differ from the bundled font")
+    require(re.fullmatch(r"1,0,(?!00000000)[0-9a-f]{8}",saved), "publisher-save", "missing rendered second passage")
+    link.boot("fontresume", elf)
+    link.ready()
+    reopened = link.wait("publisher-edition")
+    decoded_again = link.wait("publisher-decoded")
+    resumed = link.wait("publisher-resume")
+    require(reopened == expected and decoded_again == original_font, "publisher-resume", "edition or decoded font changed after reset")
+    require(resumed == saved, "publisher-resume", "saved passage or framebuffer changed after reset")
+    link.report["publisher_font"] = {"status": "PASS", "epub_bytes": len(archive), "epub_sha256": expected,
+                                     "card_before_reset_sha256": opened, "card_after_reset_sha256": reopened,
+                                     "decoded_font_sha256": decoded, "resumed_font_sha256": decoded_again,
+                                     "css_registered_glyph": "R", "radio_off_on_both_boots": True, "saved_passage": saved}
+
+
+def exercise(link, elf, args):
+    if getattr(args,"legacy_inventory",None) and not args.cleanup_run:
+        bind_legacy(link,elf,args.legacy_inventory)
+    link.boot("owner", elf)
+    link.ready()
+    prior = link.wait("owner-context")
+    link.wait("dispatcher", timeout=12)
+    if getattr(args,"owner_check",False):
+        link.report["owner_restored"]=True
+        return
+    if args.cleanup_run:
+        try:
+            cleanup_fixture(link, elf, lost_usb=True)
+        finally:
+            link.boot("owner", elf)
+            link.ready()
+            require(link.wait("owner-context") == prior, "owner-context", "personal reading context differs")
+            link.wait("dispatcher", timeout=12)
+            link.report["owner_restored"] = True
+        return
+    pending = None
+    fixtures = False
+    installed_fixture = None
+    station = {}
+    try:
+        station = load_station(args.station_profile)
+        if args.inject == "image":
+            link.boot("start", "0" * 64)
+        start = "extstart" if args.extended else "start"
+        link.boot("missing" if args.inject == "missing" else start, elf)
+        fixtures = True
+        if args.inject == "serial":
+            link.ready()
+            link.s.close()
+            link.wait("fixture-count")
+        saved = offline(link)
+        if not getattr(args, "network_only", False):
+            exercise_controls(link, elf, args, saved)
+        if getattr(args,"idle_sample",False):
+            link.boot("idlesample",elf)
+            link.ready()
+            link.wait("idle-sample-start",status="READY")
+            sample=int(link.wait("idle-sample",timeout=15))
+            require(2000<=sample<=5000,"idle-sample","short timer did not expire")
+            link.report["short_idle_sample_ms"]=sample
+        if args.extended:
+            link.overall += 2100
+            link.boot("capacity", elf)
+            link.ready()
+            for step in ("shelf-199", "shelf-200", "search-200", "shelf-201", "recent-11", "capacity-cleanup"):
+                value = link.wait(step, timeout=1400)
+                if step.startswith(("shelf-", "search-")):
+                    count, ms, *total = value.split(",")
+                    expected = int(step.rsplit("-", 1)[1])
+                    require(int(count) == expected and ms.isdecimal(), step, "invalid fixture benchmark observation")
+                    label = "search_submit_to_results_ms" if step == "search-200" else "index_refresh_ms"
+                    bench = {"books": expected, label: int(ms)}
+                    if total:
+                        require(step == "search-200" and len(total) == 1 and total[0].isdecimal() and
+                                int(total[0]) >= int(ms), step, "invalid whole interaction duration")
+                        bench["open_keyboard_type_and_submit_ms"] = int(total[0])
+                    link.report.setdefault("card_benchmarks", []).append(bench)
+            link.report["capacity"] = "PASS"
+        with contextlib.ExitStack() as stack:
+            if args.lan_profile:
+                installed_fixture = fixture = load_fixture(args.lan_profile)
+            elif args.lan_bind:
+                import lan_catalog
+                tmp = stack.enter_context(tempfile.TemporaryDirectory())
+                try:
+                    fixture = stack.enter_context(lan_catalog.serve(args.lan_bind, Path(tmp), getattr(args,"lan_interface",None)))
+                except (OSError, subprocess.SubprocessError):
+                    raise Failure("catalog", "temporary LAN fixture could not start", "BLOCKED") from None
+            else:
+                raise Failure("catalog", "fixture LAN address unavailable", "BLOCKED")
+            link.report["network"] = "IN PROGRESS"
+            link.report["download_verification"] = {"fixture_sha256": fixture.sha256}
+            stress = args.extended or args.reconnects
+            if args.reconnects and not args.extended:
+                link.overall += 300
+            link.boot("netstress" if stress else "network", elf)
+            link.ready()
+            link.wait("network-params", status="READY")
+            network_params(link, fixture, station)
+            link.wait("catalog", timeout=540 if stress else 240)
+            if stress:
+                snapshots = {r["sample"] for r in link.report.get("resources", []) if r["boot"] == "netstress"}
+                require({"first-join", "first-get", "reconnect-1", "reconnect-10"} <= snapshots, "reconnect-10", "missing reconnect resource samples")
+                require(any(e["step"] == "reconnect-cycles" and e["value"] == "10" for e in link.trace),
+                        "reconnect-10", "ten LAN join/leave cycles unverified")
+                link.report["network_reconnects"] = 10
+            link.wait("download-open")
+            endpoint = link.wait("upload", status="READY")
+            try:
+                link.report["browser_upload_route"] = upload(endpoint, fixture, args.lan_profile.parent if args.lan_profile else None)
+                link.send("UPLOADED " + link.run + " " + link.report["browser_upload_route"]["sha256"])
+            except Exception:
+                # A negative acknowledgement ends the reader's wait, stops its HTTP
+                # server and radio, and parks peripherals before cleanup requests EN.
+                link.pending_reboot = True
+                try:
+                    link.send("ABORT " + link.run)
+                    link.report["upload_abort_sent"] = True
+                except Failure:
+                    link.report["upload_abort_sent"] = False
+                raise
+            link.wait("upload")
+            link.wait("temporary-ap-expiry")
+            link.report["temporary_ap"]="WPA2 session start, accelerated expiry and radio teardown passed"
+            downloaded = link.wait("download-save")
+            link.boot("downloaded", elf)
+            link.ready()
+            require(link.wait("download-resume") == downloaded, "download-resume",
+                    "offline downloaded title did not render the saved passage after reset")
+            hashes = link.report["download_verification"]
+            require(hashes.get("card_after_reset_sha256") == hashes.get("card_before_reset_sha256") == fixture.sha256,
+                    "download-sha256", "missing independent card verification")
+            missing = NETWORK_CHECKS - link.report.get("catalog_assertions", {}).keys()
+            require(not missing, "catalog-assertions", "missing catalog evidence: " + ", ".join(sorted(missing)))
+            link.report["network"] = "PASS"
+        if getattr(args, "publisher_font", False):
+            qualify_publisher_font(link, elf)
+        if getattr(args, "idle_timers", False):
+            link.overall += 720
+            link.boot("idletimers", elf)
+            link.ready()
+            idle_ten = int(link.wait("idle-10-start", status="READY"))
+            started = time.perf_counter()
+            ten = int(link.wait("idle-10-expiry", timeout=645))
+            host_ms = round((time.perf_counter() - started) * 1000)
+            require(link.wait("idle-auto-sleep") == "10", "idle-auto-sleep", "automatic shutdown did not checkpoint the 10-minute timeout")
+            # The reader must produce its own next boot. An EN pulse here would mask a failed automatic sleep.
+            link.boot("idlewake", elf, reset=False)
+            link.ready()
+            require(link.wait("idle-auto-wake") == "timer,radio-off", "idle-auto-wake", "deep-sleep timer wake or offline boot was not verified")
+            idle_never = int(link.wait("idle-never-wait", status="READY"))
+            time.sleep(12)
+            link.send("U" * 32)
+            require(link.wait("idle-never-armed", timeout=20) == "timer-off,ext0,uart0",
+                    "idle-never-armed", "RTC did not confirm the untimed light-sleep wake sources")
+            never = int(link.wait("idle-never-external-wake", timeout=20))
+            require(idle_ten >= 15000 and idle_never >= 15000, "idle-dispatch", "ordinary inactivity interval missing")
+            require(590000 <= ten <= 615000, "idle-10-expiry", "actual elapsed timeout differed")
+            require(590000 <= host_ms <= 620000, "idle-10-expiry", "host elapsed time differed")
+            require(11000 <= never <= 25000, "idle-never-external-wake", "external wake interval differed")
+            link.report["idle_timers"] = {"ten_minute_elapsed_ms": ten, "host_elapsed_ms": host_ms,
+                                          "ten_dispatch_idle_ms": idle_ten, "never_dispatch_idle_ms": idle_never,
+                                          "automatic_deep_sleep_wake": "timer", "radio_off_after_wake": True,
+                                          "never_timer_armed_us": 0, "never_wake_source": "uart0", "never_usb_wake_ms": never}
+    except Exception as e:
+        pending = e
+    finally:
+        # Cleanup and restore get an independent bounded deadline after a stalled suite.
+        link.overall = time.monotonic() + 200
+        lost_usb = link.disconnected
+        if lost_usb:
+            try:
+                link.reconnect()
+            except Failure as e:
+                link.report["cleanup"] = "BLOCKED"
+                raise pending or e
+        if fixtures:
+            try:
+                cleanup_fixture(link, elf, lost_usb=lost_usb)
+            except Exception as e:
+                link.report["cleanup"] = "FAIL"
+                pending = pending or e
+        try:
+            demo = installed_fixture and not pending
+            link.boot("demo" if demo else "owner", elf)
+            link.ready()
+            require(link.wait("owner-context") == prior, "owner-context", "personal reading context differs")
+            if demo:
+                link.wait("demo-params", status="READY")
+                network_params(link, installed_fixture, station)
+                link.wait("demo")
+            link.wait("dispatcher", timeout=12)
+            link.report["owner_restored"] = True
+        except Exception as e:
+            pending = pending or e
+            # A failed startup can itself trigger a reboot. Observe it once to get
+            # the owner back to reading; keep the first failure in the verdict.
+            if isinstance(e, Failure) and e.step in ("platform-card", "touch-ready", "touch-driver", "wait-window"):
+                link.report["owner_restore_first_failure"] = {"step": e.step, "reason": e.reason}
+                try:
+                    link.boot("owner", elf)
+                    link.ready()
+                    require(link.wait("owner-context") == prior, "owner-context", "personal reading context differs")
+                    link.wait("dispatcher", timeout=12)
+                    link.report["owner_restored"] = True
+                except (Failure, OSError):
+                    pass
+    if pending:
+        raise pending
+
+
+def start_review(serial, report, log_path):
+    require(report.get("offline") == report.get("network") == "PASS" and
+            report.get("touch_loop", {}).get("status") == "PASS" and report.get("owner_restored") and
+            report.get("dispatcher_ready") and report["dispatcher_ready"][-1]["boot"] in ("demo", "owner"),
+            "review-listener", "completed tests and a live owner dispatcher are required")
+    from reader_trace import start_review_listener
+    try:
+        start_review_listener(serial.fileno(), log_path)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        report["review_listener"] = "FAIL"
+        raise Failure("review-listener", "could not start passive monitoring") from None
+    report["review_listener"] = "STARTED"
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--build-dir", type=Path, required=True)
+    p.add_argument("--network-only", action="store_true",
+                   help="after qualifying the disposable two-book shelf, run only acquisition and intake")
+    p.add_argument("--publisher-font", action="store_true", help="stream a compact IDPF-obfuscated EPUB and verify its rendered face and offline resume")
+    p.add_argument("--idle-sample",action="store_true",help="characterize a separate three-second fixture timer before the full idle test")
+    p.add_argument("--idle-timers", action="store_true", help="measure the real ten-minute timeout and externally wake Never")
+    p.add_argument("--owner-check", action="store_true", help="verify the running owner profile and dispatcher without starting fixtures")
+    p.add_argument("--legacy-inventory",type=Path,help="pre-upgrade card-files.sha256 with matching local card-files directory")
+    p.add_argument("--baud", type=int, choices=(115200, 230400, 460800), default=115200)
+    p.add_argument("--live", action="store_true", help="print redacted serial test progress as it arrives")
+    p.add_argument("--extended", action="store_true", help="add physical-card capacity and ten LAN reconnections to the standard touch, controls, sleep and catalog checks")
+    p.add_argument("--reconnects", action="store_true", help="include ten verified LAN joins and reads in the standard suite")
+    p.add_argument("--port", default=os.getenv("READER_PORT"), required=not os.getenv("READER_PORT"))
+    p.add_argument("--expected-mac", default=os.getenv("READER_MAC"), required=not os.getenv("READER_MAC"))
+    p.add_argument("--backup", type=Path, help="verified working-reader full flash backup")
+    p.add_argument("--backup-sha256")
+    p.add_argument("--demo-only", action="store_true", help="on natural wake, verify installed reader and reload the RAM-only LAN demo")
+    network = p.add_mutually_exclusive_group()
+    network.add_argument("--lan-profile", type=Path, help="running LAN fixture public.json; enable its demo on final boot")
+    p.add_argument("--station-profile", type=Path, help="0600 local JSON with temporary test SSID and password")
+    p.add_argument("--cleanup-run", help="after a cable interruption, clean only the named run and restore the owner profile")
+    p.add_argument("--inject", choices=["image", "resume", "missing", "serial"], help="demonstrate a controlled failure on an installed candidate")
+    network.add_argument("--lan-bind", help="workstation LAN IPv4 address for temporary HTTPS catalog")
+    p.add_argument("--lan-interface", action="append", help="interface for the private temporary LAN fixture")
+    p.add_argument("--test-only", action="store_true", help="verify installed bytes and run without rewriting")
+    p.add_argument("--reports", type=Path, help="local report directory (default build-dir/test-reports)")
+    p.add_argument("--review-log", type=Path, help="keep a passive redacted trace of the final review on the same USB session")
+    args = p.parse_args()
+    if args.review_log is not None and (args.demo_only or args.cleanup_run or args.inject):
+        p.error("--review-log requires a complete successful physical test suite")
+    if args.demo_only and (not args.lan_profile or args.cleanup_run or args.inject or args.extended or args.reconnects):
+        p.error("--demo-only requires --lan-profile and cannot run a fixture suite or cleanup")
+    if not re.fullmatch(r"(?:[a-f\d]{2}:){5}[a-f\d]{2}", args.expected_mac.lower()):
+        p.error("expected the registered reader MAC")
+    if not args.demo_only and (not args.backup or not args.backup_sha256):
+        p.error("flash and verify operations require --backup and --backup-sha256")
+    if args.inject and not args.test_only:
+        p.error("--inject requires --test-only")
+    if args.cleanup_run and (not args.test_only or args.inject or not re.fullmatch("[a-f0-9]{24}", args.cleanup_run)):
+        p.error("--cleanup-run requires a 24-digit hex run ID, --test-only and no injected fault")
+    run = args.cleanup_run or secrets.token_hex(12)
+    reports = args.reports or args.build_dir / "test-reports"
+    reports.mkdir(parents=True, exist_ok=True)
+    operation = "cleanup" if args.cleanup_run else ("verify-installed" if args.test_only else "flash-and-test")
+    if args.demo_only:
+        operation = "demo-rearm"
+    if args.owner_check:
+        operation="owner-check"
+    report = {"run": run, "operation": operation, "offline": "NOT RUN", "network": "NOT RUN", "owner_restored": False, "events": []}
+    try:
+        image, table, elf, digest, build = build_image(args.build_dir)
+        report.update({"build": build, "app_sha256": digest, "elf_sha256": elf, "app_bytes": image.stat().st_size})
+        import serial
+        # Coordinate repeated runners by resolved character device identity, including aliases.
+        dev = Path(args.port).resolve(strict=True)
+        require(dev.is_char_device(), "identity", "registered USB path is not a character device")
+        lockdir = Path(os.getenv("XDG_RUNTIME_DIR", tempfile.gettempdir()))
+        lock_path = lockdir / f"ribbit-flash-{os.getuid()}-{dev.stat().st_rdev}.lock"
+        with os.fdopen(os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not args.demo_only:
+                identify_and_flash(args, image, table)
+                report["flash_verified"] = True
+            s = serial.Serial(None, 115200, timeout=.5, write_timeout=3, exclusive=True)
+            s.dtr = s.rts = False
+            s.port = args.port
+            with s:
+                link = Link(s, run, report, args.live, args.expected_mac, reports / "frames" / run)
+                if args.demo_only:
+                    rearm_demo(link, elf, args)
+                else:
+                    exercise(link, elf, args)
+                    if args.review_log is not None:
+                        start_review(s, report, args.review_log)
+        report["status"] = "PASS"
+    except Failure as e:
+        report.update(status=e.status, first_failing_step=e.step, reason=e.reason)
+        if report["network"] == "IN PROGRESS" or e.step == "catalog":
+            report["network"] = e.status
+        elif report["offline"] == "NOT RUN" and any(x["boot"] in ("start", "extstart", "missing") for x in report["events"]):
+            report["offline"] = e.status
+    except (OSError, ValueError, KeyError, ImportError, http.client.HTTPException) as e:
+        report.update(status="FAIL", first_failing_step="runner", reason=f"{type(e).__name__}: runner dependency, input or I/O error")
+        if report["network"] == "IN PROGRESS":
+            report["network"] = "FAIL"
+    path = reports / ((run + "-cleanup-" + secrets.token_hex(4) if args.cleanup_run else run) + ".json")
+    with path.open("x") as f:
+        json.dump(report, f, indent=2)
+        f.write("\n")
+    print(report["status"], report.get("first_failing_step", ""), path)
+    return 0 if report["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

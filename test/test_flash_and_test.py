@@ -1,0 +1,559 @@
+"""Runner protocol regression tests, including controlled loss of USB and incorrect observed state."""
+import collections
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch, call, Mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import flash_and_test as runner
+
+ELF = "3" * 64
+RUN = "2" * 24
+FIRST = "0,0,68868f50"
+SECOND = "1,0,8e5df274"
+
+
+class SimulatedSerial:
+    def __init__(self):
+        self.lines = collections.deque()
+        self.mode = ""
+        self.closed = False
+        self.publisher_length = 0
+        self.publisher_bytes = bytearray()
+
+    def reset_input_buffer(self):
+        self.lines.clear()
+        self.lines.append(b"RR1 WAIT\n")
+
+    def offer(self, *events):
+        self.lines.extend(f"RR1 {RUN} {event}\n".encode() for event in events)
+
+    def write(self, raw):
+        if self.mode == "publisher" and len(self.publisher_bytes) < self.publisher_length:
+            assert len(raw) == min(1024, self.publisher_length-len(self.publisher_bytes))
+            self.publisher_bytes.extend(raw)
+            if len(self.publisher_bytes) < self.publisher_length:
+                self.offer(f"publisher-chunk READY {len(self.publisher_bytes)}")
+            else:
+                self.publisher_digest = runner.sha(self.publisher_bytes)
+                if self.publisher_digest != self.publisher_declared:
+                    self.offer("publisher-card FAIL -", "reset-ready READY -")
+                else:
+                    self.offer("publisher-card PASS " + self.publisher_digest)
+                    self.publisher_open()
+            return len(raw)
+        tokens = raw.decode().strip().split()
+        if tokens[0] == "RR1":
+            self.mode = tokens[-1]
+            self.offer("identity PASS " + ELF)
+            # A firmware handshake without a host acknowledgement expires into normal boot.
+            self.lines.append(b"RR1 WAIT\n")
+        elif tokens[0] == "ABORT":
+            self.lines.clear()
+            self.offer("upload FAIL -", "reset-ready READY -")
+        elif tokens[0] == "MATCH":
+            self.lines.clear()
+            if self.mode == "cleanup":
+                self.offer("cleanup PASS -", "reset-ready READY -")
+                return
+            if self.mode == "publisher":
+                self.offer("publisher-intake READY -")
+                return
+            if self.mode == "fontresume":
+                self.publisher_open()
+                return
+            self.offer("card-fonts PASS -", "ready-resources METRIC 180000,150000,62000,3150000,2900000,3000000,19000,5000", "app-ready PASS -")
+            if self.mode in ("owner", "demo", "rearm"):
+                self.offer("owner-context PASS 9ebc7b12")
+                if self.mode in ("demo", "rearm"):
+                    self.offer("demo-params READY -", "demo PASS -")
+                self.lines.append(b"RRTRACE app 6320,10,1,0\n")
+            elif self.mode in ("start", "extstart"):
+                if self.mode == "extstart": self.offer("shelf-empty OBSERVED 0", "shelf-single OBSERVED 1")
+                self.offer("fixture-count PASS 2", "search-title PASS rr-b", "first-page PASS " + FIRST,
+                           "render-resources METRIC 150000,140000,62000,3150000,2900000,3000000,19000,15000",
+                           "forward-page PASS " + SECOND, "back-page PASS " + FIRST, "back-results PASS -",
+                           "search-author PASS rr-b", "save PASS " + SECOND)
+            elif self.mode == "missing":
+                self.offer("fixture-count FAIL -")
+            elif self.mode == "resume":
+                self.offer("resume PASS " + SECOND)
+            elif self.mode == "touchloop":
+                self.lines.append(b"RRTRACE app 6450,10,3,0\n")
+                for n, scene in enumerate(runner.TOUCH_STEPS):
+                    delay = 18000 if scene == "forward" else 8000
+                    self.offer(f"touch-{scene} PASS {delay},{2*n},{n},{int(n>=2)},{int(n>=2)},4,{n+2}")
+                self.offer("touch-complete PASS -")
+            elif self.mode == "sleep":
+                self.offer("touch-sensor-check OBSERVED 3,3,4900", "touch-gesture-vectors PASS 4320", "frontlight-control PASS 20,22,20", "frontlight-slider PASS 20,24,20", "text-size PASS 12,15", "settings-ui-save PASS -", "sleep-enter PASS " + SECOND)
+                self.lines.append(b"RR1 WAIT\n")
+            elif self.mode == "wake":
+                self.offer("settings-ui-restore PASS -", "sleep-wake-cause PASS timer", "sleep-wake-page PASS " + SECOND)
+            elif self.mode == "idlesample":
+                self.offer("idle-sample-start READY 15003","idle-inputs OBSERVED 1,1,1,0,0",
+                           "idle-observation OBSERVED 1,1,16,9,3002","idle-sample PASS 3002","reset-ready READY -")
+            elif self.mode in ("network", "netstress"):
+                self.offer("network-params READY -")
+                for check in runner.NETWORK_CHECKS: self.offer("network-check OBSERVED " + check)
+                if self.mode == "netstress":
+                    for sample in ("first-join", "first-get", "reconnect-1", "reconnect-10"):
+                        self.offer(f"{sample} METRIC 140000,100000,40000,2800000,2000000,2000000,15000,90000")
+                    self.offer("reconnect-cycles OBSERVED 10")
+                self.offer( "catalog-resources METRIC 140000,100000,40000,2800000,2000000,2000000,15000,90000", "catalog PASS -", "download-sha256 OBSERVED " + ELF, "download-open PASS -",
+                           "upload READY 192.168.1.2:80,394817", "upload PASS -", "temporary-ap-expiry PASS -", "download-save PASS " + FIRST)
+            elif self.mode == "downloaded":
+                self.offer("download-resume-sha256 OBSERVED " + ELF, "download-resume PASS " + FIRST)
+            elif self.mode == "storage":
+                self.offer("storage-ui PASS -", "display-ui PASS -")
+            elif self.mode == "idletimers":
+                self.offer("idle-10-start READY 15217", "idle-10-expiry PASS 600012", "idle-auto-sleep PASS 10")
+                self.lines.append(b"RR1 WAIT\n")
+            elif self.mode == "idlewake":
+                self.offer("idle-auto-wake PASS timer,radio-off", "idle-never-wait READY 15214")
+            elif self.mode == "capacity":
+                self.offer("empty-and-zero-matches OBSERVED 0", "shelf-199 PASS 199,201", "shelf-200 PASS 200,23", "search-200 PASS 200,34,1500",
+                           "shelf-201 PASS 201,20", "recent-11 PASS -", "capacity-cleanup PASS -")
+            if self.mode in ("missing", "start", "extstart", "resume", "touchloop", "wake", "network", "netstress", "downloaded", "capacity", "storage"):
+                self.offer("reset-ready READY -")
+        elif self.mode == "publisher" and tokens[0] == "EPUB":
+            self.publisher_length = int(tokens[1])
+            self.publisher_declared = tokens[2]
+            self.offer("publisher-chunk READY 0")
+        elif self.mode == "idlewake" and tokens[0] == "U"*32:
+            self.offer("idle-never-armed PASS timer-off,ext0,uart0", "idle-never-external-wake PASS 12014", "reset-ready READY -")
+        elif tokens[0] not in ("UPLOADED",) and self.mode == "start":
+            pass
+        return len(raw)
+
+    def publisher_open(self):
+        from publisher_font_fixture import FONT
+        step = "publisher-save" if self.mode == "publisher" else "publisher-resume"
+        self.offer("card-fonts PASS -", "ready-resources METRIC 180000,150000,62000,3150000,2900000,3000000,19000,5000",
+                   "app-ready PASS -", "publisher-edition PASS " + self.publisher_digest,
+                   "publisher-decoded PASS " + runner.sha(FONT.read_bytes()), step + " PASS " + SECOND, "reset-ready READY -")
+
+    def read_until(self, *_):
+        if self.closed:
+            raise OSError("simulated unplug")
+        if not self.lines:
+            raise AssertionError("runner waited for an event the protocol did not produce")
+        return self.lines.popleft()
+
+    def flush(self): pass
+    def close(self): self.closed = True
+    def open(self): self.closed = False
+
+
+class PostFlashProtocol(unittest.TestCase):
+    def exercise(self, inject=None, network=True, upload_error=None, extended=True, reconnects=False, serial=None, idle_timers=False,
+                 publisher_font=False, idle_sample=False):
+        self.report = {"events": []}
+        with tempfile.TemporaryDirectory() as temp:
+            profile = Path(temp) / "public.json"
+            profile.write_text('{"url":"https://192.168.1.1:111","ca_pem":"-----BEGIN CERTIFICATE-----","sha256":"' + ELF + '"}')
+            args = SimpleNamespace(inject=inject, lan_bind=None, lan_profile=profile if network else None,
+                                   station_profile=None, extended=extended, reconnects=reconnects, cleanup_run=None, idle_timers=idle_timers,
+                                   publisher_font=publisher_font, idle_sample=idle_sample)
+            link = runner.Link(serial or SimulatedSerial(), RUN, self.report, mac="02:00:00:00:00:01")
+            link.frames = SimpleNamespace(saved=runner.TOUCH_FRAMES, feed=lambda raw: False)
+            with patch.object(runner.time, "sleep"), patch.object(runner, "upload", side_effect=upload_error, return_value={"state":"added","sha256":ELF}):
+                runner.exercise(link, ELF, args)
+
+    def test_short_diagnostic_cannot_satisfy_the_ten_minute_soak(self):
+        self.exercise(idle_sample=True)
+        self.assertEqual(self.report["short_idle_sample_ms"],3002)
+        self.assertNotIn("idle_timers",self.report)
+
+    def test_publisher_fixture_streams_exact_obfuscated_bytes_and_resumes(self):
+        from publisher_font_fixture import build, FONT
+        import hashlib, io, zipfile
+        from xml.etree import ElementTree
+        archive, face = build()
+        self.assertEqual(archive,build()[0])
+        with zipfile.ZipFile(io.BytesIO(archive)) as book:
+            opf = ElementTree.fromstring(book.read("OPS/book.opf"))
+            identifier = opf.find(".//*[@id='" + opf.attrib["unique-identifier"] + "']").text
+            key = hashlib.sha1(identifier.encode()).digest()
+            encoded = bytearray(book.read("OPS/type.otf"))
+        plain = FONT.read_bytes()
+        self.assertNotEqual(encoded[:1040],plain[:1040])
+        self.assertEqual(encoded[1040:],plain[1040:])
+        for i in range(1040):
+            encoded[i] ^= key[i % len(key)]
+        self.assertEqual(encoded,plain)
+        serial = SimulatedSerial()
+        self.exercise(serial=serial,publisher_font=True)
+        self.assertEqual(serial.publisher_bytes,archive)
+        self.assertEqual(self.report["publisher_font"]["card_after_reset_sha256"],runner.sha(archive))
+        self.assertEqual(self.report["publisher_font"]["resumed_font_sha256"],face)
+        self.assertTrue(self.report["owner_restored"])
+
+    def test_publisher_rejects_changed_face_or_passage_and_restores_owner(self):
+        for step in ("publisher-decoded", "publisher-resume"):
+            with self.subTest(step=step):
+                class CorruptObservation(SimulatedSerial):
+                    def read_until(self, *_):
+                        raw = super().read_until()
+                        if self.mode=="fontresume" and (step + " PASS ").encode() in raw:
+                            return f"RR1 {RUN} {step} PASS 00000000\n".encode()
+                        return raw
+                with self.assertRaises(runner.Failure) as error:
+                    self.exercise(serial=CorruptObservation(),publisher_font=True)
+                self.assertEqual(error.exception.step,"publisher-resume")
+                self.assertTrue(self.report["owner_restored"])
+                self.assertNotIn("publisher_font",self.report)
+
+    def test_publisher_rejects_corrupted_usb_bytes_before_publication(self):
+        class CorruptBytes(SimulatedSerial):
+            def write(self, raw):
+                if self.mode=="publisher" and len(self.publisher_bytes)==1024:
+                    raw = bytes([raw[0]^1]) + raw[1:]
+                return super().write(raw)
+        with self.assertRaises(runner.Failure) as error:
+            self.exercise(serial=CorruptBytes(),publisher_font=True)
+        self.assertEqual(error.exception.step,"publisher-card")
+        self.assertTrue(self.report["owner_restored"])
+        self.assertNotIn("publisher_font",self.report)
+
+    def test_real_timeout_observations_require_an_independent_wake(self):
+        class IndependentWake(SimulatedSerial):
+            def reset_input_buffer(self):
+                if self.mode == "idletimers":
+                    raise AssertionError("host reset the reader between automatic sleep and wake")
+                super().reset_input_buffer()
+        with patch.object(runner.time, "perf_counter", side_effect=[0,600.015]):
+            self.exercise(idle_timers=True, serial=IndependentWake())
+        self.assertEqual(self.report["idle_timers"], {"ten_minute_elapsed_ms":600012, "host_elapsed_ms":600015,
+                         "ten_dispatch_idle_ms":15217, "never_dispatch_idle_ms":15214,
+                         "automatic_deep_sleep_wake":"timer", "radio_off_after_wake":True,
+                         "never_timer_armed_us":0, "never_wake_source":"uart0", "never_usb_wake_ms":12014})
+
+    def test_idle_timer_rejects_a_reset_or_still_armed_never_timer(self):
+        for original, wrong, step in [
+                (b"idle-auto-wake PASS timer,radio-off", b"idle-auto-wake FAIL -", "idle-auto-wake"),
+                (b"idle-never-armed PASS timer-off,ext0,uart0", b"idle-never-armed FAIL -", "idle-never-armed")]:
+            with self.subTest(step=step):
+                class WrongWake(SimulatedSerial):
+                    def read_until(self, *_):
+                        raw = super().read_until()
+                        if original in raw:
+                            self.lines.clear()
+                            self.offer("reset-ready READY -")
+                            return raw.replace(original, wrong)
+                        return raw
+                with patch.object(runner.time, "perf_counter", side_effect=[0,600.015]), self.assertRaises(runner.Failure) as error:
+                    self.exercise(serial=WrongWake(), idle_timers=True)
+                self.assertEqual(error.exception.step,step)
+                self.assertTrue(self.report["owner_restored"])
+                self.assertNotIn("idle_timers",self.report)
+
+    def test_accelerated_device_clock_does_not_pass_the_ten_minute_soak(self):
+        with patch.object(runner.time, "perf_counter", side_effect=[0,2.5]), self.assertRaises(runner.Failure) as error:
+            self.exercise(idle_timers=True)
+        self.assertEqual(error.exception.step,"idle-10-expiry")
+        self.assertTrue(self.report["owner_restored"])
+
+    def test_touch_loop_restart_fails_before_next_tap(self):
+        class RestartOnFind(SimulatedSerial):
+            def read_until(self, *_):
+                value = super().read_until()
+                if b"touch-find PASS" in value:
+                    return b"RR1 WAIT\n"
+                return value
+        with self.assertRaises(runner.Failure) as error:
+            self.exercise(serial=RestartOnFind())
+        self.assertEqual(error.exception.step, "touch-find")
+        self.assertEqual(self.report["touch_loop"]["status"], "FAIL")
+        self.assertTrue(self.report["owner_restored"])
+
+    def test_touch_loop_requires_partial_refresh_on_typing(self):
+        class FullOnlyKeyboard(SimulatedSerial):
+            def read_until(self, *_):
+                value = super().read_until()
+                if b"touch-letter PASS " in value:
+                    n = runner.TOUCH_STEPS.index("letter")
+                    return f"RR1 {RUN} touch-letter PASS 8000,{2*n},{n},1,1,5,{n+1}\n".encode()
+                return value
+        with self.assertRaises(runner.Failure) as error:
+            self.exercise(serial=FullOnlyKeyboard())
+        self.assertEqual(error.exception.step, "touch-letter")
+        self.assertIn("partial refresh", error.exception.reason)
+        self.assertTrue(self.report["owner_restored"])
+
+    def test_verified_frames_are_required_for_touch_loop(self):
+        link = runner.Link(SimulatedSerial(), RUN, {"events": []})
+        link.frames = SimpleNamespace(saved=runner.TOUCH_FRAMES - {"find"}, feed=lambda raw: False)
+        with patch.object(runner.time, "sleep"), self.assertRaises(runner.Failure) as error:
+            runner.touch_loop(link, ELF)
+        self.assertEqual(error.exception.step, "touch-frames")
+        self.assertEqual(link.report["touch_loop"]["status"], "FAIL")
+
+    def test_return_from_real_light_sleep_is_required(self):
+        class NoLightWake(SimulatedSerial):
+            def read_until(self, *_):
+                raw = super().read_until()
+                if b"touch-forward PASS" in raw:
+                    return f"RR1 {RUN} touch-forward PASS 18500,4,2,1,0,4,4\n".encode()
+                return raw
+        with self.assertRaises(runner.Failure) as error:
+            self.exercise(serial=NoLightWake())
+        self.assertEqual(error.exception.step, "touch-forward")
+        self.assertIn("light sleep", error.exception.reason)
+
+    def test_frame_crc_failure_reports_sanitized_capture_step(self):
+        from reader_trace import FixtureFrames
+        with tempfile.TemporaryDirectory() as tmp:
+            serial = SimulatedSerial()
+            link = runner.Link(serial, RUN, {"events": []})
+            link.stage = "touchloop"
+            link.frames = FixtureFrames(tmp, RUN)
+            serial.lines.extend([f"RRFRAME {RUN} BEGIN book 758 1024\n".encode(),
+                                 f"RRFRAME {RUN} DATA 0 ff00\n".encode(),
+                                 f"RRFRAME {RUN} END private-material\n".encode()])
+            with self.assertRaises(runner.Failure) as error:
+                link.wait("touch-previous")
+            self.assertEqual(error.exception.step, "touch-frames")
+            self.assertNotIn("private-material", str(error.exception))
+            self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_final_demo_restart_before_dispatcher_is_a_failure(self):
+        class NoLiveMenu(SimulatedSerial):
+            def read_until(self, *_):
+                raw = super().read_until()
+                if self.mode == "demo" and raw.startswith(b"RRTRACE app"):
+                    return b"RR1 WAIT\n"
+                return raw
+        with self.assertRaises(runner.Failure) as error:
+            self.exercise(serial=NoLiveMenu())
+        self.assertEqual(error.exception.step, "dispatcher")
+        self.assertFalse(self.report.get("owner_restored", False))
+
+    def test_review_listener_handoff_requires_live_owner_and_passing_suites(self):
+        report = {"offline": "PASS", "network": "PASS", "touch_loop": {"status": "PASS"},
+                  "owner_restored": True, "dispatcher_ready": [{"boot": "demo"}]}
+        serial = SimpleNamespace(fileno=lambda: 41)
+        with patch("reader_trace.start_review_listener", create=True) as start:
+            runner.start_review(serial, report, Path("review.jsonl"))
+            start.assert_called_once_with(41, Path("review.jsonl"))
+            self.assertEqual(report["review_listener"], "STARTED")
+            report["touch_loop"]["status"] = "FAIL"
+            with self.assertRaises(runner.Failure):
+                runner.start_review(serial, report, Path("other.jsonl"))
+            self.assertEqual(start.call_count, 1)
+
+    def test_standard_suite_rejects_lost_physical_axis_irq(self):
+        for mask in (0, 1, 2):
+            with self.subTest(mask=mask):
+                class MissingInterrupt(SimulatedSerial):
+                    def read_until(self, *_):
+                        return super().read_until().replace(b"touch-sensor-check OBSERVED 3,3,",
+                            f"touch-sensor-check OBSERVED 3,{mask},".encode())
+                with self.assertRaises(runner.Failure) as error:
+                    self.exercise(extended=False, serial=MissingInterrupt())
+                self.assertEqual(error.exception.step, "touch-sensor-irq")
+                self.assertTrue(self.report["owner_restored"])
+
+    def test_sufficient_stack_is_required_after_queries_and_after_gestures(self):
+        sensor = {"verified_resolution_axes_mask": 3, "observed_irq_axes_mask": 3,
+                  "worker_stack_low_water_bytes": 1024}
+        gestures = {"status": "PASS", "worker_stack_low_water_bytes": 1024}
+        report = {"touch_sensor": sensor, "gesture_vectors": gestures}
+        runner.validate_physical_sensor(report)
+        for checkpoint in ("touch_sensor", "gesture_vectors"):
+            for margin in (0, 1023):
+                with self.subTest(checkpoint=checkpoint, margin=margin):
+                    invalid = dict(report)
+                    invalid[checkpoint] = dict(invalid[checkpoint], worker_stack_low_water_bytes=margin)
+                    with self.assertRaises(runner.Failure) as error:
+                        runner.validate_physical_sensor(invalid)
+                    self.assertEqual(error.exception.step, "touch-worker-stack")
+
+    def test_complete(self):
+        self.exercise()
+        self.assertTrue(self.report["owner_restored"])
+        self.assertEqual(self.report["offline"], "PASS")
+        self.assertEqual(self.report["network"], "PASS")
+        self.assertEqual(self.report["capacity"], "PASS")
+
+    def failure(self, inject, step):
+        with self.assertRaises(runner.Failure) as error:
+            self.exercise(inject)
+        self.assertEqual(error.exception.step, step)
+        self.assertTrue(self.report["owner_restored"])
+
+    def test_demo_rearm_waits_for_natural_wake(self):
+        with tempfile.TemporaryDirectory() as temp:
+            profile = Path(temp)/"public.json"
+            profile.write_text('{"url":"https://192.168.1.1:443/root","ca_pem":"-----BEGIN CERTIFICATE-----","sha256":"' + ELF + '"}')
+            serial = SimulatedSerial()
+            serial.lines.append(b"RR1 WAIT\n")
+            report = {"events": []}
+            link = runner.Link(serial, RUN, report, mac="02:00:00:00:00:01")
+            with (patch.object(serial, "reset_input_buffer", side_effect=AssertionError("must not reset")),
+                 patch("builtins.print")):
+                runner.rearm_demo(link, ELF, SimpleNamespace(lan_profile=profile, station_profile=None))
+            self.assertTrue(report["demo_ready"])
+
+    def test_mismatch(self): self.failure("image", "identity")
+    def test_wrong_resume(self): self.failure("resume", "resume")
+    def test_missing_fixture(self): self.failure("missing", "fixture-count")
+    def test_usb_loss(self): self.failure("serial", "fixture-count")
+
+    def test_usb_reopen_reset_and_one_scoped_cleanup_retry(self):
+        class ResettingBridge(SimulatedSerial):
+            failed_once = False
+
+            def open(self):
+                super().open()
+                self.reset_input_buffer()
+
+            def write(self, raw):
+                if raw.startswith(b"MATCH ") and self.mode == "cleanup" and not self.failed_once:
+                    self.failed_once = True
+                    self.lines.clear()
+                    self.offer("i2c-after-display FAIL -", "reset-ready READY -")
+                    return len(raw)
+                return super().write(raw)
+
+        with self.assertRaises(runner.Failure) as error:
+            self.exercise("serial", serial=ResettingBridge())
+        self.assertEqual(error.exception.step, "fixture-count")
+        self.assertTrue(self.report["usb_reopen_reset_before_park"])
+        self.assertEqual(self.report["cleanup_first_startup_failure"]["step"], "i2c-after-display")
+        self.assertEqual(self.report["cleanup"], "PASS")
+        self.assertTrue(self.report["owner_restored"])
+
+    @unittest.skipUnless(hasattr(runner.socket, "SO_BINDTODEVICE"), "Linux interface pinning")
+    def test_browser_client_binds_before_connect(self):
+        conn = runner.InterfaceHTTPConnection("192.168.1.23", 80, "wlan0", "192.168.1.1", timeout=12)
+        with patch.object(runner.socket, "socket") as constructor:
+            conn.connect()
+            self.assertEqual(constructor.return_value.method_calls, [
+                call.settimeout(12), call.setsockopt(runner.socket.SOL_SOCKET,
+                    runner.socket.SO_BINDTODEVICE, b"wlan0\0"), call.bind(("192.168.1.1", 0)),
+                call.connect(("192.168.1.23", 80))])
+            conn.close()
+
+    def test_browser_selects_which_fixture_route_can_read_before_post(self):
+        import lan_catalog
+        refused, verified = Mock(), Mock()
+        refused.request.side_effect = ConnectionRefusedError()
+        token="a"*32
+        request_id="b"*32
+        receipt={}
+        def response():
+            method,path,*optional=verified.request.call_args.args
+            res=Mock(status=200)
+            if path == "/": body=b"<html><title>Local book transfer</title></html>"
+            elif path == "/pair":
+                self.assertEqual(optional,["394817",{"Origin":"http://192.168.1.23","Content-Type":"text/plain"}])
+                body=runner.json.dumps({"token":token}).encode()
+            elif path == "/intake":
+                book,headers=optional
+                self.assertEqual(headers["Authorization"],"Bearer "+token)
+                self.assertEqual(headers["X-Request-ID"],request_id)
+                self.assertNotEqual(book,runner.FIXTURE.read_bytes())
+                with runner.zipfile.ZipFile(runner.io.BytesIO(book)) as epub:
+                    self.assertIn("META-INF/container.xml",epub.namelist())
+                receipt.update(state="added",digest=runner.sha(book))
+                body=runner.json.dumps(receipt).encode()
+            elif path == "/status" and optional[-1].get("Authorization"):
+                self.assertEqual(optional[-1]["X-Request-ID"],request_id)
+                body=runner.json.dumps(receipt).encode()
+            else:
+                res.status=404; body=b""
+            res.read.return_value=body
+            return res
+        verified.getresponse.side_effect=response
+        routes = [("eth-test","192.168.1.3"), ("wifi-test","192.168.1.4")]
+        with (patch.object(lan_catalog,"upload_routes",return_value=routes),
+              patch.object(runner.secrets,"token_hex",return_value=request_id),
+              patch.object(runner,"InterfaceHTTPConnection",side_effect=[refused,verified]) as connect):
+            result=runner.upload("192.168.1.23:80,394817", SimpleNamespace())
+        self.assertEqual(connect.call_args_list,[call("192.168.1.23",80,nic,src,timeout=5) for nic,src in routes])
+        self.assertEqual(refused.request.call_args_list,[call("GET","/")])
+        self.assertEqual(result["sha256"],receipt["digest"])
+        self.assertEqual([c.args[1] for c in verified.request.call_args_list],
+                         ["/","/rr-a.epub","/upload/rr-upload.epub","/status","/pair","/intake","/status","/status"])
+
+    def test_browser_checks_interface_source_and_subnet(self):
+        import lan_catalog
+        ip = runner.ipaddress
+        fixture = SimpleNamespace(url="https://192.168.1.4:9999/demo", interfaces=["wifi-test","eth-test"], interface=None)
+        values = {name: ip.IPv4Interface(addr) for name,addr in
+                  [("wifi-test","192.168.1.4/24"), ("eth-test","192.168.1.3/24")]}
+        with (patch.object(lan_catalog,"interface_ipv4",side_effect=values.__getitem__),
+              patch.object(lan_catalog,"upload_interface",return_value="eth-test")):
+            routes = lan_catalog.upload_routes(fixture,ip.IPv4Address("192.168.1.23"))
+            self.assertEqual(routes,[("eth-test","192.168.1.3"),("wifi-test","192.168.1.4")])
+            with self.assertRaises(ValueError):
+                lan_catalog.upload_routes(fixture,ip.IPv4Address("192.168.2.23"))
+
+    def test_panic_evidence_excludes_serial_payload(self):
+        report = {"events": []}
+        serial = SimulatedSerial()
+        link = runner.Link(serial, RUN, report)
+        serial.lines.extend([b"Guru Meditation Error: Core 0 panic'ed (LoadProhibited)\n",
+                             b"PC : 0x40012345 A3: 0xbeefcafe personal data\n",
+                             b"Backtrace: 0x40012345:0x3ffa0000 0x40014444:0x3ffd0000\n",
+                             b"rst:0xc (SW_CPU_RESET), extra text\n", b"RR1 WAIT\n"])
+        with self.assertRaises(runner.Failure):
+            link.wait("app-ready")
+        self.assertEqual(report["diagnostics"], [{"boot": "", "exception": "LoadProhibited"},
+                         {"boot": "", "PC": "0x40012345"}, {"boot": "", "backtrace_pc": ["0x40012345", "0x40014444"]},
+                         {"boot": "", "reset_code": "0xc"}])
+
+    def test_i2c_evidence_uses_departing_stage_during_shutdown(self):
+        report = {"events": []}
+        link = runner.Link(SimulatedSerial(), RUN, report)
+        link.stage = "resume"
+        link.diagnostic(b"RR-I2C display-off 0,1,0,0\n", "start")
+        link.diagnostic(b"RR-I2C clear 1,1,0,9\n")
+        link.diagnostic(b"RR-I2C other 1,1,0,0 private data\n")
+        self.assertEqual(report["diagnostics"], [
+            {"boot": "start", "i2c": {"stage": "display-off", "sda": 0, "scl": 1,
+                                      "observed_edges": 0, "clear_pulses": 0}},
+            {"boot": "resume", "i2c": {"stage": "clear", "sda": 1, "scl": 1,
+                                       "observed_edges": 0, "clear_pulses": 9}}])
+
+    def test_card_digest_is_independently_compared(self):
+        report = {"events": [], "download_verification": {"fixture_sha256": ELF}}
+        serial = SimulatedSerial()
+        serial.offer("download-sha256 OBSERVED " + "9" * 64)
+        link = runner.Link(serial, RUN, report)
+        with self.assertRaises(runner.Failure) as error:
+            link.wait("download-open")
+        self.assertEqual(error.exception.step, "download-sha256")
+        self.assertEqual(report["download_verification"]["card_before_reset_sha256"], "9" * 64)
+
+    def test_reconnects_preserves_standard_offline_suite(self):
+        self.exercise(extended=False, reconnects=True)
+        self.assertEqual(self.report["offline"], "PASS")
+        self.assertEqual(self.report["network_reconnects"], 10)
+        self.assertEqual(self.report["network"], "PASS")
+        self.assertNotIn("capacity", self.report)
+        self.assertEqual(self.report["sleep_and_controls"], "PASS")
+
+    def test_browser_failure_parks_before_cleanup(self):
+        with self.assertRaises(runner.Failure) as error:
+            self.exercise(upload_error=runner.Failure("upload-route", "unreachable"))
+        self.assertEqual(error.exception.step, "upload-route")
+        self.assertTrue(self.report["upload_abort_sent"])
+        self.assertTrue(self.report["owner_restored"])
+        self.assertEqual(self.report["cleanup"], "PASS")
+        self.assertTrue(any(e["step"] == "reset-ready" and e["boot"] == "netstress"
+                            for e in self.report["events"]))
+
+    def test_blocked_wifi_preserves_offline_result(self):
+        with self.assertRaises(runner.Failure) as error:
+            self.exercise(network=False)
+        self.assertEqual(error.exception.status, "BLOCKED")
+        self.assertEqual(self.report["offline"], "PASS")
+        self.assertTrue(self.report["owner_restored"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,7 @@
 <table class="fixed" border="0">
   <col width="1000px" /><col width="500px" />
   <tr><td>
-    <h2>EPub-InkPlate Books Server</h2>
+    <h2>RibbitReader Book Transfer</h2>
   </td><td>
     <table border="0">
       <tr>
@@ -33,7 +33,7 @@ function setpath() {
 }
 function upload() {
   var filePath = document.getElementById("filepath").value;
-  var upload_path = "/upload/" + filePath;
+  var upload_path = "/upload/" + encodeURIComponent(filePath);
   var fileInput = document.getElementById("newfile").files;
 
   if (fileInput.length == 0) {
@@ -42,7 +42,7 @@ function upload() {
     alert("File path on server is not set!");
   } else if (filePath[filePath.length-1] == '/') {
     alert("File name not specified after path!");
-  } else if (filePath.substring(filePath.length-5, filePath.length) != ".epub") {
+  } else if (!filePath.toLowerCase().endsWith(".epub")) {
     alert("File must have extension .epub!");
   } else if (fileInput[0].size > 25*1024*1024) {
     alert("File size must be less than 25MB!");

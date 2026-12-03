@@ -35,11 +35,13 @@ class HTMLInterpreter {
     int32_t startOffset{ 0 };
     int32_t endOffset{ 0 };
 
-    ///< This is used to adjust the offset when we need to add content that is not part of the
-    ///< original text, such as images. It is added to the currentOffset when checking for page
-    ///< limits.
-    int32_t offsetAdjustment{ 0 };
-
+    struct LegacyProbe {
+      int32_t target;
+      int64_t difference{};
+      int32_t translated{-1};
+      void image(int32_t canonicalOffset, int64_t oldWidth, int newWidth);
+    };
+    LegacyProbe *legacyProbe{};
     bool showPictures{ false };
     bool started{ false };
     // bool beginning_of_page;
@@ -62,6 +64,7 @@ class HTMLInterpreter {
       : epub(theEpub), page(thePage), dom(theDom), computeMode(theCompMode), itemInfo(theItem) {}
 
     virtual ~HTMLInterpreter() {}
+    static bool translateLegacy(EPubPtr &book, EditionState::Anchor &anchor, bool previousPictures);
 
     auto setLimits(int32_t start, int32_t end, bool showImgs) -> void {
       started = false;

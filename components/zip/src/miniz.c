@@ -173,7 +173,7 @@
 #define MINIZ_NO_TIME
 
 // Define MINIZ_NO_ARCHIVE_APIS to disable all ZIP archive API's.
-#define MINIZ_NO_ARCHIVE_APIS
+// Read archives through bounded file callbacks for catalog imports.
 
 // Define MINIZ_NO_ARCHIVE_APIS to disable all writing related ZIP archive API's.
 #define MINIZ_NO_ARCHIVE_WRITING_APIS

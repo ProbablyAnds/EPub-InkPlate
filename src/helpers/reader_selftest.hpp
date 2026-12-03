@@ -1,0 +1,23 @@
+#pragma once
+#if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+#include <cstdint>
+namespace ReaderSelfTest {
+  void selectBootProfile();
+  bool fixtureProfile();
+  void cardMounted();
+  bool prepareStorage();
+  bool resetFixturePositions();
+  void configureDisplay();
+  void beforeLibrary();
+  void catalogStage(const char *phase);
+  void ready();
+  void loopIteration();
+  bool idleLightStarting(int8_t minutes, uint64_t durationUs);
+  bool shortIdleSample();
+  void idleInputs(bool timer, bool released, bool irqHigh, unsigned events, unsigned requests);
+  void idleLightResult(bool expired);
+  void idleShutdownPrepared(int8_t minutes);
+  void idleShutdownReturned();
+  void bootFailure(const char *step);
+}
+#endif

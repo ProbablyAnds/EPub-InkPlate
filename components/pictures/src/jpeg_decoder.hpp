@@ -391,5 +391,11 @@ class JPegDecoder {
     [[nodiscard]] inline auto getPixelType() const -> JPegPixelType { return image.getPixelType(); }
 
   private:
+    void resetImage() {
+      // Release owned dithering memory and construct fresh state directly in place.
+      // Assignment from JPegImage{} otherwise materializes a second 17 KiB decoder.
+      std::destroy_at(&image);
+      std::construct_at(&image);
+    }
     JPegImage image;
 };

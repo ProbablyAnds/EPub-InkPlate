@@ -8,6 +8,7 @@
 
 #include "config.hpp"
 #include "fonts.hpp"
+#include "utf8.hpp"
 #include "helpers/show_load_icon.hpp"
 #include "picture_factory.hpp"
 #include "viewers/html_interpreter.hpp"
@@ -30,6 +31,56 @@
 #include "logging.hpp"
 
 using namespace pugi;
+
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+namespace {
+std::string fitLabel(const char *label, FontPtr &face,int size,int maxWidth) {
+  std::string input = label ? label : "";
+  int width = 0;
+  const char *start = input.c_str(), *at = start;
+  for (; *at;) {
+    auto [code,next] = UTF8::toUnicode(at,TextTransform::NONE,at == start);
+    auto glyph = face->getGlyph(code,size);
+    int advance = glyph ? glyph->advance : 0;
+    if (width + advance > maxWidth) break;
+    width += advance;
+    at = next;
+  }
+  if (!*at) return input;
+  // Leave a glyph-width allowance without splitting UTF-8.
+  size_t end = at-start;
+  auto ellipsis = face->getGlyph(0x2026,size);
+  while (end && width + (ellipsis ? ellipsis->advance : 0) > maxWidth) {
+    --end;
+    while (end && (uint8_t(input[end]) & 0xc0) == 0x80) --end;
+    auto [code,unused] = UTF8::toUnicode(start+end,TextTransform::NONE,end == 0);
+    if (auto g = face->getGlyph(code,size)) width -= g->advance;
+  }
+  return input.substr(0,end) + (ellipsis ? "…" : "");
+}
+std::string chapterName(EPubPtr &epub,const PageId &page) {
+  if (!epub->toc && pageLocs.isComputationCompleted()) {
+    epub->toc = TOC::Make();
+    if (epub->toc && !epub->toc->load(epub)) epub->toc.reset();
+  }
+  const char *best = nullptr;
+  PageId nearest{-1,-1};
+  if (epub->toc && epub->toc->isReady()) {
+    PageLocs::PageCompare before;
+    for (const auto &entry : epub->toc->getEntries()) {
+      PageId id = entry.pageId;
+      if (id.offset >= 0 && !before(page,id) && !before(id,nearest)) { best=entry.label; nearest=id; }
+    }
+  }
+  if (best) return best;
+  auto heading = epub->getCurrentItem().find_node([](pugi::xml_node n) {
+    std::string_view name(n.name());
+    return name == "h1" || name == "h2" || name == "h3";
+  });
+  return heading ? heading.text().get() : "";
+}
+} // namespace
+#endif
 
 class BookViewerInterp : public HTMLInterpreter {
   public:
@@ -55,7 +106,8 @@ auto BookViewer::recreatePage(EPubPtr &epub) -> bool {
   return true;
 }
 
-auto BookViewer::buildPageAt(const PageId &pageId, EPubPtr &epub) -> void {
+auto BookViewer::buildPageAt(const PageId &pageId, EPubPtr &epub) -> bool {
+  bool built = false;
 
   #if LINE_POS_TRACING
     if ((pageId.itemrefIndex == LINE_POS_TRACING)) {
@@ -66,6 +118,9 @@ auto BookViewer::buildPageAt(const PageId &pageId, EPubPtr &epub) -> void {
 
   FontPtr &font = epub->getFonts().getFont(ScreenBottom::FONT);
   pageBottom    = font->getCharsHeight(ScreenBottom::FONT_SIZE) + 15;
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  pageBottom = frameY(86);
+#endif
 
   if (epub->getItemAtIndex(pageId.itemrefIndex)) {
 
@@ -83,6 +138,10 @@ auto BookViewer::buildPageAt(const PageId &pageId, EPubPtr &epub) -> void {
       title_baseline_offset = page_top + title_font->getDescenderHeight(TITLE_FONT_SIZE);
     }
 
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+    page_top = frameY(showTitle ? 126 : 30);
+    title_baseline_offset = frameY(57);
+#endif
     if ((idx = epub->getFonts().getFontIndex("Fontbase", FaceStyle::NORMAL)) == -1) {
       idx = 3;
     }
@@ -91,6 +150,8 @@ auto BookViewer::buildPageAt(const PageId &pageId, EPubPtr &epub) -> void {
       .lineHeightFactor = epub->getLineHeightFactor(),
       .fontIndex        = idx,
       .fontSize         = epub->getBookFormatParams()->fontSize,
+      .screenLeft       = epub->horizontalInset(),
+      .screenRight      = epub->horizontalInset(),
       .screenTop        = page_top,
       .screenBottom     = pageBottom,
     };
@@ -103,7 +164,7 @@ auto BookViewer::buildPageAt(const PageId &pageId, EPubPtr &epub) -> void {
 
     const PageLocs::PageInfo *page_info = pageLocs.getPageInfo(pageId);
 
-    if (page_info == nullptr) { return; }
+    if (page_info == nullptr) { return false; }
 
     auto dom    = DOM::Make(epub->getDomPools());
     auto interp = std::make_unique<BookViewerInterp>(epub, page, dom, Page::ComputeMode::DISPLAY,
@@ -133,6 +194,7 @@ auto BookViewer::buildPageAt(const PageId &pageId, EPubPtr &epub) -> void {
       if (interp->buildPagesRecurse(node, *new_fmt, dom->body, 1)) {
 
         if (page->someDataWaiting()) { page->endParagraph(fmt); }
+        built = true;
 
         fmt.lineHeightFactor = 1.0;
         fmt.fontIndex        = TITLE_FONT;
@@ -142,19 +204,22 @@ auto BookViewer::buildPageAt(const PageId &pageId, EPubPtr &epub) -> void {
 
         std::ostringstream ostr;
         if (showTitle != 0) {
-          const char *t = epub->getTitle();
-          if (strlen(t) > 50) {
-            // Only the first 50 characters of the title will be shown
-            char str[55];
-            strncpy(str, t, 50);
-            str[50] = 0;
-            strcat(str, "...");
-            ostr << str;
-          } else {
-            ostr << t;
-          }
-          // page->putHighlight(Dim(screen.getWidth(), title_baseline_offset), Pos(0, 0));
-          page->putStrAt(ostr.str(), Pos(Page::HORIZONTAL_CENTER, title_baseline_offset), fmt);
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+          auto &face = epub->getFonts().getFont(SYSTEM_REGULAR_FONT_INDEX);
+          auto section = chapterName(epub,pageId);
+          auto title = fitLabel(epub->getTitle(),face,8,frameX(section.empty() ? 698 : 425));
+          fmt.fontIndex = SYSTEM_REGULAR_FONT_INDEX;
+          fmt.fontSize = 8;
+          fmt.align = HAlign::LEFT;
+          page->putStrAt(title,{frameX(30),uint16_t(title_baseline_offset)},fmt);
+          page->putStrAt(title,{uint16_t(frameX(30)+1),uint16_t(title_baseline_offset)},fmt);
+          fmt.align = HAlign::RIGHT;
+          page->putStrAt(fitLabel(section.c_str(),face,8,frameX(251)),{frameX(728),uint16_t(title_baseline_offset)},fmt);
+          page->setRegion({uint16_t(frameX(728)-frameX(30)),1},{frameX(30),frameY(80)});
+#else
+          auto title = epub->getTitle();
+          if (title) page->putStrAt(title,Pos(Page::HORIZONTAL_CENTER,title_baseline_offset),fmt);
+#endif
         }
       }
       interp->showStat();
@@ -169,47 +234,36 @@ auto BookViewer::buildPageAt(const PageId &pageId, EPubPtr &epub) -> void {
   #endif
 
   LOG_D("end of buildPageAt()");
+  return built;
 }
 
-auto BookViewer::showFakeCover(EPubPtr &epub) -> void {
-  Page::Format fmt = {
-    .fontIndex    = SYSTEM_ITALIC_FONT_INDEX,
-    .fontSize     = 14,
-    .screenTop    = 100,
-    .screenBottom = 30,
-    .fontStyle    = FaceStyle::ITALIC,
-    .align        = HAlign::CENTER,
-  };
-
-  std::string  title  = epub->getTitle();
-  std::string  author = epub->getAuthor();
-
-  page->start(fmt);
-
-  page->newParagraph(fmt, false);
-  page->addText(author, fmt);
-  page->endParagraph(fmt);
-
-  fmt.fontIndex = SYSTEM_REGULAR_FONT_INDEX;
-  fmt.fontSize  = 18;
-  fmt.screenTop = 200;
-  fmt.fontStyle = FaceStyle::NORMAL;
-
-  page->setLimits(fmt);
-  page->newParagraph(fmt, false);
-  page->addText(title, fmt);
-  page->endParagraph(fmt);
-
-  page->paint();
-}
-
-auto BookViewer::displayPage(const PageId &pageId) -> void {
+auto BookViewer::displayPage(const PageId &pageId, bool partial) -> void {
   // page->putRounded(Dim(Screen::getWidth() - 2, Screen::getHeight() - 2), Pos(1, 1));
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  int number = pageLocs.getPageNbr(pageId);
+  int total = pageLocs.isComputationCompleted() ? pageLocs.getPageCountOrPercent() : -1;
+  Page::Format fmt{.fontIndex=SYSTEM_REGULAR_FONT_INDEX,.fontSize=8,.align=HAlign::LEFT};
+  if (number >= 0 && total > 0) {
+    page->putStrAt(std::to_string(number+1) + " / " + std::to_string(total),{frameX(30),frameY(985)},fmt);
+    int percent = total == 1 ? 100 : (100*number+(total-1)/2)/(total-1);
+    fmt.align = HAlign::RIGHT;
+    page->putStrAt(std::to_string(percent) + "%",{frameX(728),frameY(985)},fmt);
+  }
+#else
   ScreenBottom::show(page, pageLocs.getPageNbr(pageId), pageLocs.getPageCountOrPercent());
-  page->paint();
+#endif
+  page->paint(true, partial);
+  presented = true;
+}
+
+bool BookViewer::repaint(const PageId &id, bool partial) {
+  if (!presented || !page || !(id == current_page_id)) return false;
+  page->paint(true,partial);
+  return true;
 }
 
 auto BookViewer::preparePage(const PageId &pageId, EPubPtr &epub) -> bool {
+  presented = false;
   if ((pageId.itemrefIndex < 0) || (pageId.offset < 0)) {
     LOG_W("Ignoring invalid preparePage request: itemref={} offset={}", pageId.itemrefIndex,
           pageId.offset);
@@ -220,43 +274,13 @@ auto BookViewer::preparePage(const PageId &pageId, EPubPtr &epub) -> bool {
 
   current_page_id = pageId;
 
-  const bool isCoverPage = (pageId.itemrefIndex == 0) && (pageId.offset == 0);
+  return buildPageAt(pageId, epub);
+}
 
-  if (isCoverPage) {
-    if (epub->getBookFormatParams()->showPictures != 0) {
-      HimemString fname = epub->getCoverFilename();
-      if (!fname.empty()) {
-        // LOG_D("Cover filename: {}", fname);
-        auto coverInfo = epub->getPicture(fname, false);
-        if (coverInfo != nullptr) {
-          showLoadIcon(coverInfo->getDim());
-        }
-
-        auto pict = epub->getPicture(fname, true);
-
-        if (pict != nullptr) {
-          if (!page->showCover(pict)) {
-            LOG_W("Cover picture display failed, falling back to generated cover");
-            showFakeCover(epub);
-          }
-
-        } else {
-          LOG_W("Unable to retrieve cover file: {}", fname);
-          showFakeCover(epub);
-        }
-        return false;
-
-      } else {
-        LOG_D("It seems there is no cover.");
-        buildPageAt(pageId, epub);
-      }
-    } else {
-      showFakeCover(epub);
-      return false;
-    }
-  } else {
-    buildPageAt(pageId, epub);
-  }
-
-  return true;
+bool BookViewer::paintCover(EPubPtr &epub) {
+  const char *name = epub->getCoverFilename();
+  if (!name || !*name || !recreatePage(epub)) return false;
+  HimemString file(name);
+  auto picture = epub->getPicture(file, true);
+  return picture && picture->getDim().width && picture->getDim().height && page->showCover(picture);
 }

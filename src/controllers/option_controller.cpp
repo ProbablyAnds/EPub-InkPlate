@@ -448,7 +448,11 @@ auto OptionController::enter() -> void {
       menu[idx].func = [this]() { this->defaultParameters(); };
       break;
     case MenuViewer::Icon::WIFI:
+#if INKPLATE_6PLUS && EPUB_INKPLATE_BUILD
+      menu[idx].func = [] { appController.setController(AppController::Ctrl::CATALOG); };
+#else
       menu[idx].func = [this]() { this->wifiMode(); };
+#endif
       break;
     case MenuViewer::Icon::REFRESH:
       menu[idx].func = CommonActions::refreshBooksDir;

@@ -5,7 +5,11 @@
 #define __SIMPLE_DB__ 1
 #include "simple_db.hpp"
 
+#include <algorithm>
+#include <cerrno>
+#include <climits>
 #include <cstring>
+#include <unistd.h>
 #include <inttypes.h>
 #include <iostream>
 #include <sys/stat.h>
@@ -75,42 +79,35 @@ auto SimpleDB::open(const HimemString &filename) -> bool {
     dbIsOpen = false;
   }
 
-  if ((dbFile = fopen(filename.c_str(), "r+")) == nullptr) { return create(filename); }
+  dbFile = fopen(filename.c_str(), "r+");
+  if (!dbFile) return errno == ENOENT && create(filename);
 
-  bool        done = false;
-
-  struct stat stat_buf;
-  fstat(fileno(dbFile), &stat_buf);
-  fileSize = stat_buf.st_size;
-
-  uint16_t idx    = 0;
-  uint32_t offset = 0;
-
-  while ((idx < MAX_RECORD_COUNT) && (offset < fileSize)) {
-    recordOffset[idx] = offset;
-    isDeleted[idx]    = false;
-    uint32_t size;
-    if (fread(&size, sizeof(uint32_t), 1, dbFile) != 1) { goto error; }
-    offset += size + sizeof(uint32_t);
-    if (offset < fileSize) {
-      if (fseek(dbFile, offset, SEEK_SET)) { goto error; } }
-    idx++;
-  }
-  done        = true;
-  recordCount = idx;
-
-error:
-  if (!done) {
+  recordCount = 0;
+  struct stat info;
+  if (fstat(fileno(dbFile), &info) != 0 || info.st_size < 0 || info.st_size > INT32_MAX) {
     fclose(dbFile);
-    LOG_E("Database error!!");
     return false;
-  } else {
-    dbIsOpen           = true;
-    someRecordsDeleted = false;
-    currentRecordIdx   = 0;
-    LOG_D("Record count: {}", recordCount);
-    return true;
   }
+  fileSize = info.st_size;
+  uint32_t offset = 0;
+  while (offset < fileSize) {
+    uint32_t size;
+    if (recordCount == MAX_RECORD_COUNT || fileSize - offset < sizeof(size) ||
+        fread(&size, sizeof(size), 1, dbFile) != 1 ||
+        size > fileSize - offset - sizeof(size) || fseek(dbFile, size, SEEK_CUR) != 0) {
+      fclose(dbFile);
+      recordCount = 0;
+      LOG_E("Invalid database record");
+      return false;
+    }
+    recordOffset[recordCount] = offset;
+    isDeleted[recordCount++] = false;
+    offset += sizeof(size) + size;
+  }
+  dbIsOpen = true;
+  someRecordsDeleted = false;
+  currentRecordIdx = 0;
+  return true;
 }
 
 auto SimpleDB::create(const HimemString &filename) -> bool {
@@ -140,17 +137,51 @@ auto SimpleDB::close() -> void {
   }
 }
 
+bool SimpleDB::sync() {
+  std::scoped_lock guard(mutex);
+  return dbIsOpen && fflush(dbFile) == 0 && fsync(fileno(dbFile)) == 0;
+}
+
+bool SimpleDB::snapshot(const std::string &destination) {
+  std::scoped_lock guard(mutex);
+  if (!sync()) return false;
+  const long cursor = ftell(dbFile);
+  if (cursor < 0 || fseek(dbFile, 0, SEEK_SET)) return false;
+  FILE *copy = fopen(destination.c_str(), "wb");
+  bool ok = copy != nullptr;
+  uint8_t buffer[1024];
+  for (uint32_t remaining = fileSize; ok && remaining;) {
+    const size_t n = std::min<size_t>(remaining, sizeof(buffer));
+    ok = fread_dma(buffer, 1, n, dbFile) == n && fwrite_dma(buffer, 1, n, copy) == n;
+    remaining -= n;
+  }
+  if (copy) {
+    if (fflush(copy) || fsync(fileno(copy))) ok = false;
+    if (fclose(copy)) ok = false;
+  }
+  clearerr(dbFile);
+  return fseek(dbFile, cursor, SEEK_SET) == 0 && ok;
+}
+
 auto SimpleDB::addRecord(void *record, int32_t size) -> bool {
   std::scoped_lock guard(mutex);
   LOG_D("Adding record of size {}", size);
 
-  if (recordCount >= MAX_RECORD_COUNT) { return false; }
-  if (fseek(dbFile, 0, SEEK_END)) { return false; }
-  recordOffset[recordCount] = ftell(dbFile);
-  isDeleted[recordCount++]  = false;
-  if (fwrite(&size, sizeof(int32_t), 1, dbFile) != 1) { return false; }
-  if ((size != 0) && (fwrite_dma(record, size, 1, dbFile) != 1)) { return false; }
-  fflush(dbFile);
+  if (!dbIsOpen || recordCount >= MAX_RECORD_COUNT || size < 0 ||
+      uint64_t(fileSize) + sizeof(size) + size > INT32_MAX) return false;
+  if (fseek(dbFile, 0, SEEK_END) || ftell(dbFile) != static_cast<long>(fileSize)) return false;
+  if (fwrite(&size, sizeof(size), 1, dbFile) != 1 ||
+      (size && fwrite_dma(record, size, 1, dbFile) != 1) || fflush(dbFile) != 0) {
+    // Discard a partially written tail before the next scan. Only published
+    // entries (ending at fileSize) are visible to the in-memory index.
+    fflush(dbFile);
+    clearerr(dbFile);
+    if (ftruncate(fileno(dbFile), fileSize) != 0 || fseek(dbFile, fileSize, SEEK_SET) != 0)
+      close();
+    return false;
+  }
+  recordOffset[recordCount] = fileSize;
+  isDeleted[recordCount++] = false;
   fileSize += sizeof(int32_t) + size;
   return true;
 }
@@ -159,7 +190,7 @@ auto SimpleDB::getRecord(void *record, int32_t size) -> bool {
   std::scoped_lock guard(mutex);
   // LOG_D("Reading record of size {}", size);
 
-  if ((size <= 0) || (currentRecordIdx >= recordCount)) { return false; }
+  if (!dbIsOpen || size <= 0 || size > getRecordSize()) return false;
   if (fseek(dbFile, recordOffset[currentRecordIdx] + sizeof(int32_t), SEEK_SET)) { return false; }
   if (fread_dma(record, size, 1, dbFile) != 1) { return false; }
   return true;
@@ -169,7 +200,7 @@ auto SimpleDB::getPartialRecord(void *record, int32_t size, int32_t offset) -> b
   std::scoped_lock guard(mutex);
   // LOG_D("Reading partial record of size {} at offset {}", size, offset);
 
-  if ((size <= 0) || (currentRecordIdx >= recordCount)) { return false; }
+  if (!dbIsOpen || size <= 0 || offset < 0 || size > getRecordSize() - offset) return false;
   if (fseek(dbFile, recordOffset[currentRecordIdx] + sizeof(int32_t) + offset, SEEK_SET)) {
     return false;
   }

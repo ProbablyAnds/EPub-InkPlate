@@ -88,6 +88,9 @@ public:
   auto create(const HimemString &filename) -> bool;
 
   auto close() -> void;
+  bool sync();
+  // Copy the published file without a second FAT handle or disturbing its record selection.
+  bool snapshot(const std::string &destination);
 
   [[nodiscard]] inline auto getCurrentIdx() -> uint16_t { return currentRecordIdx; }
   inline auto setCurrentIdx(int16_t index) -> void { currentRecordIdx = index; }

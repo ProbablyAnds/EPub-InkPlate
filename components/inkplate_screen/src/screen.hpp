@@ -51,6 +51,9 @@ class Screen : NonCopyable {
     auto lowColorize1Bit(Dim dim, Pos pos, uint8_t color) -> void;
     auto lowColorize3Bit(Dim dim, Pos pos, uint8_t color) -> void;
 
+    // Capture the page area only. The status bar may contain a clock or battery reading.
+    auto pageFingerprint() const -> uint32_t;
+
     inline auto clear() -> void {
       if (pixelResolution == PixelResolution::ONE_BIT) {
         frameBuffer1Bit->clear();
@@ -59,6 +62,13 @@ class Screen : NonCopyable {
       }
     }
 
+    #if INKPLATE_6PLUS
+    auto update(bool noFull = false) -> void;
+    uint32_t completedFullUpdates() const { return fullUpdates; }
+    void setCleanEveryPage(bool value) { cleanEveryPage = value; }
+    uint32_t completedPartialUpdates() const { return partialUpdates; }
+    const uint8_t *fixturePortraitPixels() const;
+    #else
     inline auto update(bool noFull = false) -> void {
       if (pixelResolution == PixelResolution::ONE_BIT) {
         if (noFull) {
@@ -78,6 +88,7 @@ class Screen : NonCopyable {
         e_ink.update(*frameBuffer3Bit);
       }
     }
+    #endif
 
   private:
     static constexpr char const *TAG = "Screen";
@@ -93,6 +104,11 @@ class Screen : NonCopyable {
     static Screen singleton;
 
     int16_t partialCount{ 0 };
+    #if INKPLATE_6PLUS
+    bool panelBaseline{false};
+    bool cleanEveryPage{};
+    uint32_t fullUpdates{}, partialUpdates{};
+    #endif
     FrameBuffer1Bit *frameBuffer1Bit{ nullptr };
     FrameBuffer3Bit *frameBuffer3Bit{ nullptr };
     PixelResolution pixelResolution{ PixelResolution::ONE_BIT };
@@ -218,7 +234,12 @@ class Screen : NonCopyable {
     auto setOrientation(Orientation orient) -> void;
     [[nodiscard]] inline auto getOrientation() -> Orientation { return orientation; }
     [[nodiscard]] inline auto getPixelResolution() -> PixelResolution { return pixelResolution; }
-    inline auto forceFullUpdate() -> void { partialCount = 0; }
+    inline auto forceFullUpdate() -> void {
+      partialCount = 0;
+      #if INKPLATE_6PLUS
+        panelBaseline = false;
+      #endif
+    }
 
     // #if INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK
     //   void to_user_coord(uint16_t &x, uint16_t &y);

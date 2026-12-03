@@ -8,7 +8,4 @@
 // the next file when both files have #pragma once.
 #include_next "global.hpp"
 
-#undef MAIN_FOLDER
-#define MAIN_FOLDER "/home/turgu1/Dev/EPub-InkPlate/test/fixtures/config_data"
-
 #endif // TEST_STUBS_GLOBAL_HPP

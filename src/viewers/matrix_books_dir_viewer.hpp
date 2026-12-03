@@ -70,10 +70,24 @@ class MatrixBooksDirViewer : public BooksDirViewer {
     auto prevColumn() -> int16_t;
 
     auto getIndexAt(uint16_t x, uint16_t y) -> int16_t {
-      if ((x < 5) || (y < firstEntryYpos)) { return -1; }
+      #if INKPLATE_6PLUS || TOUCH_TRIAL
+      const int cell = (Screen::getWidth()-2*TouchControls::GUTTER)/columnCount;
+      if (y < firstEntryYpos || x < TouchControls::GUTTER) return -1;
+      const int row = (y-firstEntryYpos)/(BooksDir::coverDim.height+85);
+      const int col = (x-TouchControls::GUTTER)/cell;
+      return row < lineCount && col < columnCount
+                 ? currentPageNbr * booksPerPage + row * columnCount + col
+                 : -1;
+#else
+      if ((x < 5) || (y < firstEntryYpos)) {
+        return -1;
+      }
       int16_t line_idx = (y - firstEntryYpos) / (BooksDir::coverDim.height + vertSpaceBetweenEntries);
       int16_t column_idx = (x - 5) / (BooksDir::coverDim.width + horizSpaceBetweenEntries);
-      if ((line_idx >= lineCount) || (column_idx >= columnCount)) { return -1; }
+      if ((line_idx >= lineCount) || (column_idx >= columnCount)) {
+        return -1;
+      }
       return (currentPageNbr * booksPerPage) + (column_idx * lineCount) + line_idx;
+#endif
     }
 };

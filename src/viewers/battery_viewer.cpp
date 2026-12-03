@@ -11,6 +11,11 @@
   #include "screen.hpp"
 
   #include <cstring>
+  #include <algorithm>
+  #include <cmath>
+  #if INKPLATE_6PLUS
+    #include "helpers/reader_battery.hpp"
+  #endif
 
   auto BatteryViewer::show(PagePtr &page) -> void {
     int8_t viewMode = 0;
@@ -18,7 +23,12 @@
 
     if (viewMode == 0) { return; }
 
-    float voltage = battery.read_level();
+    #if INKPLATE_6PLUS
+      float voltage=ReaderBattery::voltage();
+    #else
+      float voltage=battery.read_level();
+    #endif
+    if (!std::isfinite(voltage) || voltage<2 || voltage>5) return;
 
     LOG_D("Battery voltage: {:5.3f}", voltage);
 
@@ -31,8 +41,7 @@
     FontPtr &font = appFonts.getFont(0);
 
     float    value       = ((voltage - 2.5) * 4.0) / 1.2;
-    int16_t  iconIndex = value; // max is 3.7
-    if (iconIndex > 4) { iconIndex = 4; }
+    int16_t iconIndex=std::clamp<int>(int(value),0,4);
 
     static constexpr char icons[5] = { '0', '1', '2', '3', '4' };
 

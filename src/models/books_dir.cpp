@@ -26,7 +26,15 @@ extern "C" {
   #include <dirent.h>
 }
 
-#include "books_dir.hpp"
+#include "reader_paths.hpp"
+#include "models/library_search.hpp"
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+#include "viewers/reader_shell.hpp"
+#include <chrono>
+#endif
+#include "models/edition_digest.hpp"
+#include <cerrno>
+#include <unistd.h>
 #include <sstream>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -100,12 +108,11 @@ Dim BooksDir::coverDim{ BooksDir::SMALL_COVER_WIDTH, BooksDir::SMALL_COVER_HEIGH
 
     // handle most of the key
     while (len >= 12) {
-      a = a + *((uint32_t *)&k[0]); //(k[0] + ((uint32_t)k[1] << 8) + ((uint32_t)k[ 2] << 16) +
-                                    //((uint32_t)k[ 3] << 24));
-      b = b + *((uint32_t *)&k[4]); //(k[4] + ((uint32_t)k[5] << 8) + ((uint32_t)k[ 6] << 16) +
-                                    //((uint32_t)k[ 7] << 24));
-      c = c + *((uint32_t *)&k[8]); //(k[8] + ((uint32_t)k[9] << 8) + ((uint32_t)k[10] << 16) +
-                                    //((uint32_t)k[11] << 24));
+      uint32_t words[3];
+      memcpy(words, k, sizeof(words));
+      a += words[0];
+      b += words[1];
+      c += words[2];
       mix(a, b, c);
       k = k + 12;
       len -= 12;
@@ -156,11 +163,116 @@ Dim BooksDir::coverDim{ BooksDir::SMALL_COVER_WIDTH, BooksDir::SMALL_COVER_HEIGH
 
 #endif
 
-auto BooksDir::readBooksDirectory(char *bookFilename, int16_t &bookIndex) -> bool {
-  LOG_D("Reading books directory: {}.", BOOKS_DIR_FILE);
+static HimemString shelfKey(char const *title, char const *filename, uint32_t id) {
+  char rank = 'z';
+#if EPUB_INKPLATE_BUILD && !INKPLATE_6PLUS
+  const int pos = nvsMgr.getPos(id);
+  if (pos >= 0) rank = 'a' + pos;
+#else
+  (void)id;
+#endif
+  HimemString key(1, rank);
+  key += title;
+  key.push_back('\0'); // Separate even when one title is a prefix of another.
+  key += filename;
+  return key;
+}
 
-  if (!db->open(BOOKS_DIR_FILE)) {
-    LOG_E("Can't open database: {}", BOOKS_DIR_FILE);
+int16_t BooksDir::findByFilename(const char *filename) const {
+  int16_t ordinal = 0;
+  for (const auto &[key, info] : sortedIndex) {
+    if (std::strcmp(key.data() + key.find('\0') + 1, filename) == 0) return ordinal;
+    ++ordinal;
+  }
+  return -1;
+}
+
+bool BooksDir::legacyAlias(uint32_t id,std::string &basename,std::string &edition) const {
+  bool found = false;
+  for (const auto &[key,row] : sortedIndex) {
+    if (row.id != id) continue;
+    if (found) return false;
+    basename = key.data()+key.find('\0')+1;
+    edition = row.edition;
+    found = true;
+  }
+  return found;
+}
+
+bool BooksDir::projection(uint16_t dbIdx, PartialRecord &record) {
+  db->setCurrentIdx(dbIdx);
+  if (db->getRecordSize() < static_cast<int32_t>(sizeof(EBookRecord)) ||
+      !db->getRecord(&record, sizeof(record))) return false;
+  return memchr(record.filename, 0, sizeof(record.filename)) &&
+         memchr(record.title, 0, sizeof(record.title)) &&
+         memchr(record.author, 0, sizeof(record.author)) && record.edition[64] == 0 &&
+         EditionState::validDigest(record.edition);
+}
+
+bool BooksDir::find(std::string_view query, Matches &matches, size_t &total) {
+  matches.clear();
+  total = 0;
+  PartialRecord record;
+  for (const auto &[key, info] : sortedIndex) {
+    if (!projection(info.dbIndex, record)) {
+      matches.clear();
+      return false;
+    }
+    if (LibrarySearch::contains(record.title, query) ||
+        LibrarySearch::contains(record.author, query)) {
+      ++total;
+      if (matches.size() < SEARCH_LIMIT) matches.push_back(info.dbIndex);
+    }
+  }
+  return true;
+}
+
+namespace {
+bool recoverPreviousIndex(const std::string &name, const std::string &previous) {
+  struct stat st{};
+  if (stat(previous.c_str(), &st)) return errno == ENOENT;
+  if (!S_ISREG(st.st_mode)) return false;
+  // A previous index is kept until the replacement is completely published.
+  if (unlink(name.c_str()) && errno != ENOENT) return false;
+  return rename(previous.c_str(), name.c_str()) == 0;
+}
+}
+
+bool BooksDir::rebuild() {
+  const std::string live=ReaderPaths::database(), saved=live+".previous";
+  int16_t index=-1;
+  closeDb();
+  if (!recoverPreviousIndex(live,live+".swap") || !recoverPreviousIndex(live,saved)) return false;
+  struct stat st{};
+  bool exists=stat(live.c_str(),&st)==0;
+  if (!exists && errno!=ENOENT) return false;
+  if (exists && rename(live.c_str(),saved.c_str())) return false;
+  rebuilding=true;
+  bool ok=readBooksDirectory(nullptr,index);
+  rebuilding=false;
+  if (ok) ok=db->sync();
+  closeDb();
+  ok=ok && db->open(live.c_str());
+  if (ok && (!exists || !unlink(saved.c_str()))) {
+    #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+      BookController::migrateLegacyShelf();
+    #endif
+    return true;
+  }
+  closeDb();
+  if (exists && recoverPreviousIndex(live,saved)) restorePublished();
+  return false;
+}
+
+auto BooksDir::readBooksDirectory(char *bookFilename, int16_t &bookIndex) -> bool {
+  available = false;
+  bookIndex = -1;
+  LOG_D("Reading books directory: {}.", ReaderPaths::database());
+
+  if (!rebuilding && (!recoverPreviousIndex(ReaderPaths::database(), std::string(ReaderPaths::database()) + ".swap") ||
+      !recoverPreviousIndex(ReaderPaths::database(), std::string(ReaderPaths::database()) + ".previous"))) return false;
+  if (!db->open(ReaderPaths::database())) {
+    LOG_E("Can't open database: {}", ReaderPaths::database());
     return false;
   }
 
@@ -189,29 +301,20 @@ auto BooksDir::readBooksDirectory(char *bookFilename, int16_t &bookIndex) -> boo
     if (db->getRecordSize() == sizeof(versionRecord)) {
       db->getRecord(&versionRecord, sizeof(versionRecord));
       if ((versionRecord.version == BOOKS_DIR_DB_VERSION) &&
-          (strcmp(versionRecord.appName, APP_NAME) == 0)) {
+          (strncmp(versionRecord.appName, APP_NAME, sizeof(versionRecord.appName)) == 0)) {
         versionOk = true;
       }
     }
   }
 
   if (!versionOk) {
-
-    LOG_I("Database is of a wrong version or doesn't exists. Initializing...");
-
-    if (!db->create(BOOKS_DIR_FILE)) {
-      LOG_E("Unable to create database: {}", BOOKS_DIR_FILE);
-      return false;
+    if (rebuilding || !rebuild()) return false;
+    if (bookFilename) {
+      for (const auto &[key,info] : sortedIndex) {
+        if (std::strcmp(key.data()+key.find('\0')+1,bookFilename) == 0) { bookIndex=info.dbIndex; break; }
+      }
     }
-
-    memset(&versionRecord, 0, sizeof(versionRecord));
-    versionRecord.version = BOOKS_DIR_DB_VERSION;
-    strcpy(versionRecord.appName, APP_NAME);
-
-    if (!db->addRecord(&versionRecord, sizeof(versionRecord))) {
-      LOG_E("Not able to set DB Version.");
-      return false;
-    }
+    return true;
   }
 
   if (!refresh(bookFilename, bookIndex)) {
@@ -252,14 +355,19 @@ auto BooksDir::getBookData(uint16_t idx) -> EBookRecordPtr {
 
   BooksDir::EBookRecordPtr book{ nullptr };
 
-  if (recordSize >= sizeof(EBookRecord)) {
+  if (recordSize >= sizeof(EBookRecord) &&
+      recordSize <= sizeof(EBookRecord) + LARGE_COVER_WIDTH * LARGE_COVER_HEIGHT) {
     book = EBookRecord::Make(recordSize);
     if (book && !db->getRecord(book.get(), recordSize)) {
       LOG_E("Unable to get record at index {}", index);
       book.reset();
+    } else if (book && (book->coverSize() > recordSize - sizeof(EBookRecord) ||
+                         !memchr(book->description, 0, sizeof(book->description)))) {
+      LOG_E("Invalid cover or metadata in directory record");
+      book.reset();
     }
   } else {
-    LOG_E("Record size too small: {}", recordSize);
+    LOG_E("Invalid record size: {}", recordSize);
   }
 
   return book;
@@ -305,35 +413,25 @@ auto BooksDir::getBookIndex(uint32_t id, uint16_t &idx) -> bool {
 }
 
 auto BooksDir::setTrackOrder(uint32_t id, int8_t pos) -> void {
-  static bool noRecurse = false;
-  if (noRecurse) { return; }
-
-  LOG_D("-------------------------> setTrackOrder({}, {})", id, pos);
-  bool found = false;
-
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  // The original reader projects recency from edition journals. Search/shelf ordinals must
+  // remain stable when the bounded legacy NVS wake cache changes.
+  (void)id;
+  (void)pos;
+#else
   for (auto &entry : sortedIndex) {
-    if (entry.second.id == id) {
-      char ch = (pos >= 0) ? 'a' + pos : 'z';
-      LOG_D("Old key: {}", entry.first);
-      if (entry.first.front() != ch) {
-        auto e          = sortedIndex.extract(entry.first);
-        e.key().front() = ch;
-        LOG_D("New key: {}", e.key());
-        sortedIndex.insert(std::move(e));
-      }
-      found = true;
-      break;
+    if (entry.second.id != id) continue;
+    const char rank = pos >= 0 ? 'a' + pos : 'z';
+    if (entry.first.front() != rank) {
+      auto node = sortedIndex.extract(entry.first);
+      node.key().front() = rank;
+      sortedIndex.insert(std::move(node));
     }
+    return;
   }
-
-  if (!found) {
-    #if EPUB_INKPLATE_BUILD
-      noRecurse = true;
-      nvsMgr.erase(id);
-      noRecurse = false;
-
-    #endif
-  }
+  // A removed book can still have a saved reading position. NVS owns its
+  // eviction policy; updating the current shelf order must not erase it.
+#endif
 }
 
 auto BooksDir::clearDb() -> void {
@@ -390,10 +488,10 @@ auto BooksDir::setCoverSize() -> void {
  *
  * @note If memory allocation fails, calls msg_viewer.outOfMemory() and does not return.
  *
- * @see nvsMgr, db, sortedIndex, BOOKS_FOLDER, FILENAME_SIZE, TITLE_SIZE
+ * @see nvsMgr, db, sortedIndex, ReaderPaths::books(), FILENAME_SIZE, TITLE_SIZE
  */
 auto BooksDir::checkDbContent(char *bookFilename, int16_t &bookIndex, SortedIndex &tempIndex)
--> void {
+-> bool {
 
   auto partialRecord = PartialRecord::Make();
 
@@ -405,39 +503,42 @@ auto BooksDir::checkDbContent(char *bookFilename, int16_t &bookIndex, SortedInde
   db->gotoFirst();
 
   while (db->gotoNext()) { // Go pass the DB version record
-    db->getRecord(partialRecord.get(), sizeof(PartialRecord));
+    if (!projection(db->getCurrentIdx(), *partialRecord)) return false;
 
-    std::string fname = BOOKS_FOLDER "/";
+    std::string fname = ReaderPaths::books();
+    fname += '/';
     fname.append(partialRecord->filename);
 
     struct stat statBuffer;
 
     // if file with filename not found or the file size is not the same,
     // remove the database entry
-    if ((stat(fname.c_str(), &statBuffer) != 0) ||
-        (statBuffer.st_size != partialRecord->fileSize)) {
+    const int status = stat(fname.c_str(), &statBuffer);
+    if (status != 0 && errno != ENOENT) return false;
+    bool changed = status != 0 || statBuffer.st_size != partialRecord->fileSize ||
+      partialRecord->coverLimit.width != coverDim.width || partialRecord->coverLimit.height != coverDim.height ||
+      partialRecord->coverQuality != uint8_t(screen.getPixelResolution());
+    if (!changed) {
+      const auto actual = Opds::fileDigest(fname);
+      if (actual.empty()) return false;
+      changed = actual != partialRecord->edition;
+    }
+    if (changed) {
       LOG_D("Book no longer available: {}", partialRecord->filename);
       db->setDeleted();
     } else {
       LOG_D("Title: {}", partialRecord->title);
       tempIndex[partialRecord->filename] = IndexInfo{ .id = 0, .dbIndex = 0 };
 
-      #if EPUB_INKPLATE_BUILD
-        int8_t      pos        = nvsMgr.getPos(partialRecord->id);
-        HimemString title = " ";
-        title += partialRecord->title;
-        title.front() = (pos >= 0) ? 'a' + pos : 'z';
-      #else
-        HimemString title = "z";
-        title += partialRecord->title;
-      #endif
+      auto title = shelfKey(partialRecord->title, partialRecord->filename, partialRecord->id);
 
-      sortedIndex[title] = IndexInfo{ .id = partialRecord->id, .dbIndex = db->getCurrentIdx() };
+      sortedIndex[title] = IndexInfo::make(partialRecord->id,db->getCurrentIdx(),partialRecord->edition);
       if (bookFilename) {
         if (strcmp(bookFilename, partialRecord->filename) == 0) { bookIndex = db->getCurrentIdx(); }
       }
     }
   }
+  return true;
 }
 
 /**
@@ -473,7 +574,8 @@ auto BooksDir::cleanupDb(char *bookFilename, int16_t &bookIndex) -> bool {
   SimpleDBPtr newDb = SimpleDB::Make();
   sortedIndex.clear();
 
-  if (newDb->create(NEW_DIR_FILE)) {
+  if (!newDb->create(ReaderPaths::newDatabase())) return false;
+  {
     if (!db->gotoFirst()) {
       LOG_E("db->gotoFirst() failed");
       return false;
@@ -484,7 +586,7 @@ auto BooksDir::cleanupDb(char *bookFilename, int16_t &bookIndex) -> bool {
       size_t size = db->getRecordSize();
       if (first) {
 
-        if (size < sizeof(VersionRecord)) {
+        if (size != sizeof(VersionRecord)) {
           LOG_E("Unable to get proper record size: {} from db", size);
           return false;
         }
@@ -523,34 +625,26 @@ auto BooksDir::cleanupDb(char *bookFilename, int16_t &bookIndex) -> bool {
         }
 
         uint16_t idx = newDb->getRecordCount() - 1;
-        #if EPUB_INKPLATE_BUILD
-          int8_t      pos        = nvsMgr.getPos(data->id);
-          HimemString title = " ";
-          title += data->title;
-          title.front() = (pos >= 0) ? 'a' + pos : 'z';
-        #else
-          HimemString title = "z";
-          title += data->title;
-        #endif
-        sortedIndex[title] = IndexInfo{ .id = data->id, .dbIndex = idx };
+        auto title = shelfKey(data->title, data->filename, data->id);
+        sortedIndex[title] = IndexInfo::make(data->id,idx,data->edition);
         if (bookFilename) {
           if (strcmp(bookFilename, data->filename) == 0) { bookIndex = newDb->getRecordCount() - 1; }
         }
       }
     } while (db->gotoNext());
 
+    if (!newDb->sync()) return false;
     db->close();
     newDb->close();
 
-    if (remove(BOOKS_DIR_FILE)) {
-      LOG_E("Unable to remove directory DB file.");
+    const std::string live=ReaderPaths::database(), saved=live+".swap";
+    if (rename(live.c_str(),saved.c_str())) return false;
+    if (rename(ReaderPaths::newDatabase(),live.c_str())) {
+      rename(saved.c_str(),live.c_str());
       return false;
     }
-    if (rename(NEW_DIR_FILE, BOOKS_DIR_FILE)) {
-      LOG_E("Unable to rename new directory DB file");
-      return false;
-    }
-    if (!db->open(BOOKS_DIR_FILE)) {
+    if (unlink(saved.c_str())) return false;
+    if (!db->open(ReaderPaths::database())) {
       LOG_E("Inable to open directory DB File.");
       return false;
     }
@@ -587,12 +681,12 @@ auto BooksDir::cleanupDb(char *bookFilename, int16_t &bookIndex) -> bool {
  *       Resizes book covers to match coverDim dimensions while maintaining aspect ratio.
  */
 auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_t &bookIndex,
-                                BooksDir::SortedIndex &tempIndex) -> std::pair<bool, bool> {
+                                BooksDir::SortedIndex &tempIndex, bool showProgress) -> std::pair<bool, bool> {
 
   struct dirent *de = nullptr;
   DIR *          dp           = nullptr;
 
-  LOG_D("Looking at book files in folder {}", BOOKS_FOLDER);
+  LOG_D("Looking at book files in folder {}", ReaderPaths::books());
 
   #if EPUB_INKPLATE_BUILD && (LOG_LOCAL_LEVEL == ESP_LOG_VERBOSE)
     ESP::show_heaps_info();
@@ -602,15 +696,20 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
   bool result          = true;
 
   int  fileCount = 0;
-  dp            = opendir(BOOKS_FOLDER);
+  dp            = opendir(ReaderPaths::books());
+  if (!dp) return { false, false };
+  errno = 0;
   while ((de = readdir(dp))) {
     int16_t size = strlen(de->d_name);
     if ((size > 5) && (strcasecmp(&de->d_name[size - 5], ".epub") == 0) &&
         (tempIndex.find(de->d_name) == tempIndex.end())) {
       fileCount++;
     }
+    errno = 0;
   }
+  const bool counted = errno == 0;
   closedir(dp);
+  if (!counted) return { false, false };
 
   LOG_D("Found {} new book files in the folder.", fileCount);
 
@@ -618,10 +717,38 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
     return { true, false };
   }
 
-  dp = opendir(BOOKS_FOLDER);
+  if (!backupForRefresh()) return {false,false};
+  dp = opendir(ReaderPaths::books());
+  if (!dp) return { false, false };
 
-  auto [pagerPtr, progressDataPtr] =
-    MsgViewer::showProgress("%s Please wait while we retrieve e-books metadata.", theTitle);
+  #if INKPLATE_6PLUS || TOUCH_TRIAL
+  auto lastPaint=std::chrono::steady_clock::time_point{};
+  auto progress=[&](int done,bool final=false) {
+    if (!showProgress) return;
+    auto now=std::chrono::steady_clock::now();
+    if (!final && lastPaint.time_since_epoch().count() && now-lastPaint<std::chrono::seconds(2)) return;
+    lastPaint=now;
+    auto page=Page::Make(appFonts);
+    if (!page) return;
+    page->start(Page::Format{});
+    using namespace ReaderShell;
+    status(*page);
+    text(*page,"Updating Library",24,102,710,20);
+    box(*page,24,136,710,145);
+    text(*page,final?"Writing the index":"Reading book information",43,187,675,13);
+    text(*page,std::to_string(done)+" of "+std::to_string(fileCount)+" EPUBs checked",43,240,675,11);
+    box(*page,24,311,710,11);
+    if (done) rule(*page,24,311,std::max(1,done*710/fileCount),11);
+    text(*page,std::to_string(skipped)+" skipped",24,372,710,10);
+    if (rebuilding) button(*page,"Cancel",24,924,710,78);
+    page->paint();
+  };
+  progress(0);
+  #else
+  PagePtr pagerPtr;
+  MsgViewer::ProgressDataPtr progressDataPtr;
+  if (showProgress) std::tie(pagerPtr,progressDataPtr)=MsgViewer::showProgress("%s",theTitle);
+  #endif
 
   int cptr = 0;
 
@@ -629,11 +756,21 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
 
     // bool first = true;
 
-    while ((de = readdir(dp))) {
+    while (true) {
+      errno = 0;
+      de = readdir(dp);
+      if (!de) {
+        if (errno != 0) result = false;
+        break;
+      }
 
       int16_t size = strlen(de->d_name);
       if ((size > 5) && (strcasecmp(&de->d_name[size - 5], ".epub") == 0)) {
 
+        if (size >= FILENAME_SIZE) {
+          ++skipped;
+          continue;
+        }
         HimemString fname = de->d_name;
 
         // check if ebook file named fname is in the database
@@ -661,7 +798,8 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
 
           LOG_D("New book found: {}", de->d_name);
 
-          fname = BOOKS_FOLDER "/";
+          fname = ReaderPaths::books();
+          fname += '/';
           fname.append(de->d_name);
 
           int32_t     fileSize = 0;
@@ -674,11 +812,13 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
             fileSize = statBuffer.st_size;
           }
 
+          const auto edition = Opds::fileDigest(fname.c_str());
+          if (edition.empty()) { result=false; break; }
           LOG_D("Opening file through the EPub class: {}", fname);
 
           auto epub = EPub::Make();
 
-          if (epub->open(fname)) {
+          if (epub && epub->open(fname)) {
             HimemString filename = epub->getCoverFilename();
 
             PicturePtr  pict;
@@ -695,6 +835,7 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
               pict = PictureFactory::create(defaultCoverDim, defaultCover,
                                             defaultCoverDim.width * defaultCoverDim.height);
             }
+            if (!pict || !pict->getDim().width || !pict->getDim().height) { ++skipped; continue; }
             LOG_D("Picture: width: {} height: {}", pict->getDim().width, pict->getDim().height);
 
             int32_t w = coverDim.width;
@@ -705,10 +846,13 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
               w = pict->getDim().width * coverDim.height / pict->getDim().height;
             }
 
+            w = std::max<int32_t>(1, w);
+            h = std::max<int32_t>(1, h);
             pict->convert_to_4bpp();
             pict->resize(Dim(w, h));
 
-            auto           bookRecordSize    = sizeof(EBookRecord) + w * h;
+            const size_t packedBytes = ((w + 1) / 2) * h;
+            auto           bookRecordSize    = sizeof(EBookRecord) + packedBytes;
             EBookRecordPtr theBook = EBookRecord::Make(bookRecordSize);
 
             if (!theBook) {
@@ -718,8 +862,11 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
             }
 
             memset((void *)theBook.get(), 0, sizeof(EBookRecord));
-            memcpy(theBook->coverBitmap, pict->getBitmap(), w * h);
-
+            if (!pict->getBitmap()) { ++skipped; continue; }
+            memcpy(theBook->coverBitmap,pict->getBitmap(),packedBytes);
+            strlcpy(theBook->edition,edition.c_str(),sizeof(theBook->edition));
+            theBook->coverLimit = coverDim;
+            theBook->coverQuality = uint8_t(screen.getPixelResolution());
             theBook->coverDim = Dim(w, h);
 
             LOG_D("Retrieving metadata");
@@ -742,16 +889,8 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
             }
 
             uint16_t idx = db->getRecordCount() - 1;
-            #if EPUB_INKPLATE_BUILD
-              int8_t      pos        = nvsMgr.getPos(theBook->id);
-              HimemString title = " ";
-              title += theBook->title;
-              title.front() = (pos >= 0) ? 'a' + pos : 'z';
-            #else
-              HimemString title = "z";
-              title += theBook->title;
-            #endif
-            sortedIndex[title] = { .id = theBook->id, .dbIndex = idx };
+            auto title = shelfKey(theBook->title, theBook->filename, theBook->id);
+            sortedIndex[title] = IndexInfo::make(theBook->id,idx,theBook->edition);
 
             if (bookFilename) {
               if (strcmp(bookFilename, theBook->filename) == 0) {
@@ -764,37 +903,44 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
             #if EPUB_INKPLATE_BUILD && (LOG_LOCAL_LEVEL == ESP_LOG_VERBOSE)
               ESP::show_heaps_info();
             #endif
+          } else {
+            ++skipped;
           }
 
-          if (pagerPtr) {
-            ++cptr;
-            if (cptr <= fileCount) {
-              std::tie(pagerPtr, progressDataPtr) = MsgViewer::updateProgress(
-                std::move(pagerPtr), std::move(progressDataPtr), (cptr * 100) / (fileCount + 1),
-                "%d / %d", cptr, fileCount);
+          ++cptr;
+          #if INKPLATE_6PLUS || TOUCH_TRIAL
+          progress(cptr);
+          #if EPUB_INKPLATE_BUILD
+          if (showProgress && rebuilding && eventMgr.someEventWaiting()) {
+            auto event=eventMgr.getEvent();
+            if (event.kind==EventMgr::EventKind::TAP && ReaderShell::designY(event.y)>=924) {
+              result=false;break;
             }
           }
+          #endif
+          #else
+          if (pagerPtr)
+            std::tie(pagerPtr,progressDataPtr)=MsgViewer::updateProgress(
+              std::move(pagerPtr),std::move(progressDataPtr),cptr*100/(fileCount+1),"%d / %d",cptr,fileCount);
+          #endif
         }
       }
     }
 
+    #if INKPLATE_6PLUS || TOUCH_TRIAL
+    if (result) progress(cptr,true);
+    #else
     if (pagerPtr) {
       std::tie(pagerPtr, progressDataPtr) =
         MsgViewer::updateProgress(std::move(pagerPtr), std::move(progressDataPtr), 100,
                                   "Completing... Writing to the SD Card...");
     }
 
+    #endif
     closedir(dp);
   }
 
-  if (someAddedRecord) {
-
-    db->close(); // To ensure that data is well written on SD Card
-    if (!db->open(BOOKS_DIR_FILE)) {
-      LOG_E("Unable to open db file");
-      result = false;
-    }
-  }
+  if (someAddedRecord && !db->sync()) result = false;
 
   return { result, someAddedRecord };
 }
@@ -830,12 +976,62 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
  * @warning May temporarily allocate significant memory for cover images and records.
  *          Calls outOfMemory() via msg_viewer if allocation fails.
  */
-auto BooksDir::refresh(char *bookFilename, int16_t &bookIndex, bool forceInit) -> bool {
+bool BooksDir::backupForRefresh() {
+  if (rebuilding || haveRefreshBackup) return true;
+  const std::string live=ReaderPaths::database(), saved=live+".previous", temp=saved+".tmp";
+  haveRefreshBackup = db->snapshot(temp) && rename(temp.c_str(),saved.c_str()) == 0;
+  return haveRefreshBackup;
+}
+bool BooksDir::restorePublished() {
+  closeDb();
+  sortedIndex.clear();
+  available=false;
+  if (!db->open(ReaderPaths::database()) || !db->gotoFirst()) return false;
+  VersionRecord version{};
+  if (db->getRecordSize()!=sizeof(version) || !db->getRecord(&version,sizeof(version)) ||
+      version.version!=BOOKS_DIR_DB_VERSION || std::strncmp(version.appName,APP_NAME,sizeof(version.appName))) return false;
+  PartialRecord row;
+  while (db->gotoNext()) {
+    const auto idx=db->getCurrentIdx();
+    if (!projection(idx,row)) {sortedIndex.clear(); return false;}
+    sortedIndex[shelfKey(row.title,row.filename,row.id)]=IndexInfo::make(row.id,idx,row.edition);
+  }
+  available=true;
+  return true;
+}
+auto BooksDir::refresh(char *file,int16_t &index,bool forceInit,bool showProgress) -> bool {
+  haveRefreshBackup=false;
+  bool ok=refreshContents(file,index,forceInit,showProgress);
+  if (rebuilding) return ok;
+  const std::string live=ReaderPaths::database(),saved=live+".previous";
+  if (ok && haveRefreshBackup) ok=db->sync() && unlink(saved.c_str())==0;
+  if (!ok) {
+    closeDb();
+    if (!haveRefreshBackup || recoverPreviousIndex(live,saved)) restorePublished();
+    DIR *volume = opendir(ReaderPaths::books());
+    if (volume) closedir(volume);
+    else available = false;
+  }
+  haveRefreshBackup=false;
+  #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+    if (ok) BookController::migrateLegacyShelf();
+  #endif
+  return ok;
+}
+auto BooksDir::refreshContents(char *bookFilename, int16_t &bookIndex, bool forceInit, bool showProgress) -> bool {
   //  First look if existing entries in the database exists as ebook.
   //  Build a list of filenames for next step.
 
   LOG_D("Refreshing database content");
 
+  ++revision;
+  skipped = 0;
+  available = false;
+  bookIndex = -1;
+  // Verify the directory before treating stat failures as removed books.
+  DIR *dir = opendir(ReaderPaths::books());
+  if (!dir) return false;
+  closedir(dir);
   pageLocs.stopControlTask();
   bookController.leave(true); // true -> reset epub
 
@@ -856,7 +1052,7 @@ auto BooksDir::refresh(char *bookFilename, int16_t &bookIndex, bool forceInit) -
 
   } else {
 
-    checkDbContent(bookFilename, bookIndex, tempIndex);
+    if (!checkDbContent(bookFilename, bookIndex, tempIndex)) return false;
   }
 
   if (db->someRecordsWereDeleted()) {
@@ -864,7 +1060,7 @@ auto BooksDir::refresh(char *bookFilename, int16_t &bookIndex, bool forceInit) -
     // Some record have been deleted. We have to recreate a database
     // with the cleaned records
 
-    if (!cleanupDb(bookFilename, bookIndex)) {
+    if (!backupForRefresh() || !cleanupDb(bookFilename, bookIndex)) {
       tempIndex.clear();
       return false;
     }
@@ -872,10 +1068,11 @@ auto BooksDir::refresh(char *bookFilename, int16_t &bookIndex, bool forceInit) -
 
   // Find ebooks that are new since last database refresh
 
-  auto [result, someAddedRecord] = loadNewBooksToDb(theTitle, bookFilename, bookIndex, tempIndex);
+  auto [result, someAddedRecord] = loadNewBooksToDb(theTitle, bookFilename, bookIndex, tempIndex, showProgress);
 
   tempIndex.clear();
 
+  available = result;
   return result;
 }
 

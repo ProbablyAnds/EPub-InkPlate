@@ -1,6 +1,7 @@
 #include "fonts_db.hpp"
 #include <cinttypes>
 #include <fstream>
+#include <strings.h>
 #include <sys/stat.h>
 
 auto FontsDB::getFile(const char *filename, size_t size) -> HimemUniquePtr<char[]> {
@@ -137,7 +138,26 @@ auto FontsDB::replace(int16_t index, const HimemString &name, FaceStyle style,
   }
 }
 
-auto FontsDB::load(uint8_t configFontIndex) -> bool {
+int8_t FontsDB::findFamily(const char *family) const {
+  if (family && *family) {
+    for (uint8_t i=0; i<standardFontCount; ++i)
+      if (strcasecmp(family,fontNames[i].c_str())==0) return i;
+    // The distributed original manifest registers Crimson Pro as "CRIMSON S".
+    if (strcasecmp(family,"Crimson Pro")==0)
+      for(uint8_t i=0;i<standardFontCount;++i)
+        if(strcasecmp(regularFname[i].c_str(),"CrimsonPro-Regular.otf")==0) return i;
+  }
+  return -1;
+}
+int8_t FontsDB::resolveFamily(int8_t legacyIndex,const char *family) const {
+  int8_t named = findFamily(family);
+  if (named>=0) return named;
+  if ((!family || !*family) && legacyIndex>=0 && legacyIndex<standardFontCount) return legacyIndex;
+  int8_t preferred = findFamily("Crimson Pro");
+  return preferred>=0 ? preferred : 0;
+}
+
+auto FontsDB::load(int8_t configFontIndex,const char *family) -> bool {
 
   constexpr static const char *xmlFontsDB = MAIN_FOLDER "/fonts_list.xml";
 
@@ -224,8 +244,7 @@ auto FontsDB::load(uint8_t configFontIndex) -> bool {
 
     standardFontCount = fontCount;
 
-    int8_t fontIndex = configFontIndex;
-    if ((fontIndex < 0) || (fontIndex >= fontCount)) { fontIndex = 0; }
+    int8_t fontIndex = resolveFamily(configFontIndex,family);
 
     HimemString normal     = HimemString(FONTS_FOLDER "/").append(regularFname[fontIndex]);
     HimemString bold       = HimemString(FONTS_FOLDER "/").append(boldFname[fontIndex]);
@@ -247,6 +266,7 @@ auto FontsDB::load(uint8_t configFontIndex) -> bool {
 }
 
 auto FontsDB::adjustDefaultFont(uint8_t fontIndex) -> void {
+  if (fontIndex >= standardFontCount) return;
   if (!isDefaultFont(fontIndex)) {
     HimemString normal     = HimemString(FONTS_FOLDER "/").append(regularFname[fontIndex]);
     HimemString bold       = HimemString(FONTS_FOLDER "/").append(boldFname[fontIndex]);

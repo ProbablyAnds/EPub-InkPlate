@@ -43,6 +43,9 @@ class EventMgr {
 
       #if INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK
         auto retrieveCalibrationValues() -> void;
+        #if INKPLATE_6PLUS && EPUB_INKPLATE_BUILD
+          bool fixtureRawPosition(uint16_t screenX, uint16_t screenY, uint16_t &rawX, uint16_t &rawY) const;
+        #endif
       #endif
     #endif
 
@@ -52,13 +55,13 @@ class EventMgr {
     #if INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK || TOUCH_TRIAL || TOUCH_MENU
       enum class EventKind {
         NONE,         TAP,     HOLD,          SWIPE_LEFT, SWIPE_RIGHT, PINCH_ENLARGE,
-        PINCH_REDUCE, RELEASE, WAKEUP_BUTTON,
+        PINCH_REDUCE, RELEASE, WAKEUP_BUTTON, SLIDER_DOWN, SLIDER_MOVE, SLIDER_UP, SLIDER_CANCEL,
         #if EPUB_LINUX_BUILD
           NEXT, PREV, DBL_NEXT, DBL_PREV, SELECT,  DBL_SELECT
         #endif
       };
 
-      static const char *eventStr[9];
+      static const char *eventStr[13];
 
       struct Event {
         EventKind kind;
@@ -95,6 +98,18 @@ class EventMgr {
     ~EventMgr() = default;
 
     auto setup() -> bool;
+    #if INKPLATE_6PLUS && EPUB_INKPLATE_BUILD
+      struct FixtureStats { uint32_t rawPackets, taps, lightSleeps, lightWakes; };
+      struct SensorProbe { uint32_t checkedAxes, irqAxes, stackFree; };
+      bool probeFixtureSensor(SensorProbe &observed);
+      bool verifyFixtureGestures();
+      uint32_t touchTaskStackMargin() const;
+      FixtureStats fixtureStats() const;
+      void parkTouch();
+      bool injectFixtureTap(uint16_t screenX, uint16_t screenY);
+      bool armFixtureLightWake(uint32_t ms);
+      void wakeFixtureDispatcher();
+    #endif
 
     auto loop() -> void;
 

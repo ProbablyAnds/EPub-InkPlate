@@ -3,8 +3,10 @@
 // MIT License. Look at file licenses.txt for details.
 
 #pragma once
+#include "models/edition_state.hpp"
 
 #include "global.hpp"
+#include "screen.hpp"
 #include "himem.hpp"
 
 #include "himem.hpp"
@@ -65,7 +67,9 @@ class EPub {
       int8_t useFontsInBook;
       int8_t font;
       int8_t columnCount;
+      int8_t margin;
       Dim screenDim;
+      char edition[65]; ///< Verified book bytes for which these locations were computed.
     };
     #pragma pack(pop)
 
@@ -94,6 +98,8 @@ class EPub {
     ItemInfo currentItemInfo{};
     std::unique_ptr<BookParams> bookParams{ nullptr };
     BookFormatParams bookFormatParams{};
+    std::string editionDigest, editionFont;
+    ReadingStyle editionOverrides;
 
     Fonts fonts; ///< Fonts loaded from the e-book. They are used in priority to the default
                  ///< application fonts when the "use fonts in book" option is enabled. They are
@@ -157,6 +163,21 @@ class EPub {
     auto clearItemData(ItemInfo &item) -> void;
     auto openParams(const HimemString &epubFilename) -> bool;
     auto retrieveBookFormatParams() -> void;
+    static int8_t resolvedDefaultFont(int8_t legacyIndex);
+    void bindEdition(const std::string &digest, const ReadingStyle &overrides,
+                     const std::string &family) {
+      editionDigest = digest;
+      editionOverrides = overrides;
+      editionFont = family;
+    }
+    const std::string &getEditionDigest() const { return editionDigest; }
+    const ReadingStyle &getEditionOverrides() const { return editionOverrides; }
+    const std::string &getEditionFont() const { return editionFont; }
+    uint16_t horizontalInset() const {
+      constexpr int percents[]{4,5,8};
+      int selected = bookFormatParams.margin >= 0 && bookFormatParams.margin <= 2 ? bookFormatParams.margin : 1;
+      return (Screen::getWidth() * percents[selected] + 50) / 100;
+    }
     auto decrypt(void *buffer, const uint32_t size, ObfuscationType obfType) -> void;
 
     [[nodiscard]] inline auto getLineHeightFactor() const -> float {

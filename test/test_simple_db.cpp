@@ -230,6 +230,16 @@ static void testDelete() {
   db->setDeleted();
   SDB_CHECK(db->someRecordsWereDeleted(), "someRecordsWereDeleted() true after setDeleted");
 
+  const std::string backup = std::string(TMP_DB)+".snapshot";
+  SDB_CHECK(db->snapshot(backup),"copy the published index through its open handle");
+  SDB_CHECK(db->getCurrentIdx()==1 && db->getRecordSize()==0 && db->someRecordsWereDeleted(),
+            "snapshot preserves cursor and pending deletion");
+  auto saved=SimpleDB::Make();
+  SDB_CHECK(saved->open(backup.c_str()) && saved->getRecordCount()==4 &&
+            !saved->someRecordsWereDeleted(),"snapshot retains the previous published records");
+  saved->close();
+  remove(backup.c_str());
+
   // gotoFirst / gotoNext must skip deleted records.
   db->gotoFirst();
   SDB_CHECK(db->getCurrentIdx() == 0, "first valid record is index 0");

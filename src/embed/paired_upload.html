@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Local book transfer</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; background: white; color: #171717; font: 14px/1.55 system-ui, sans-serif }
+main { width: 100%; padding: 14px; border: 1px solid #aaa }
+h1 { margin: 0 0 12px; font-size: 19px }
+p { margin: 12px 0 }
+input, button, .choose { font: inherit; color: inherit; background: white; border: 1px solid #777; border-radius: 0; padding: 8px 11px }
+button, .choose { cursor: pointer }
+button:disabled { opacity: .55; cursor: default }
+.primary { color: white; background: #171717 }
+input[type=text] { max-width: 100%; width: 220px }
+form, .actions { display: flex; gap: 4px; align-items: center; flex-wrap: wrap }
+table { border-collapse: collapse; width: 100%; font-size: 13px; text-align: left }
+th, td { padding: 10px 9px; border-bottom: 1px solid #ddd; vertical-align: top }
+th { background: #f5f5f5 }
+td:first-child { overflow-wrap: anywhere }
+ul { list-style: none; padding: 0; margin: 12px 0 }
+li { margin: 0 0 12px; overflow-wrap: anywhere }
+li strong, li span { display: block }
+.hint, #notice { color: #505050; font-size: 13px }
+#notice:empty, [hidden] { display: none !important }
+progress { appearance: none; display: block; width: 100%; height: 8px; border: 0; color: #222; background: #ddd }
+progress::-webkit-progress-bar { background: #ddd } progress::-webkit-progress-value { background: #222 } progress::-moz-progress-bar { background: #222 }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; clip-path: inset(50%); overflow: hidden }
+input:focus-visible, button:focus-visible, .choose:focus-within { outline: 2px solid #171717; outline-offset: 2px }
+@media (max-width: 480px) { th, td { padding: 8px 5px } input[type=text] { max-width: calc(100% - 66px) } }
+</style>
+<main>
+<section id="pair"><h1>Pair with reader</h1><p>Enter the six-digit code displayed on the reader.</p>
+<form id="pairForm"><label class="visually-hidden" for="code">Pairing code</label><input id="code" type="text" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" placeholder="Pairing code" required><button>Pair</button></form></section>
+<section id="select" hidden><h1>Select EPUBs</h1><p id="capacity"></p>
+<table><thead><tr><th scope="col">File</th><th scope="col">Size</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody id="selection"></tbody></table>
+<div class="actions"><label class="choose">Add EPUBs<input class="visually-hidden" id="files" type="file" accept=".epub,application/epub+zip" multiple></label><button id="start" class="primary">Start upload</button><button class="end">End session</button></div></section>
+<section id="send" hidden><h1>Sending books</h1><p id="current"></p><progress id="progress" value="0" max="1" aria-label="Upload progress"></progress><p id="phase" aria-live="polite"></p><p id="next"></p><button id="cancel">Cancel</button><p class="hint">The reader checks and indexes each EPUB before confirming it.</p></section>
+<section id="result" hidden><h1>Upload receipt</h1><ul id="receipts"></ul><div class="actions"><label class="choose" id="reselectLabel" hidden>Choose interrupted EPUBs<input class="visually-hidden" type="file" id="reselect" multiple accept=".epub,application/epub+zip"></label><button id="retry">Retry failed</button><button class="end">Done / end session</button><button id="more">Add EPUBs</button></div></section>
+<section id="closed" hidden><h1>Session ended</h1><p>Start a new browser transfer on the reader to send more books.</p></section>
+<p id="notice" role="status"></p></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), limit=25*1024*1024;
+let token=sessionStorage.getItem('readerPair')||'', available=0, active=null, cancelled=false, queue=[];
+const stateLabels={added:'Added to Library',duplicate:'Already in Library','index-pending':'Saved. Library index pending.'};
+function panel(id){for(const key of ['pair','select','send','result','closed'])$(key).hidden=id!==key;}
+function notice(text){$('notice').textContent=text;}
+function requestId(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');}
+function sizeLabel(bytes){
+ const units=['B','KiB','MiB','GiB']; let value=bytes, index=0;
+ while(value>=1024 && index<units.length-1){value/=1024;index++;}
+ return (index ? value.toFixed(1) : value.toString())+' '+units[index];
+}
+function remember() {
+  sessionStorage.setItem('readerFiles',JSON.stringify(queue.map(({id,name,size,state})=>({id,name,size,state}))));
+  // A closed tab loses its token. Only unguessable receipt IDs can outlive it;
+  // a new reader session and fresh pairing are required to query those IDs.
+  try { localStorage.setItem('readerReceiptIds',JSON.stringify(queue.slice(-200).map(item=>item.id))); } catch {}
+}
+function forget(completed=true) {
+  token='';sessionStorage.removeItem('readerPair');
+  if(completed){sessionStorage.removeItem('readerFiles');try{localStorage.removeItem('readerReceiptIds');}catch{}}
+}
+async function api(path,method='GET',body=null,id=''){
+ const headers={};if(token)headers.Authorization='Bearer '+token;if(id)headers['X-Request-ID']=id;
+ const res=await fetch(path,{method,body,headers,cache:'no-store',credentials:'omit'});const value=await res.json();
+ if(!res.ok)throw Object.assign(new Error(value.error||'Reader unavailable.'),{status:res.status});return value;
+}
+function entries(id, items, withRemove) {
+  const list = $(id);
+  list.replaceChildren();
+  for (const item of items) {
+    if (withRemove) {
+      const row = list.insertRow();
+      row.insertCell().textContent = item.name;
+      row.insertCell().textContent = sizeLabel(item.size);
+      const remove = document.createElement('button');
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', 'Remove ' + item.name);
+      remove.onclick = () => { queue = queue.filter(x => x !== item); selection(); };
+      row.insertCell().append(remove);
+    } else {
+      const receipt = document.createElement('li');
+      const name = document.createElement('strong'), state = document.createElement('span');
+      name.textContent = item.name;
+      state.textContent = stateLabels[item.state] || item.error || item.state;
+      receipt.append(name, state);
+      list.append(receipt);
+    }
+  }
+}
+function selection(){entries('selection',queue,true);const total=queue.reduce((n,x)=>n+x.size,0);$('start').disabled=!queue.length||total>available||queue.some(x=>!x.file);
+ notice(total>available?'Selected files exceed available card space.':'');remember();}
+async function selectPanel(){const info=await api('/status');available=info.available;$('capacity').textContent='25 MiB per file · '+sizeLabel(available)+' available';panel('select');selection();}
+async function committed(item){try{const r=await api('/status','GET',null,item.id);if(stateLabels[r.state]&&/^[0-9a-f]{64}$/.test(r.digest))return r.state;}
+ catch(e){if(e.status!==404)throw e;}return '';}
+function sendFile(item){return new Promise((resolve,reject)=>{
+ const xhr=new XMLHttpRequest();active=xhr;xhr.open('POST','/intake');xhr.setRequestHeader('Authorization','Bearer '+token);
+ xhr.setRequestHeader('Content-Type','application/epub+zip');xhr.setRequestHeader('X-Request-ID',item.id);
+ xhr.upload.onprogress=e=>{if(e.lengthComputable){$('progress').max=e.total;$('progress').value=e.loaded;$('phase').textContent=sizeLabel(e.loaded)+' / '+sizeLabel(e.total)+' sent';}};
+ xhr.upload.onload=()=>{$('phase').textContent='Bytes sent. Reader is checking the EPUB and Library index.';};
+ xhr.onload=()=>{try{const r=JSON.parse(xhr.responseText);if(xhr.status===200&&stateLabels[r.state]&&/^[0-9a-f]{64}$/.test(r.digest))resolve(r.state);else reject(new Error(r.error||'Transfer failed.'));}catch(e){reject(e);}};
+ xhr.onabort=()=>reject(new Error('Cancelled.'));xhr.onerror=()=>reject(new Error('Connection interrupted.'));xhr.send(item.file);
+ });}
+function results() {
+  panel('result');
+  entries('receipts',queue,false);
+  $('reselectLabel').hidden=!queue.some(x=>x.state==='failed'&&!x.file);
+  $('retry').disabled=!queue.some(x=>(x.state==='failed'&&x.file)||x.state==='index-pending');
+  remember();
+}
+async function restoreSelection() {
+  queue=JSON.parse(sessionStorage.getItem('readerFiles')||'[]');
+  if(!Array.isArray(queue)||!queue.length){
+    let ids=[];queue=[];
+    try{ids=JSON.parse(localStorage.getItem('readerReceiptIds')||'[]');}catch{}
+    if(Array.isArray(ids))for(const id of ids.slice(-200)){
+      if(typeof id!=='string'||!/^[0-9a-f]{32}$/.test(id))continue;
+      const state=await committed({id});
+      if(state)queue.push({id,name:'Previous transfer '+(queue.length+1),size:0,state});
+    }
+    if(queue.length){results();notice('Reader receipts recovered. Select any incomplete EPUBs again.');return;}
+    await selectPanel();return;
+  }
+  for(const item of queue) {
+    item.state=await committed(item)||'failed';
+    if(item.state==='failed')item.error='Choose this EPUB again to retry from the beginning.';
+  }
+  results();
+}
+$('reselect').onchange=async () => {
+  const files=Array.from($('reselect').files);$('reselect').value='';
+  for(const file of files) {
+    const item=queue.find(x=>x.state==='failed'&&!x.file&&x.name===file.name&&x.size===file.size);
+    if (!item) { notice('Choose the interrupted EPUB of the same name and size.'); continue; }
+    try {
+      const state=await committed(item);
+      if(state) item.state=state;
+      else { item.file=file; item.id=requestId(); item.error='Ready to retry from the beginning.'; }
+    } catch(e) { notice(e.message); }
+  }
+  results();
+};
+async function run(){panel('send');notice('');cancelled=false;
+ for(let i=0;i<queue.length;i++){const item=queue[i];if(item.state==='added'||item.state==='duplicate')continue;
+ if(cancelled){item.state='failed';item.error='Cancelled.';continue;}
+ $('current').textContent=item.name;$('next').textContent=i+1<queue.length?'Next: '+queue[i+1].name:'Last book';$('progress').value=0;$('phase').textContent='Checking for an existing receipt.';
+ try{let state=await committed(item);if(!state){if(!item.file)throw new Error('Select this EPUB again to retry.');$('phase').textContent='Sending EPUB';state=await sendFile(item);}item.state=state;}
+ catch(e){try{item.state=await committed(item)||'failed';}catch{item.state='failed';}item.error=e.message;}
+ finally{active=null;remember();}
+ }results();}
+$('pairForm').onsubmit=async e=>{e.preventDefault();try{const response=await api('/pair','POST',$('code').value);token=response.token;sessionStorage.setItem('readerPair',token);$('code').value='';notice('');await restoreSelection();}catch(e){notice(e.message);}};
+$('files').onchange=()=>{const rejected=[];for(const file of $('files').files){if(!file.name.toLowerCase().endsWith('.epub')||!file.size||file.size>limit){rejected.push(file.name);continue;}queue.push({id:requestId(),file,name:file.name,size:file.size,state:'pending'});}
+ $('files').value='';selection();if(rejected.length)notice('Choose an EPUB between 1 byte and 25 MiB: '+rejected.join(', '));};
+$('start').onclick=run;$('retry').onclick=run;$('cancel').onclick=()=>{cancelled=true;if(active)active.abort();};
+$('more').onclick=()=>{queue=[];selectPanel().catch(e=>notice(e.message));};
+for(const b of document.querySelectorAll('.end'))b.onclick=async()=>{try{await api('/end','POST','');forget();panel('closed');notice('');}catch(e){notice(e.message);}};
+(async()=>{
+  if(!token)return;
+  try{await api('/status');await restoreSelection();}
+  catch{forget(false);panel('pair');notice('Pair again using the current code on the reader.');}
+})();
+</script></html>

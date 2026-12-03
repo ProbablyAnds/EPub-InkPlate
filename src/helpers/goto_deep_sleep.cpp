@@ -3,6 +3,7 @@
   #include "goto_deep_sleep.hpp"
 
   #include "screen.hpp"
+  #include "reader_trace.hpp"
 
   #include "controllers/app_controller.hpp"
   #include "controllers/event_mgr.hpp"
@@ -24,7 +25,48 @@
     #endif
   #endif
 
+  #if INKPLATE_6PLUS
+  #include "controllers/book_controller.hpp"
+  #include "controllers/web_server.hpp"
+  #include "controllers/wifi.hpp"
+  #include "models/card_writer.hpp"
+  #include "helpers/reader_selftest.hpp"
+  #include "reader_health.hpp"
+  #include "config.hpp"
+  #include "reader_paths.hpp"
+  bool prepareReaderShutdown(bool sleep) {
+    // Stop admitting uploads first. The server waits for its admitted request.
+    stopWebServer();
+    if (CardWriter::busy()) return false;
+    pageLocs.stopControlTask();
+    if (eventMgr.stayingOn()) return false;
+    if (!bookController.checkpoint()) { ReaderHealth::record(ReaderHealth::Fault::ReadPosition); return false; }
+    if (config.isModified() && !config.save()) return false;
+    int8_t image=0;
+    config.get(Config::Ident::SLEEP_IMAGE,&image);
+    if (sleep) {
+      screen.forceFullUpdate();
+      if (!(image==1 || image==2) || !bookController.paintSleep(image==1)) {
+        screen.clear();
+        screen.update();
+      }
+    }
+    wifi.stop();
+    appController.goingToDeepSleep();
+    return true;
+  }
+  #endif
+
   void gotoDeepSleep(int8_t timeOutDuration) {
+    #if INKPLATE_6PLUS
+    ReaderTrace::mark(ReaderTrace::Point::Sleep, timeOutDuration);
+    if (prepareReaderShutdown(true)) {
+      ReaderSelfTest::idleShutdownPrepared(timeOutDuration);
+      inkplate_platform.deep_sleep(INT_PIN, LEVEL);
+    }
+    else MsgViewer::show(MsgViewer::MsgType::ALERT, false, true, "Sleep postponed",
+                         "Finish the current task and check that your reading position was saved.");
+    #else
     if (eventMgr.stayingOn()) {
       screen.forceFullUpdate();
       MsgViewer::show(MsgViewer::MsgType::INFO, false, true, "Waiting for Power OFF",
@@ -58,6 +100,7 @@
     ESP::delay(5000);
 
     inkplate_platform.deep_sleep(INT_PIN, LEVEL);
+    #endif
   }
 
 #endif

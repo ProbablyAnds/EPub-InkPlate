@@ -64,7 +64,8 @@ public:
 
   struct VersionRecord {
     uint16_t version;
-    char appName[32];
+    char appName[32]{};
+    char edition[65]{};
     VersionRecord() {
       version = 0;
       memset(appName, 0, 32);
@@ -72,7 +73,8 @@ public:
   };
   #pragma pack(pop)
 
-  using Infos   = HimemMap<std::pair<int16_t, std::string>, uint16_t>;
+  using Fragment = std::pair<int16_t,std::string>;
+  using Infos = std::multimap<Fragment,uint16_t,std::less<Fragment>,PsramAllocator<std::pair<const Fragment,uint16_t>>>;
   using Entries = HimemVector<EntryRecord>;
 
   const Entries &getEntries() { return entries; }
@@ -101,7 +103,7 @@ public:
    *
    * @return True if saving was successfull.
    */
-  auto save(HimemString epubFilename) -> bool;
+  auto save(HimemString epubFilename, std::string_view digest = {}) -> bool;
 
   /**
    * @brief Load table of content from ePub file.
@@ -139,12 +141,12 @@ public:
   auto set(std::string &id, int32_t currentOffset) -> void;
   auto set(int32_t currentOffset) -> void;
 
-  static auto exists(const HimemString &epubFilename) -> bool;
+  static auto exists(const HimemString &epubFilename, std::string_view digest = {}) -> bool;
 
 private:
   static constexpr char const *TAG      = "TOC";
   static constexpr char const *TOC_NAME = "EPUB_INKPLATE_TOC";
-  static const uint16_t TOC_DB_VERSION  = 1;
+  static const uint16_t TOC_DB_VERSION  = 2;
 
   Entries entries;
   Infos infos;
@@ -155,7 +157,7 @@ private:
   HimemUniquePtr<char[]> charBuffer{nullptr};
   size_t charBufferSize{0};
 
-  const pugi::xml_document *opf{nullptr};
+  EPub *document{nullptr};
 
   volatile bool ready{false}; // true if the table of content has been populated
   bool compacted{false};
@@ -163,7 +165,9 @@ private:
   bool someIds{false};
 
   auto clean() -> void;
-  auto cleanFilename(char *fname) -> void;
+  std::string navFilename;
+  void addTarget(const std::string &label, std::string_view href, uint8_t level);
+  void navList(pugi::xml_node list, uint8_t level);
   auto buildFilename(EPubPtr &epub) -> HimemString;
   auto doNavPoints(pugi::xml_node &node, uint8_t level) -> bool;
 

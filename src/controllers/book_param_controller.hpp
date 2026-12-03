@@ -19,6 +19,11 @@ private:
   bool bookParamsFormIsShown{false};
   bool waitForKeyAfterWifi{false};
   bool deleteCurrentBook{false};
+  #if INKPLATE_6PLUS || TOUCH_TRIAL
+  bool moreActions{false}, dismissNotice{false};
+  void showReadingActions();
+  void readingAction(const EventMgr::Event &event);
+  #endif
 
   EPubPtr epub{nullptr};
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "global.hpp"
+#include <functional>
 
 #if DATE_TIME_RTC
 
@@ -37,13 +38,13 @@
                        // time-stamp seconds.
       uint32_t txTm_f; // 32 bits. Transmit time-stamp fraction of a second.
 
-    } ntpPacket; // Total: 384 bits or 48 bytes.
+    }; // Total: 384 bits or 48 bytes.
     #pragma pack(pop)
 
-    auto error(const char *msg) -> bool;
+
 
   public:
-    auto getAndSetTime() -> bool;
+    auto getAndSetTime(const std::function<bool()> &cancel = {}) -> bool;
 
     NTP()  = default;
     ~NTP() = default;

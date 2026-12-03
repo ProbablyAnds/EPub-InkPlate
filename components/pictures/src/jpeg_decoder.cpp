@@ -26,7 +26,7 @@ auto JPegDecoder::setMaxOutputSize(int32_t iMaxMCUs) -> void {
 // Memory initialization
 //
 auto JPegDecoder::openRAM(uint8_t *pData, int32_t iDataSize, JPegDrawCallback pfnDraw) -> int32_t {
-  image                = JPegImage{};
+  resetImage();
   image.ucMemType      = JPegMemType::RAM;
   image.pfnRead        = &JPegImage::readRAM;
   image.pfnSeek        = &JPegImage::seekMem;
@@ -41,7 +41,7 @@ auto JPegDecoder::openRAM(uint8_t *pData, int32_t iDataSize, JPegDrawCallback pf
 
 auto JPegDecoder::openFLASH(const uint8_t *pData, int32_t iDataSize, JPegDrawCallback pfnDraw)
     -> int32_t {
-  image                = JPegImage{};
+  resetImage();
   image.ucMemType      = JPegMemType::FLASH;
   image.pfnRead        = &JPegImage::readFLASH;
   image.pfnSeek        = &JPegImage::seekMem;
@@ -55,7 +55,7 @@ auto JPegDecoder::openFLASH(const uint8_t *pData, int32_t iDataSize, JPegDrawCal
 }
 
 auto JPegDecoder::open(const char *szFilename, JPegDrawCallback pfnDraw) -> int32_t {
-  image                  = JPegImage{};
+  resetImage();
   image.pfnRead          = &JPegImage::readFile;
   image.pfnClose         = &JPegImage::closeFile;
   image.pfnSeek          = &JPegImage::seekFile;
@@ -72,7 +72,7 @@ auto JPegDecoder::open(const char *szFilename, JPegDrawCallback pfnDraw) -> int3
 auto JPegDecoder::open(const char *szFilename, JPegOpenCallback pfnOpen, JPegCloseCallback pfnClose,
                        JPegReadCallback pfnRead, JPegSeekCallback pfnSeek, JPegDrawCallback pfnDraw)
     -> int32_t {
-  image                  = JPegImage{};
+  resetImage();
   image.pfnRead          = pfnRead;
   image.pfnSeek          = pfnSeek;
   image.pfnDraw          = pfnDraw;
@@ -90,7 +90,7 @@ auto JPegDecoder::open(const char *szFilename, JPegOpenCallback pfnOpen, JPegClo
 auto JPegDecoder::open(void *fHandle, int32_t iDataSize, JPegCloseCallback pfnClose,
                        JPegReadCallback pfnRead, JPegSeekCallback pfnSeek, JPegDrawCallback pfnDraw)
     -> int32_t {
-  image                  = JPegImage{};
+  resetImage();
   image.pfnRead          = pfnRead;
   image.pfnSeek          = pfnSeek;
   image.pfnDraw          = pfnDraw;

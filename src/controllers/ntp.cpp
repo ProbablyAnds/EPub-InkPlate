@@ -1,122 +1,71 @@
 #if DATE_TIME_RTC
+#define __NTP__ 1
+#include "controllers/ntp.hpp"
+#if EPUB_INKPLATE_BUILD
+#include "config.hpp"
+#include "controllers/clock.hpp"
+#include "controllers/wifi.hpp"
+#include "esp_random.h"
+#include "lwip/sockets.h"
+#include <lwip/netdb.h>
+#endif
 
-  #define __NTP__ 1
-  #include "controllers/ntp.hpp"
-
-  #if EPUB_INKPLATE_BUILD
-    #include "config.hpp"
-    #include "controllers/clock.hpp"
-    #include "controllers/wifi.hpp"
-
-    #include "lwip/sockets.h"
-    #include <lwip/netdb.h>
-  #endif
-
-  auto NTP::error(const char *msg) -> bool {
-    LOG_E("{}", msg);
-
-    #if EPUB_INKPLATE_BUILD
-      wifi.stop();
-    #endif
-
-    return false;
-  }
-
-  auto NTP::getAndSetTime() -> bool {
-    #if EPUB_INKPLATE_BUILD
-
-      int                sockfd;
-
-      constexpr uint16_t NTP_PORT            = 123;
-      constexpr uint64_t NTP_TIMESTAMP_DELTA = 2208988800ull;
-
-      NTPPacket          packet;
-
-      HimemString        hostName;
-
-      config.get(Config::Ident::NTP_SERVER, hostName);
-
-      memset(&packet, 0, sizeof(NTPPacket));
-      packet.li_vn_mode = 0b00011011; // li = 0, vn = 3, mode = 3
-
-      if (wifi.startSta()) {
-
-        // Create a UDP socket, convert the host-name to an IP address, set the port number,
-        // connect to the server, send the packet, and then read in the return packet.
-
-        struct sockaddr_in serverAddr; // Server address data structure.
-        struct hostent *   server;     // Server data structure.
-
-        sockfd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP); // Create a UDP socket.
-
-        if (sockfd < 0) { return error("ERROR opening socket"); }
-
-        server = gethostbyname(hostName.c_str()); // Convert URL to IP.
-
-        if (server == NULL) { return error("ERROR, no such host"); }
-
-        // Zero out the server address structure.
-
-        bzero((char *)&serverAddr, sizeof(serverAddr));
-
-        serverAddr.sin_family = AF_INET;
-
-        // Copy the server's IP address to the server address structure.
-
-        bcopy((char *)server->h_addr, (char *)&serverAddr.sin_addr.s_addr, server->h_length);
-
-        // Convert the port number integer to network big-endian style and save it to the server
-        // address structure.
-
-        serverAddr.sin_port = htons(NTP_PORT);
-
-        // Call up the server using its IP address and port number.
-
-        if (connect(sockfd, (struct sockaddr *)&serverAddr, sizeof(serverAddr)) < 0) {
-          return error("ERROR connecting");
-        }
-
-        // Send it the NTP packet it wants. If n == -1, it failed.
-
-        if (write(sockfd, (char *)&packet, sizeof(ntpPacket)) < 0) {
-          return error("ERROR writing to socket");
-        }
-
-        // Wait and receive the packet back from the server. If n == -1, it failed.
-
-        if (read(sockfd, (char *)&packet, sizeof(ntpPacket)) < 0) {
-          return error("ERROR reading from socket");
-        }
-
+bool NTP::getAndSetTime(const std::function<bool()> &cancel) {
+#if EPUB_INKPLATE_BUILD
+  const bool owned = !wifi.running();
+  struct Close {
+    bool radio;
+    int fd = -1;
+    ~Close() {
+      if (fd >= 0)
+        close(fd);
+      if (radio)
         wifi.stop();
-
-        // These two fields contain the time-stamp seconds as the packet left the NTP server.
-        // The number of seconds correspond to the seconds passed since 1900.
-        // ntohl() converts the bit/byte order from the network's to host's "endianness".
-
-        packet.txTm_s = ntohl(packet.txTm_s); // Time-stamp seconds.
-        packet.txTm_f = ntohl(packet.txTm_f); // Time-stamp fraction of a second.
-
-        // Extract the 32 bits that represent the time-stamp seconds (since NTP epoch) from when the
-        // packet left the server. Subtract 70 years worth of seconds from the seconds since 1900.
-        // This leaves the seconds since the UNIX epoch of 1970.
-        // (1900)------------------(1970)**************************************(Time Packet Left the
-        // Server)
-
-        time_t time = (time_t)(packet.txTm_s - NTP_TIMESTAMP_DELTA);
-
-        // Print the time we got from the server, accounting for local timezone and conversion from
-        // UTC time.
-
-        LOG_I("Time: {}", ctime((const time_t *)&time));
-
-        Clock::setDateTime(time);
-      } else {
-        return false;
-      }
-    #endif
-
-    return true;
+    }
+  } session{owned};
+  if (!wifi.connected() && (!owned || !wifi.startSta(cancel)))
+    return false;
+  HimemString host;
+  config.get(Config::Ident::NTP_SERVER, host);
+  if (host.empty() || (cancel && cancel()))
+    return false;
+  addrinfo hints{}, *answer = nullptr;
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_DGRAM;
+  if (getaddrinfo(host.c_str(), "123", &hints, &answer) || !answer)
+    return false;
+  session.fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  bool connected = session.fd >= 0 &&
+                   !connect(session.fd, answer->ai_addr, answer->ai_addrlen);
+  freeaddrinfo(answer);
+  if (!connected || (cancel && cancel()))
+    return false;
+  timeval timeout{0, 250000};
+  if (setsockopt(session.fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                 sizeof(timeout)))
+    return false;
+  NTPPacket request{}, reply{};
+  request.li_vn_mode = 0x23;
+  request.txTm_s = esp_random();
+  request.txTm_f = esp_random();
+  if (send(session.fd, &request, sizeof(request), 0) != sizeof(request))
+    return false;
+  for (int i = 0; i < 20 && !(cancel && cancel()); ++i) {
+    ssize_t received = recv(session.fd, &reply, sizeof(reply), 0);
+    if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+      continue;
+    if (received != sizeof(reply) || (reply.li_vn_mode & 7) != 4 ||
+        (reply.li_vn_mode >> 6) == 3 || ((reply.li_vn_mode >> 3) & 7) < 3 ||
+        reply.stratum == 0 || reply.stratum > 15 ||
+        reply.origTm_s != request.txTm_s || reply.origTm_f != request.txTm_f)
+      return false;
+    int64_t unixTime = int64_t(ntohl(reply.txTm_s)) - 2208988800LL;
+    if (unixTime < 0)
+      unixTime += 1LL << 32;
+    return !(cancel && cancel()) &&
+           Clock::setDateTime(static_cast<time_t>(unixTime));
   }
-
+#endif
+  return false;
+}
 #endif

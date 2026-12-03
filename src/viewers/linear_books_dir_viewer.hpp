@@ -20,8 +20,12 @@ class LinearBooksDirViewer : public BooksDirViewer {
     static const int16_t AUTHOR_FONT           = SYSTEM_ITALIC_FONT_INDEX;
     static const int16_t TITLE_FONT_SIZE       = 11;
     static const int16_t AUTHOR_FONT_SIZE      = 9;
-    static const int16_t FIRST_ENTRY_YPOS      = 5;
+    #if INKPLATE_6PLUS || TOUCH_TRIAL
+    static constexpr int16_t SPACE_BETWEEN_ENTRIES = 24;
+    #else
+    static constexpr int16_t FIRST_ENTRY_YPOS = 5;
     static const int16_t SPACE_BETWEEN_ENTRIES = 6;
+    #endif
     static const int16_t MAX_TITLE_SIZE        = 85;
 
     int16_t currentItemIdx{ -1 };
@@ -61,7 +65,8 @@ class LinearBooksDirViewer : public BooksDirViewer {
     auto prevColumn() -> int16_t;
 
     auto getIndexAt(uint16_t x, uint16_t y) -> int16_t {
-      int16_t idx = (y - FIRST_ENTRY_YPOS) / (BooksDir::coverDim.height + SPACE_BETWEEN_ENTRIES);
+      if (y < topYPos) return -1;
+      int16_t idx = (y - topYPos) / (BooksDir::coverDim.height + SPACE_BETWEEN_ENTRIES);
       return (idx >= booksPerPage) ? -1 : (currentPageNbr * booksPerPage) + idx;
     }
 };

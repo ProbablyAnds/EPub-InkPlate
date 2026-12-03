@@ -43,7 +43,14 @@ public:
    * selection of the last controller in charge before the current one.
    */
   enum class Ctrl {
-    NONE, DIR, PARAM, BOOK, OPTION, TOC, LAST
+    NONE, DIR, PARAM, BOOK, OPTION, TOC,
+#if INKPLATE_6PLUS && EPUB_INKPLATE_BUILD
+    CATALOG,
+#endif
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+    SYSTEM, SETTINGS,
+#endif
+    LAST
   };
 
   AppController();
@@ -86,6 +93,8 @@ public:
    */
   auto inputEvent(const EventMgr::Event &event) -> void;
 
+  auto current() const -> Ctrl { return currentCtrl; }
+  auto finishTransitions() -> void { while (nextCtrl != Ctrl::NONE) launch(); }
   auto goingToDeepSleep() -> void;
   auto launch() -> void;
 

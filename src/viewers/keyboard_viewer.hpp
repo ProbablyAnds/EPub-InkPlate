@@ -1,67 +1,44 @@
 // Copyright (c) 2020 Guy Turcotte
-//
 // MIT License. Look at file licenses.txt for details.
-
-// Not ready yet... not sure it will be used in the future...
-#if 0
 #pragma once
-#include "global.hpp"
 
-#include "screen.hpp"
-#include "viewers/page.hpp"
+#include "controllers/event_mgr.hpp"
+#include <string>
 
-/**
- * @brief Message presentation class
- * 
- * This class supply a screen keyboard to be used with a touch screen.
- * 
- */
-class KeyboardViewer
-{
-  private:
-    static constexpr char const * TAG = "KeyboardViewer";
-    Page::Format fmt;
-    
-    enum class KBType : int8_t { ALFA, ALFA_SHIFTED, NUMBERS, SPECIAL };
-
-    KBType         current_kb_type;
-    uint16_t       width;
-    const uint16_t HEIGHT = 240;
-
-    static constexpr char const * alfa_line_1_low = "qwertyuiop" ;
-    static constexpr char const * alfa_line_2_low = "asdfghjkl"  ;
-    static constexpr char const * alfa_line_3_low = "\1zxcvbnm\b"; // \1 == 'shift', \b == 'backspace'
-    static constexpr char const * alfa_line_4     = "\2 \r"      ; // \2 == '123', ' ' == 'space', \r == 'return'
-
-    static constexpr char const * alfa_line_1_upp = "QWERTYUIOP" ;
-    static constexpr char const * alfa_line_2_upp = "ASDFGHJKL"  ;
-    static constexpr char const * alfa_line_3_upp = "\1ZXCVBNM\b"; // \1 == 'shift', \b == 'backspace'
-
-    static constexpr char const * num_line_1      = "1234567890" ;
-    static constexpr char const * num_line_2      = "-/:;()$&@\"";
-    static constexpr char const * num_line_3      = "\3.,?!'\b"  ; // \3 == '#+=', \b == 'backspace'
-    static constexpr char const * num_line_4      = "\4 \r"      ; // \4 == 'ABC', 
-
-    static constexpr char const * special_line_1  = "[]{}#%^*+=" ;
-    static constexpr char const * special_line_2  = "_\\|~<>`/\"@";
-    static constexpr char const * special_line_3  = "\2.,?!'";
-    static constexpr char const * special_line_4  = "\4 \r";     ; // \4 == 'ABC', ' ' == 'space', \4 == 'return'
-
-    auto showKb(KBType kb_type) -> void;
-    auto showChar(char           ch, uint16_t & x, uint16_t y) -> void;
-    auto showLine(const char * line, uint16_t & x, uint16_t y) -> void;
-  public:
-    KeyboardViewer() : current_kb_type(KBType::ALFA) {};
-
-    using UpdateHandler = void (*)(char ch);
-    auto getAlfanum(char * str, uint16_t len, UpdateHandler handler) -> bool;
-    auto getNum(int32_t & val) -> bool;
-};
-
-#if __KEYBOARD_VIEWER__
-  KeyboardViewer keyboard_viewer;
-#else
-  extern KeyboardViewer keyboard_viewer;
+#if INKPLATE_6PLUS || INKPLATE_6PLUS_V2 || INKPLATE_6FLICK || TOUCH_TRIAL
+class Page;
+class KeyboardViewer {
+public:
+  enum class Result { EDITING, ACCEPTED, CANCELLED };
+  using Preview=void (*)(Page &,const std::string &);
+  void begin(const char *title,const std::string &initial,size_t limit,bool masked=false,Preview preview=nullptr);
+  Result inputEvent(const EventMgr::Event &event);
+  const std::string &text() const { return value; }
+  void show() const;
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  bool compactSearch() const { return prompt=="Find by title or author" && !expanded; }
+  bool clearedSearch() const { return cleared; }
 #endif
+  void clear() { std::fill(value.begin(), value.end(), '\0'); value.clear(); }
 
+private:
+  enum class Layout { LOWER, UPPER, NUMBERS, SYMBOLS, ACCENTS, ACCENTS_UPPER };
+  Layout layout = Layout::LOWER;
+  std::string prompt, value;
+  size_t maxBytes = 0;
+  bool masked = false, revealed = false;
+  const char *row(unsigned index) const;
+  void paintValue(Page &page) const;
+  std::string key(unsigned rowIndex, unsigned column) const;
+  unsigned keyCount(unsigned rowIndex) const;
+#if INKPLATE_6PLUS || TOUCH_TRIAL
+  bool expanded{},cleared{};
+  Preview preview{};
+  std::string compactDraft;
+  void nativeView() const;
+  Result nativeInput(const EventMgr::Event &event);
+  void nativeValue(Page &page) const;
+#endif
+  int lastKeyRow=-1, lastKeyCol=-1;
+};
 #endif

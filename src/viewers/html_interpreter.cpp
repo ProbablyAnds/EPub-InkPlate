@@ -11,6 +11,39 @@
 #include "helpers/show_load_icon.hpp"
 #include "controllers/event_mgr.hpp"
 
+void HTMLInterpreter::LegacyProbe::image(int32_t canonicalOffset,int64_t oldWidth,int newWidth) {
+  if (translated >= 0) return;
+  const int64_t start = canonicalOffset + difference;
+  if (target < start) translated = int32_t(target - difference);
+  else if (target < start + oldWidth) translated = canonicalOffset;
+  else difference += oldWidth - newWidth;
+}
+
+bool HTMLInterpreter::translateLegacy(EPubPtr &book, EditionState::Anchor &anchor,bool previousPictures) {
+  if (!anchor.offset) return true;
+  if (!book || !book->getItemAtIndex(anchor.spine)) return false;
+  auto body = book->getCurrentItem().child("html").child("body");
+  if (!body) return false;
+  auto page = Page::Make(book->getFonts(),book->getLanguage());
+  auto dom = DOM::Make(book->getDomPools());
+  if (!page || !dom) return false;
+  struct SourceWalk final : HTMLInterpreter {
+    using HTMLInterpreter::HTMLInterpreter;
+    bool pageEndProcessing(const Page::Format &) override { return false; }
+  } walk(book,page,dom,Page::ComputeMode::MOVE,book->getCurrentItemInfo());
+  LegacyProbe probe{anchor.offset};
+  walk.legacyProbe = &probe;
+  // MOVE traverses the same supported tags, CSS visibility and original UTF-8 bytes without painting.
+  walk.setLimits(INT32_MAX,INT32_MAX,previousPictures);
+  Page::Format format{.fontSize=book->getBookFormatParams()->fontSize};
+  if (!walk.buildPagesRecurse(body,format,dom->body,1) ||
+      (probe.translated < 0 && int64_t(probe.target) > walk.currentOffset + probe.difference)) return false;
+  int64_t translated = probe.translated >= 0 ? probe.translated : int64_t(probe.target) - probe.difference;
+  if (translated < 0 || translated > INT32_MAX) return false;
+  anchor.offset = int32_t(translated);
+  return true;
+}
+
 // MemoryPool<Page::Format> HTMLInterpreter::fmtPool;
 
 // This method process a single xml node and recurse for the associated children.
@@ -49,6 +82,8 @@ auto HTMLInterpreter::buildPagesRecurse(xml_node node, Page::Format &fmt, DOM::N
   (void)checkIfStarted();
 
   std::string         pictureFilename;
+  bool                imageNode = false;
+  const char *        alternate = "";
   const char *        name;
   const char *        str           = nullptr;
   DOM::Node *         domCurrentNode = domNode;
@@ -99,50 +134,19 @@ auto HTMLInterpreter::buildPagesRecurse(xml_node node, Page::Format &fmt, DOM::N
       case DOM::Tag::SPAN:
         break;
 
-        #if NO_IMAGE
-          case IMG:
-          case IMAGE:
-            break;
-
-        #else
           case DOM::Tag::IMG:
-            if (showPictures) {
-              if (started) {
-                if ((attr = node.attribute("src"))) {
-                  pictureFilename = attr.value();
-                }
-                else {
-                  ++currentOffset;
-                }
-              } else {
-                ++currentOffset;
-              }
-            } else {
-              if ((attr = node.attribute("alt"))) {
-                str = attr.value();
-              }
-              else {
-                ++currentOffset;
-              }
-            }
-            break;
-
           case DOM::Tag::IMAGE:
+            imageNode = true;
+            alternate = node.attribute("alt").value();
             if (showPictures) {
-              if (started) {
-                if ((attr = node.attribute("xlink:href"))) {
-                  pictureFilename = attr.value();
-                }
-                else {
-                  ++currentOffset;
-                }
-              } else {
-                ++currentOffset;
+              if (tagIt->second == DOM::Tag::IMG) pictureFilename = node.attribute("src").value();
+              else {
+                pictureFilename = node.attribute("href").value();
+                if (pictureFilename.empty()) pictureFilename = node.attribute("xlink:href").value();
               }
             }
             break;
 
-            #endif
           case DOM::Tag::PRE:
             fmt.pre     = true;
             fmt.display = Display::BLOCK;
@@ -280,8 +284,15 @@ auto HTMLInterpreter::buildPagesRecurse(xml_node node, Page::Format &fmt, DOM::N
       if (started) { showState(name, fmt, domCurrentNode /*, elementCss*/); } // For debugging
     }
 
-    if (fmt.display == Display::NONE) { return true; }
-    if (tagIt->second == DOM::Tag::BODY) {
+    if (fmt.display == Display::NONE) {
+      if (legacyProbe && imageNode) {
+        const bool svg = tagIt->second == DOM::Tag::IMAGE;
+        bool oldToken = showPictures ? !node.attribute(svg ? "xlink:href" : "src") : (!svg && !node.attribute("alt"));
+        legacyProbe->image(currentOffset,oldToken ? 1 : 0,0);
+      }
+      return true;
+    }
+    if (tagIt != DOM::tags.end() && tagIt->second == DOM::Tag::BODY) {
       if (epub->getBookFormatParams()->useFontsInBook == 0) {
         fmt.fontSize = epub->getBookFormatParams()->fontSize;
         // fmt.fontIndex = ;
@@ -314,53 +325,46 @@ auto HTMLInterpreter::buildPagesRecurse(xml_node node, Page::Format &fmt, DOM::N
 
   if (atEndOfPageOffset()) { return true; }
 
-  if (!pictureFilename.empty()) {
-    if (showPictures) {
-      if (currentOffset < startOffset) {
-        // As we move from the beginning of a file, we bypass everything that is there before
-        // the start of the page offset
-        ++currentOffset;
-      } else {
+  if (imageNode) {
+    if (legacyProbe) {
+      int64_t oldWidth = 1;
+      if (!showPictures) {
+        if (tagIt->second == DOM::Tag::IMAGE) oldWidth = 0;
+        else if (node.attribute("alt")) oldWidth = std::strlen(alternate);
+      }
+      legacyProbe->image(currentOffset,oldWidth,1);
+    }
+    // Images occupy one source token even when hidden, missing, or represented by alternate text.
+    // A caption is presentation, so changing the illustration preference cannot move later text.
+    if (checkIfStarted() && !atEndOfPageOffset()) {
+      bool drawn = false;
+      if (!pictureFilename.empty()) {
         HimemString fname = itemInfo.filePath;
         fname.append(pictureFilename);
-
-        // LOG_I("Processing image ({}): {} at offset {}",
-        //       page->getComputeMode() == Page::ComputeMode::DISPLAY ? "DISPLAY" : "OTHER",
-        //       pictureFilename, currentOffset);
-
-        if (started && (currentOffset < endOffset)) {
-          const bool displayMode = page->getComputeMode() == Page::ComputeMode::DISPLAY;
-
-          auto       pict = epub->getPicture(fname, displayMode);
-
-          // If the image is large, show a loading icon while it loads to avoid a
-          // long wait with a blank page.
-          if (displayMode) {
-            if ((pict != nullptr) && eventMgr.someEventWaiting()) {
-              showLoadIcon(pict->getDim());
-            }
+        const bool display = page->getComputeMode() == Page::ComputeMode::DISPLAY;
+        auto pict = epub->getPicture(fname, display);
+        if (pict) {
+          bool added;
+          std::tie(added,pict) = page->addPicture(std::move(pict), fmt);
+          if (!added && page->isFull()) {
+            if (!pageEndProcessing(fmt)) return false;
+            if (atEndOfPageOffset()) return true;
+            std::tie(added,pict) = page->addPicture(std::move(pict), fmt);
           }
-
-          if (pict != nullptr) {
-            bool added            = false;
-            std::tie(added, pict) = page->addPicture(std::move(pict), fmt /*, beginning_of_page */);
-            if (!added) {
-              if (page->isFull() && !pageEndProcessing(fmt)) { return false; }
-              if (atEndOfPageOffset()) { return true; }
-
-              page->addPicture(std::move(pict), fmt /*, beginning_of_page */);
-              if (page->isFull() && !pageEndProcessing(fmt)) { return false; }
-              if (atEndOfPageOffset()) { return true; }
-            }
-            showState("After IMG", fmt);
-          } else {
-            str              = "(An image is not compatible or not found)";
-            offsetAdjustment = 41;
-          }
+          drawn = added;
         }
-        ++currentOffset;
+      }
+      if (!drawn && (*alternate || showPictures)) {
+        std::string caption = *alternate ? alternate : "Image unavailable";
+        if (caption.size() > 96) {
+          size_t end = 96;
+          while (end && (uint8_t(caption[end]) & 0xc0) == 0x80) --end;
+          caption.resize(end);
+        }
+        page->addText(caption, fmt);
       }
     }
+    ++currentOffset;
   }
 
   if (namedElement) { // The element possesses a tag
@@ -411,19 +415,15 @@ auto HTMLInterpreter::buildPagesRecurse(xml_node node, Page::Format &fmt, DOM::N
   }
 
   if (str != nullptr) {
-    int16_t size;
+    int32_t size;
 
     if (currentOffset + (size = strlen(str)) <= startOffset) {
       // As we move from the beginning of a file, we bypass everything that is there before
       // the start of the page offset
       currentOffset += size;
-      currentOffset -= offsetAdjustment;
-      offsetAdjustment = 0;
     } else {
       showState("==> STR <==", fmt);
 
-      currentOffset -= offsetAdjustment;
-      offsetAdjustment = 0;
 
       bool toBeStarted = !checkIfStarted();
 
@@ -468,7 +468,7 @@ auto HTMLInterpreter::buildPagesRecurse(xml_node node, Page::Format &fmt, DOM::N
           ++currentOffset; // Not an UTF-8, so it's ok...
         } else {
           const char *w = str;
-          int16_t     count = 0;
+          int32_t     count = 0;
           while (uint8_t(*str) > ' ') {
             ++str;
             ++count;

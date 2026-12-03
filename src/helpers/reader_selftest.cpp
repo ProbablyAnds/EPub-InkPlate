@@ -748,15 +748,35 @@ void qualifyStorage() {
   if (appController.current()!=AppController::Ctrl::SETTINGS) bootFailure("display-navigation");
   at(548,432);
   if (Screen::getWidth()!=1024 || Screen::getHeight()!=758) bootFailure("landscape-layout");
-  auto full = screen.completedFullUpdates();
+  // Refuse one allocation on this disposable fixture. The previous canvas and
+  // durable setting must still be usable, and the same control must allow retry.
+  int8_t stored = -1;
+  screen.refuseNextFixtureModeAllocation();
   at(542,640);
-  if (screen.getPixelResolution()!=Screen::PixelResolution::THREE_BITS || screen.completedFullUpdates()<=full)
-    bootFailure("grayscale-refresh");
-  at(172,640);at(170,430);
+  if (!config.get(Config::Ident::PIXEL_RESOLUTION, &stored) || stored!=int8_t(Screen::PixelResolution::ONE_BIT) ||
+      screen.getPixelResolution()!=Screen::PixelResolution::ONE_BIT || !screen.lastUpdateSucceeded())
+    bootFailure("display-mode-allocation");
+  for (unsigned cycle=0; cycle<2; ++cycle) {
+    for (bool gray : {true,false}) {
+      const auto before = screen.completedFullUpdates();
+      const auto wanted = gray ? Screen::PixelResolution::THREE_BITS : Screen::PixelResolution::ONE_BIT;
+      at(gray ? 542 : 172,640);
+      const auto waves = screen.completedFullUpdates() - before;
+      const bool read = config.get(Config::Ident::PIXEL_RESOLUTION, &stored);
+      if (!read || stored!=int8_t(wanted) || screen.getPixelResolution()!=wanted || !waves || !screen.lastUpdateSucceeded()) {
+        char evidence[48];
+        snprintf(evidence,sizeof(evidence),"%u,%d,%d,%d,%u,%u",cycle+1,int(wanted),int(stored),
+                 int(screen.getPixelResolution()),unsigned(waves),unsigned(screen.lastUpdateSucceeded()));
+        event("display-mode-cycle","FAIL",evidence);returnToOwner();
+      }
+    }
+  }
+  event("display-mode-cycles","PASS","1,4");
+  at(170,430);
   if (screen.getPixelResolution()!=Screen::PixelResolution::ONE_BIT || Screen::getWidth()!=758 || Screen::getHeight()!=1024)
     bootFailure("portrait-layout");
   at(688,968);
-  full = screen.completedFullUpdates();
+  const auto full = screen.completedFullUpdates();
   at(385,375);
   if (screen.completedFullUpdates()<=full) bootFailure("display-manual-clean");
   event("display-ui","PASS");

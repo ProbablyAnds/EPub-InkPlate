@@ -109,7 +109,10 @@ class SimulatedSerial:
             elif self.mode == "downloaded":
                 self.offer("download-resume-sha256 OBSERVED " + ELF, "download-resume PASS " + FIRST)
             elif self.mode == "storage":
-                self.offer("storage-ui PASS -", "display-ui PASS -")
+                self.offer("storage-ui PASS -")
+                for values in ("1,0,1,12", "1,1,0,0", "0,0,0,0", "1,1,0,0", "0,0,0,0"):
+                    self.lines.append(f"RRTRACE display-quality {values}\n".encode())
+                self.offer("display-mode-cycles PASS 1,4", "display-ui PASS -")
             elif self.mode == "idletimers":
                 self.offer("idle-10-start READY 15217", "idle-10-expiry PASS 600012", "idle-auto-sleep PASS 10")
                 self.lines.append(b"RR1 WAIT\n")

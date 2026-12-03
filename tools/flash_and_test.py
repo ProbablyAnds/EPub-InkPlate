@@ -2,6 +2,7 @@
 """Flash only the factory app on the registered original 6PLUS and verify the running reader."""
 import argparse
 import contextlib
+import errno
 import fcntl
 import hashlib
 import http.client
@@ -196,6 +197,16 @@ class Link:
         # Extract only ESP32 exception class, PC, backtrace program counters and ROM reset code.
         # Omit registers, stack/memory dumps, serial payloads and any text that follows these fields.
         sample = {}
+        for label, fields in (("display-quality", ("requested", "active", "phase", "detail")),
+                              ("display-buffer", ("requested", "active", "bytes", "error")),
+                              ("display-panel", ("mode", "detail")),
+                              ("panel-recovery", ("int1", "int2", "pg_after_shutdown", "recovered"))):
+            if marker := re.fullmatch(rb"RRTRACE " + label.encode() + rb" ((?:-?\d{1,7},)*-?\d{1,7})", raw.strip()):
+                values = marker[1].split(b",")
+                if len(values) == len(fields):
+                    self.report.setdefault("display_diagnostics", []).append(dict(
+                        boot=stage or self.stage, event=label, **dict(zip(fields, map(int, values)))))
+                break
         if self.stage in ("start", "extstart", "storage", "capacity", "feedback", "resumeui"):
             marker = re.fullmatch(rb"RRTRACE app (\d{1,12}),([567]),(-?\d{1,7}),(-?\d{1,7})", raw.strip())
             if marker:
@@ -757,6 +768,13 @@ def exercise_controls(link, elf, args, saved):
     link.ready()
     link.wait("storage-ui",timeout=150)
     link.report["storage"]="PASS"
+    require(link.wait("display-mode-cycles", timeout=150) == "1,4", "display-mode-cycles",
+            "failed allocation recovery or repeated physical rendering changes were not verified")
+    changes = [(e["requested"], e["active"], e["phase"], e["detail"]) for e in link.report.get("display_diagnostics", [])
+               if e["boot"] == "storage" and e["event"] == "display-quality"]
+    require(changes == [(1, 0, 1, errno.ENOMEM)] + [(1, 1, 0, 0), (0, 0, 0, 0)] * 2,
+            "display-mode-cycles", "observed mode allocation, rollback and completed selections differ")
+    link.report["display_mode_cycles"] = {"recovered_allocation_failure": True, "completed_mode_changes": 4}
     link.wait("display-ui",timeout=120)
     link.report["display"]="Portrait, landscape, grayscale full refresh, mono restore and manual clean passed"
 

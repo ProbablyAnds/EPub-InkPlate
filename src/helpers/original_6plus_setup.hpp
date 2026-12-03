@@ -2,7 +2,9 @@
 #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
 #include "inkplate_platform.hpp"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "helpers/reader_battery.hpp"
+#include "controllers/original_touch.hpp"
 #include "esp_rom_sys.h"
 #include "driver/rtc_io.h"
 #include <cstring>
@@ -63,17 +65,27 @@ inline PeripheralAck probe(i2c_master_bus_handle_t bus, const char *stage, int64
 inline bool traceAck(const char *stage) {
   i2c_master_bus_handle_t bus = nullptr;
   if (i2c_master_get_bus_handle(I2C_NUM_1, &bus) != ESP_OK) return false;
-  const auto ack=probe(bus,stage,esp_timer_get_time(),1);
-  return ack.mcp==ESP_OK && (!rtcDetected || ack.rtc==ESP_OK);
+  const auto start = esp_timer_get_time();
+  for (unsigned attempt = 1; attempt <= 8; ++attempt) {
+    const auto ack = probe(bus,stage,start,attempt);
+    if (ack.mcp == ESP_OK && (!rtcDetected || ack.rtc == ESP_OK)) return true;
+    if (attempt < 8) vTaskDelay(pdMS_TO_TICKS(100));
+  }
+  return false;
 }
-inline const char *waitForPeripherals() {
+inline const char *waitForPeripherals(bool &delayedMcp) {
   i2c_master_bus_handle_t bus = nullptr;
   if (i2c_master_get_bus_handle(I2C_NUM_1, &bus) != ESP_OK) return "i2c-handle";
   const int64_t start = esp_timer_get_time();
   bool reset = false;
-  for (unsigned attempt = 1; attempt <= 12; ++attempt) {
+  unsigned stable = 0;
+  for (unsigned attempt = 1; attempt <= 20; ++attempt) {
     const auto ack = probe(bus, "boot", start, attempt);
-    if (ack.ready()) return nullptr;
+    if (ack.mcp != ESP_OK) delayedMcp = true;
+    // A single ACK during rail recovery preceded another expander NACK after
+    // display setup. Require two consecutive replies on the delayed path.
+    stable = ack.ready() ? stable + 1 : 0;
+    if (stable && (!delayedMcp || stable >= 2)) return nullptr;
     if (attempt>=3 && ack.mcp==ESP_OK && ack.rtc!=ESP_OK) {
       rtcDetected=false;
       return nullptr;
@@ -88,12 +100,11 @@ inline const char *waitForPeripherals() {
         reset = true;
       }
     }
-    if (attempt < 12) vTaskDelay(pdMS_TO_TICKS(150));
+    if (attempt < 20) vTaskDelay(pdMS_TO_TICKS(150));
   }
   return "i2c-peripheral-ack";
 }
 
-// Preserve the pinned platform setup order and use the original drivers for all operation.
 inline const char *setup() {
   // The board's sleep/restart paths isolate SD MISO (GPIO12), and EXT0 owns the
   // touch interrupt pad (GPIO36) across deep sleep. Restore the digital mux before I/O.
@@ -103,20 +114,24 @@ inline const char *setup() {
   if (!passiveBootBus()) return "i2c-busy";
   wire.setup();
   tracePins("wire");
-  if (const char *failure = waitForPeripherals()) return failure;
+  bool delayedMcp = false;
+  if (const char *failure = waitForPeripherals(delayedMcp)) return failure;
   if (!e_ink.setup()) return "platform-display";
   panelReady=true;
   tracePins("display");
   if (!traceAck("display")) return "i2c-after-display";
+  // An external reset can leave an owner's high lamp setting electrically active.
+  // Its usual setup drives enable low. Restore the saved level later in BackLit::setup.
+  if (!front_light.setup()) return "platform-frontlight";
   ReaderBattery::ready=battery.setup();
   tracePins("battery");
   if (!traceAck("battery")) return "i2c-after-battery";
-  if (!touch_screen.setup(true)) {
+  const auto reset=esp_reset_reason();
+  if (!OriginalTouch::startController(delayedMcp || reset == ESP_RST_POWERON || reset == ESP_RST_BROWNOUT)) {
     tracePins("touch-fail");
     traceAck("touch-fail");
     return "touch-driver";
   }
-  if (!front_light.setup()) return "platform-frontlight";
   if (rtcDetected) rtc.setup();
   return nullptr;
 }

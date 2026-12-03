@@ -228,6 +228,9 @@ class Link:
         if ack:
             sample["i2c_ack"] = dict(stage=ack[1].decode(), attempt=int(ack[2]), mcp_status=int(ack[3]),
                                      rtc_status=int(ack[4]), elapsed_ms=int(ack[5]))
+        recovery = re.fullmatch(rb"RRTRACE touch-recovery ([01]),([0-9]{1,4}),([0-9]{1,4}),([01])", raw.strip())
+        if recovery:
+            sample["touch_recovery"] = dict(zip(("hello", "axis_x", "axis_y", "ready"), map(int,recovery.groups())))
         controller_reset = re.search(rb"RR-I2C-RESET ([0-9]{1,5})\s*$", raw)
         if controller_reset:
             sample["i2c_controller_reset"] = int(controller_reset[1])
@@ -238,12 +241,12 @@ class Link:
         if preflight:
             sample["touch_ready_failed_attempt"] = int(preflight[1])
         if b"TouchScreen" in raw:
-            for message, stage in ((b"Timeout waiting for interrupt", "reset_irq_timeout"),
+            for message, failure_label in ((b"Timeout waiting for interrupt", "reset_irq_timeout"),
                                    (b"Unable to do a software reset", "reset_hello_failed"),
                                    (b"Setup error: NULL Device", "i2c_device_allocate"),
                                    (b"Setup error: Not initialized", "i2c_device_initialize")):
                 if message in raw:
-                    sample["touch_setup"] = stage
+                    sample["touch_setup"] = failure_label
                     break
         tls_error = re.search(rb"mbedtls_ssl_handshake returned ([-+]?0x[0-9a-fA-F]{1,8})\b", raw)
         if tls_error:
@@ -407,7 +410,7 @@ class Link:
                 raise Failure(name, value, outcome)
             if name in ("save", "resume", "download-save", "download-resume", "capacity-cleanup",
                         "sleep-wake-page", "touch-complete", "cleanup", "legacy-bound", "display-ui",
-                        "publisher-save", "publisher-resume",
+                        "publisher-save", "publisher-resume", "feedback-fresh-back", "resumeui-complete",
                         "idle-never-external-wake","idle-sample"):
                 self.pending_reboot = True
             require(name == step and outcome == status, step, "unexpected serial test event: " + name)
@@ -753,6 +756,8 @@ def qualify_interactions(link, elf):
             fields = [int(v) for v in value.split(",")]
             require(len(fields) == 5 and fields[0] != fields[1] and fields[2:] == [24, 0, 1],
                     step, "stationary input redrew the panel or release did not settle exactly once")
+            if step == "slider-display":
+                require(fields[1] == 55, step, "display slider did not exercise the high-light path")
         elif step.endswith("-input"):
             require(value == "18,0,1", step, "busy touch or held release reached the destination")
         else:

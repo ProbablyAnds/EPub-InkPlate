@@ -163,8 +163,8 @@ class PostFlashProtocol(unittest.TestCase):
                 runner.exercise(link, ELF, args)
 
     def test_feedback_requires_all_raw_transitions_and_a_real_wait_frame(self):
-        values = {"slider-drawer": "20,24,24,0,1", "slider-display": "24,27,24,0,1",
-                  "slider-reader": "27,21,24,0,1", "feedback-fresh-back": "3",
+        values = {"slider-drawer": "20,24,24,0,1", "slider-display": "24,55,24,0,1",
+                  "slider-reader": "55,21,24,0,1", "feedback-fresh-back": "3",
                   "refresh-input": "18,0,1", "grayscale-input": "18,0,1", "mono-input": "18,0,1",
                   "resumeui-complete": "20,2,1,1234abcd"}
         for bad, value in [(None, None), ("slider-display", "24,27,24,3,1"),
@@ -185,6 +185,28 @@ class PostFlashProtocol(unittest.TestCase):
                 else:
                     runner.qualify_interactions(link, ELF)
                     self.assertEqual(link.report["interaction_checks"]["status"], "PASS")
+
+    def test_feedback_modes_wait_for_park_before_issuing_the_next_reset(self):
+        for stage, step in (("feedback", "feedback-fresh-back"), ("resumeui", "resumeui-complete")):
+            with self.subTest(stage=stage):
+                serial = SimulatedSerial()
+                link = runner.Link(serial, RUN, {"events": []})
+                link.stage = stage
+                serial.offer(step + " PASS 3", "reset-ready READY -")
+                link.wait(step)
+                with patch.object(runner.time, "sleep"):
+                    link.boot("storage", ELF)
+                self.assertTrue(any(e["boot"] == stage and e["step"] == "reset-ready" for e in link.trace))
+
+    def test_touch_recovery_diagnostics_preserve_the_boot_stage(self):
+        link = runner.Link(SimulatedSerial(), RUN, {"events": []})
+        link.stage = "start"
+        link.diagnostic(b"E TouchScreen: Timeout waiting for interrupt!")
+        link.diagnostic(b"RRTRACE touch-recovery 1,1024,758,1")
+        records = link.report["diagnostics"]
+        self.assertEqual([row["boot"] for row in records], ["start", "start"])
+        self.assertEqual(records[0]["touch_setup"], "reset_irq_timeout")
+        self.assertEqual(records[1]["touch_recovery"], {"hello": 1, "axis_x": 1024, "axis_y": 758, "ready": 1})
 
     def test_ready_owner_must_stay_running(self):
         link = Mock()

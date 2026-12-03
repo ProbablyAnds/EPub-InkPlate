@@ -337,8 +337,14 @@ bool setup() {
   sleepGate = xSemaphoreCreateMutex();
   if (ReaderPaths::fixtureProfile) probeResults = xQueueCreate(1,sizeof(AxisResult));
   if (!requests || !events || !sleepGate || (ReaderPaths::fixtureProfile && !probeResults)) return false;
+  if (recoveredSensor) {
+    const auto service = gpio_install_isr_service(0);
+    if (service != ESP_OK && service != ESP_ERR_INVALID_STATE) return false;
+    if (gpio_set_intr_type(irqPin, GPIO_INTR_NEGEDGE) != ESP_OK ||
+        gpio_isr_handler_add(irqPin, touchInterrupt, nullptr) != ESP_OK) return false;
+  }
   if (xTaskCreate(inputTask,"rr-touch",6144,nullptr,8,&worker) != pdPASS) return false;
-  touch_screen.set_app_isr_handler(touchInterrupt);
+  if (!recoveredSensor) touch_screen.set_app_isr_handler(touchInterrupt);
   queueLevel();
   printf("RRTRACE touch-ready %u,%u,%u\n",rawWidth,rawHeight,gpio_get_level(irqPin));
   return true;

@@ -1,0 +1,77 @@
+# RibbitReader hands-on repair handoff
+
+The owner’s original blue Inkplate 6PLUS appeared to return to Library on Resume. The lamp cycled and brightness drags repeatedly refreshed the panel.
+
+## What changed and why
+
+| Symptom and recorded evidence | Firmware change | Regression evidence |
+| --- | --- | --- |
+| All three 1948Z Resume attempts reached Book. A queued tap returned to Library about 0.5 seconds later. | “Changes are in progress, please wait” covers slow actions. Contacts begun while busy and their releases are consumed. The next fresh tap works once. | Independent ELAN bursts during Full Refresh, display-mode change and cold Resume of a 67-item book at spine 6, offset 3819. |
+| A composed page can fail to reach the panel. | Resume verifies the edition and source position. Only a completed waveform advances recency or position. Back preserves the journal. Retry uses the saved passage. Explicit start-over retains bookmarks. | GTK suppresses three page updates on each of two paths, dedicated Resume and automatic wake. It verifies Back, Retry, failed page turns and journal contents. |
+| Four brightness drags generated 14 moves. Repainting took about 0.5 seconds in mono and 1.45 seconds in grayscale. | Drawer, Display and in-book Light preview the lamp during movement. A changed release saves and repaints once. Jitter and late releases are filtered. | Host and device probes measure update counts, lamp levels, saved settings and fresh input. |
+| Fourteen of 17 power-on resets followed full-refresh entry by about 50 ms. The real Library coped at steady level 32 and reset at 40. Instantaneous supply voltage remains unmeasured. | Stable levels 0–32 stay steady. For selected levels 33–63 and a rapid change from high to low, the firmware verifies lamp enable and DAC, settles at a level of at most 12 for 1.6 seconds before panel power-up, then ramps back to the selection. Off stays off. These levels qualify this board and supply. | Owner-mode probes check cold and warm waveforms, power-good, lamp DAC, saved settings, reading context and 60 seconds of dispatcher stability. |
+
+Touch and waiting live in `src/controllers/original_touch.cpp` and `src/helpers/reader_busy.cpp`. Resume lives in `src/controllers/book_controller.cpp` and `src/viewers/book_viewer.cpp`. Light sequencing lives in `components/inkplate_screen/src/panel_frontlight.hpp`. The outer workspace contains `reports/ui-v1-implementation/hands-on-trace.jsonl` and `reports/ui-v1-repair/repair-report.md`.
+
+The first real Library tests used the owner's then-saved level 55. A later read found the card flag set to 1, the card value at 0 and the RTC at 0. The records do not establish why the preference changed between captures. The owner-panel test now qualifies the actual saved setting, the originally reported level 55 and maximum 63. It compares the saved preference across the run and restores the current selection.
+
+The governing contract is the owner’s `RibbitReader_UI_Specification.md`, SHA-256 `d4ed5f018109642ab547a9474ed06b9fa726e1e9f4b3b2898d8137c9a1192217`, in `RibbitReader_UI_Design_Pack_v1.0.zip`, SHA-256 `a31615ef94e0ce58928c8aaea41876dbde3240cad29d0d6f21681c9449baee96`. The outer workspace also keeps the approved plan and screen-by-screen gap analysis in `reports/ui-v1-planning/`.
+
+## Git milestones
+
+These firmware commits form a direct parent chain on `ribbitreader/catalog`.
+
+| Milestone | Commit |
+| --- | --- |
+| Installed v1.0 source baseline | `32f24f866360fa2020f2d3a860c1a19d404de6e9` |
+| Production interaction, panel and reading-position repair | `8fea344b8299030580e113b877450331c766be2b` |
+| Reproducible host and device regression coverage | `6441f61c064abd1538046e0cff9e27383faf6a68` |
+| Bound original-board startup and recover the ELAN after a loaded restart | `c8727fc` |
+| Check the two-finger gesture leaves brightness alone outside the slider | `e202ce3` |
+| Verify the physical lamp and protect a fast change from 55→32 or 63→20 | `6d95794` |
+| Keep aggregate TCP, TLS and GET evidence when a private fixture fails | `8412fc3` |
+| Verify the first frame, card journal and NVS cache independently before a test turns a page | `d3155e7` |
+| Compare owner settings across an entire run and test saved, review and maximum levels | `15b9de7` |
+
+## Repeat the GTK checks
+
+Run from `firmware/EPub-InkPlate` with the existing compiler, GTK 3, FreeType, OpenSSL and `broadwayd`. Both builds passed 294 checks across 12 isolated processes and produced 25 byte-identical PNGs. The earlier 292-check suite reproduced the same manifest on a third run. ASan checks memory accesses with leak detection disabled for GTK globals.
+
+```bash
+frame_dir=$(mktemp -d)
+manifest=$(realpath docs/qualification/2026-12-03-reader-feedback/host-frames.sha256)
+python3 -m unittest test.test_flash_and_test test.test_reader_trace
+python3 tools/test_library_host.py --screenshots "$frame_dir/normal"
+ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 python3 tools/test_library_host.py --asan --screenshots "$frame_dir/asan"
+(cd "$frame_dir/normal" && sha256sum --check "$manifest")
+(cd "$frame_dir/asan" && sha256sum --check "$manifest")
+```
+
+## Repeat the hardware qualification
+
+Run from the **outer RibbitReader workspace** with the registered board, inserted microSD and available USB port. Use the archived build from the release record, including its app, ELF, partition table and build descriptors. Supply a local mode-0600 JSON containing the test WLAN’s `ssid` and `password`, plus the workstation’s private IPv4 address. Use the interface with the private address on the reader’s test WLAN.
+
+```bash
+: "${RIBBIT_BUILD_DIR:?set the verified candidate build directory}"
+: "${RIBBIT_STATION_PROFILE:?set the private test WLAN profile}"
+: "${RIBBIT_LAN_ADDRESS:?set the private fixture IPv4 address}"
+bench_python=firmware/.phase1/hostenv/bin/python
+recovery_dir=$(cat firmware/.phase1/recovery-path)
+recovery_hash=$(awk '$2 == "working-reader.bin" {print $1}' "$recovery_dir/SHA256SUMS")
+registered_mac=$(awk '/MAC:/ {print $2; exit}' inputs/preflash-6plus-ZTNFj31W/read.log)
+run_dir=$(mktemp -d reports/ui-v1-repair/device/run-XXXXXXXX)
+"$bench_python" firmware/EPub-InkPlate/tools/flash_and_test.py \
+  --test-only --build-dir "$RIBBIT_BUILD_DIR" --expected-mac "$registered_mac" \
+  --port /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0 --baud 460800 \
+  --backup "$recovery_dir/working-reader.bin" --backup-sha256 "$recovery_hash" \
+  --station-profile "$RIBBIT_STATION_PROFILE" --lan-bind "$RIBBIT_LAN_ADDRESS" \
+  --lan-interface wlan0 --legacy-inventory "$recovery_dir/card-files.sha256" \
+  --extended --reconnects --interaction-checks --publisher-font --idle-sample --idle-timers --live \
+  --reports "$run_dir" --review-log "$run_dir/hands-on-trace.jsonl"
+```
+
+`--test-only` verifies installed bytes. For an authorised app-only flash, omit that flag. The runner checks board identity, partition map and backup before writing the factory app at `0x10000`. The suite includes ten real minutes of idle time. It uses synthetic books and a temporary HTTPS catalog. The owner probe exports numeric results and keeps owner pages, identifiers and credentials private. Native Tailscale remains a feasibility gate. Kavita stays private.
+
+## Final on-glass check
+
+Resume a familiar book and recognise the saved sentence. Tap during the wait notice, lift, then tap the centre once after it clears. The controls should open once. Drag, hold and release brightness in the drawer, Display and reader Light. Check the lamp and page after release. Go Back and Resume again. Record any lost passage, edge-touch miss, distracting flash, ghosting or illegibility.

@@ -1,5 +1,9 @@
 # EPub-InkPlate An EPub Reader for InkPlate devices
 
+## RibbitReader on the original Inkplate 6PLUS
+
+The `ribbitreader/catalog` branch contains the RibbitReader firmware for the original blue 4 MiB board. The repair handoff records the installed baseline, changes by commit, private test setup, and hardware results. The registered reader uses its existing microSD card and an app-only update. [RibbitReader repair and qualification](docs/qualification/2026-12-03-reader-feedback/README.md)
+
 ## Last news
 
 (2026.07.18)

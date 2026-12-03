@@ -243,6 +243,17 @@ class PostFlashProtocol(unittest.TestCase):
         self.assertEqual((saved["stage"], saved["step"]), ("storage", "grayscale-refresh"))
         self.assertEqual(saved["app_events"], [[i, 7, 1, 477] for i in range(8, 40)])
 
+    def test_panel_recovery_distinguishes_latched_fault_and_live_power_good(self):
+        link = runner.Link(SimulatedSerial(), RUN, {"events": []})
+        link.stage = "capacity"
+        link.diagnostic(b"RRTRACE panel-recheck 1,0,0,250")
+        link.diagnostic(b"RRTRACE panel-recovery 0,4,0,1")
+        link.diagnostic(b"RRTRACE panel-recheck 1,0,0,250 extra")
+        self.assertEqual(link.report["display_diagnostics"], [
+            {"boot": "capacity", "event": "panel-recheck", "rails_enabled": 1, "int1": 0, "int2": 0, "pg": 250},
+            {"boot": "capacity", "event": "panel-recovery", "int1": 0, "int2": 4, "pg_after_shutdown": 0, "recovered": 1},
+        ])
+
     def test_ready_owner_must_stay_running(self):
         link = Mock()
         link.report = {}

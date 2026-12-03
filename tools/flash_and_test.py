@@ -200,6 +200,7 @@ class Link:
         for label, fields in (("display-quality", ("requested", "active", "phase", "detail")),
                               ("display-buffer", ("requested", "active", "bytes", "error")),
                               ("display-panel", ("mode", "detail")),
+                              ("panel-recheck", ("rails_enabled", "int1", "int2", "pg")),
                               ("panel-recovery", ("int1", "int2", "pg_after_shutdown", "recovered"))):
             if marker := re.fullmatch(rb"RRTRACE " + label.encode() + rb" ((?:-?\d{1,7},)*-?\d{1,7})", raw.strip()):
                 values = marker[1].split(b",")

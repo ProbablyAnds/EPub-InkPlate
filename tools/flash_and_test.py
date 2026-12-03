@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import zipfile
+from collections import deque
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -124,6 +125,7 @@ class Link:
         self.delay_match = False
         self.frame_dir = frame_dir
         self.frames = None
+        self.recent_fixture_events = deque(maxlen=32)
 
     def reconnect(self):
         self.s.close()
@@ -162,6 +164,7 @@ class Link:
             reset = not planned
         self.pending_reboot = False
         self.stage = stage
+        self.recent_fixture_events.clear()
         if stage in ("touchloop", "feedback") and self.frame_dir is not None:
             from reader_trace import FixtureFrames
             self.frames = FixtureFrames(self.frame_dir, self.run)
@@ -193,6 +196,10 @@ class Link:
         # Extract only ESP32 exception class, PC, backtrace program counters and ROM reset code.
         # Omit registers, stack/memory dumps, serial payloads and any text that follows these fields.
         sample = {}
+        if self.stage in ("start", "extstart", "storage", "capacity", "feedback", "resumeui"):
+            marker = re.fullmatch(rb"RRTRACE app (\d{1,12}),([567]),(-?\d{1,7}),(-?\d{1,7})", raw.strip())
+            if marker:
+                self.recent_fixture_events.append(list(map(int, marker.groups())))
         lamp = re.fullmatch(rb"RRTRACE lamp-source (-?\d{1,3}),(-?\d{1,3}),(-?\d{1,3}),(\d{1,2})", raw.strip())
         if lamp:
             self.report.setdefault("owner_light_boots", []).append(dict(boot=stage or self.stage,
@@ -406,6 +413,9 @@ class Link:
                 continue
             if outcome in ("FAIL", "BLOCKED"):
                 self.pending_reboot = True
+                if self.recent_fixture_events:
+                    self.report.setdefault("fixture_failure_events", []).append(
+                        {"stage": self.stage, "step": name, "app_events": list(self.recent_fixture_events)})
                 if name == "platform-card":
                     driver = next((d.get("platform_setup_failed") for d in reversed(self.report.get("diagnostics", []))
                                    if d["boot"] == self.stage and d.get("platform_setup_failed")), None)

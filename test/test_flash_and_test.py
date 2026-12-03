@@ -223,6 +223,23 @@ class PostFlashProtocol(unittest.TestCase):
         self.assertEqual(records[0]["touch_setup"], "reset_irq_timeout")
         self.assertEqual(records[1]["touch_recovery"], {"hello": 1, "axis_x": 1024, "axis_y": 758, "ready": 1})
 
+    def test_failed_fixture_keeps_recent_numeric_dispatch_and_panel_events(self):
+        serial = SimulatedSerial()
+        link = runner.Link(serial, RUN, {"events": []})
+        link.stage = "owner"
+        link.diagnostic(b"RRTRACE app 12,5,1,0")
+        self.assertFalse(link.recent_fixture_events)
+        link.stage = "storage"
+        for ms in range(40):
+            link.diagnostic(f"RRTRACE app {ms},7,1,477".encode())
+        link.diagnostic(b"RRTRACE app 100,7,1,477 private text")
+        serial.offer("grayscale-refresh FAIL -")
+        with self.assertRaises(runner.Failure):
+            link.wait("display-ui")
+        saved = link.report["fixture_failure_events"][0]
+        self.assertEqual((saved["stage"], saved["step"]), ("storage", "grayscale-refresh"))
+        self.assertEqual(saved["app_events"], [[i, 7, 1, 477] for i in range(8, 40)])
+
     def test_ready_owner_must_stay_running(self):
         link = Mock()
         link.report = {}

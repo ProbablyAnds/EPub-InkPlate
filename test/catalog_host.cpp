@@ -148,7 +148,12 @@ int main(int argc, char **argv) {
   check(!Opds::importBook(full,get,"local-browser-v1",alias,second,none,{},false,&existing,true) &&
         existing && Opds::fileDigest(books+"/"+second)==digest,"identical incoming EPUB across sources at 200-book capacity");
   std::string receipt,checksum;bool duplicate=false;
-  check(Opds::findPublication(full,"local-browser-v1",alias.id,receipt,checksum,&duplicate) && duplicate &&
+  int receiptChecks=0;
+  auto checkingReceipt=[&]{++receiptChecks;};
+  check(!Opds::findPublication(full,"local-browser-v1","no receipt",receipt,checksum,nullptr,{},checkingReceipt) &&
+        receiptChecks==0,"a new catalog title needs no foreground edition check");
+  check(Opds::findPublication(full,"local-browser-v1",alias.id,receipt,checksum,&duplicate,{},checkingReceipt) && duplicate &&
+        receiptChecks==1 &&
         receipt==second && checksum==digest,"duplicate receipt survives lost browser response");
   auto profileHash=Opds::digestText(url), itemHash=Opds::digestText(url+'\0'+b.id);
   CatalogQueue::Journal queue;

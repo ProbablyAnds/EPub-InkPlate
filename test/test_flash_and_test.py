@@ -162,6 +162,113 @@ class PostFlashProtocol(unittest.TestCase):
             with patch.object(runner.time, "sleep"), patch.object(runner, "upload", side_effect=upload_error, return_value={"state":"added","sha256":ELF}):
                 runner.exercise(link, ELF, args)
 
+    def test_feedback_requires_all_raw_transitions_and_a_real_wait_frame(self):
+        values = {"slider-drawer": "20,24,24,0,1", "slider-display": "24,27,24,0,1",
+                  "slider-reader": "27,21,24,0,1", "feedback-fresh-back": "3",
+                  "refresh-input": "18,0,1", "grayscale-input": "18,0,1", "mono-input": "18,0,1",
+                  "resumeui-complete": "20,2,1,1234abcd"}
+        for bad, value in [(None, None), ("slider-display", "24,27,24,3,1"),
+                           ("refresh-input", "18,1,1"), ("resumeui-complete", "20,9,1,1234abcd"),
+                           ("resumeui-complete", "20,2,1,00000000"), ("frame", None)]:
+            with self.subTest(bad=bad, value=value):
+                observed = dict(values)
+                if bad in observed:
+                    observed[bad] = value
+                link = Mock()
+                link.overall = 0
+                link.frames.saved = set() if bad == "frame" else {"busy-wait"}
+                link.report = {}
+                link.wait.side_effect = lambda step, **_: observed[step]
+                if bad:
+                    with self.assertRaises(runner.Failure):
+                        runner.qualify_interactions(link, ELF)
+                else:
+                    runner.qualify_interactions(link, ELF)
+                    self.assertEqual(link.report["interaction_checks"]["status"], "PASS")
+
+    def test_ready_owner_must_stay_running(self):
+        link = Mock()
+        link.report = {}
+        link.s.readline.side_effect = [b"RRTRACE app 100,10,1,0", b"rst:0x1 (POWERON_RESET)"]
+        with patch.object(runner.time, "monotonic", side_effect=[0, 1, 2]), self.assertRaises(runner.Failure):
+            runner.observe_owner_dispatcher(link)
+        self.assertEqual(link.report["owner_stability_failure"]["cause"], "POWERON_RESET")
+        self.assertNotIn("owner_stability_seconds", link.report)
+
+    def test_owner_panel_requires_a_cold_and_warm_wave_at_each_light_and_exact_restore(self):
+        def make_link(replacement=None, gray=False, saved=55):
+            serial = SimulatedSerial()
+            report = {"events": []}
+            link = runner.Link(serial, RUN, report)
+            link.stage = "ownerpanel"
+            for setting, level in (("saved", saved), ("max", 63)):
+                for temperature, gap in (("cold", 10012), ("warm", 5)):
+                    step = "owner-panel-" + setting + "-" + temperature
+                    lamp = f"1,{63-level}" if level else "0,-1"
+                    start = f"{level},{3 if gray else 1},{gap},{lamp}"
+                    wave = "1,0,1414" if gray or temperature == "cold" else "0,1,465"
+                    end = f"{wave},{lamp}"
+                    for status, value in (("READY", start), ("PASS", end)):
+                        if replacement and (step, status) == replacement[:2]:
+                            value = replacement[2]
+                        serial.offer(f"{step} {status} {value}")
+            restored_lamp = f"1,{63-saved}" if saved else "0,-1"
+            restored = f"{saved},{saved},library,1,1,{restored_lamp}"
+            if replacement and replacement[0] == "owner-panel":
+                restored = replacement[2]
+            serial.offer("owner-panel PASS " + restored)
+            return link
+
+        link = make_link()
+        runner.qualify_owner_panel(link)
+        result = link.report["owner_display_check"]
+        self.assertEqual((result["status"], result["saved_light"], result["restored_light"]), ("PASS", 55, 55))
+        self.assertEqual([(c["light"], c["start"], c["full"], c["partial"]) for c in result["cycles"]],
+                         [(55, "cold", 1, 0), (55, "warm", 0, 1), (63, "cold", 1, 0), (63, "warm", 0, 1)])
+        self.assertTrue(link.pending_reboot and result["preference_verified"] and result["position_verified"])
+        for c in result["cycles"]:
+            sample = {"enabled": True, "dac_raw": 63 - c["light"]}
+            self.assertEqual(c["lamp_before"], sample)
+            self.assertEqual(c["lamp_after"], sample)
+        self.assertEqual(result["restored_lamp"], {"enabled": True, "dac_raw": 8})
+        for failure in (("owner-panel-saved-cold", "READY", "55,1,9999,1,8"),
+                        ("owner-panel-max-cold", "READY", "63,1,300,1,0"),
+                        ("owner-panel-max-warm", "READY", "55,1,5,1,8"),
+                        ("owner-panel-saved-warm", "READY", "55,1,10000,1,8"),
+                        ("owner-panel-saved-cold", "PASS", "0,0,250,1,8"),
+                        ("owner-panel-max-cold", "PASS", "1,0,0,1,0"),
+                        ("owner-panel-max-warm", "PASS", "1,0,1414,1,0"),
+                        ("owner-panel-saved-cold", "READY", "55,1,10012,0,-1"),
+                        ("owner-panel-saved-warm", "PASS", "0,1,465,1,55"),
+                        ("owner-panel-max-cold", "PASS", "1,0,1414,1,-1"),
+                        ("owner-panel-max-warm", "READY", "63,1,5,1,8"),
+                        ("owner-panel", "PASS", "55,63,library,1,1,1,8"),
+                        ("owner-panel", "PASS", "55,55,book,1,0,1,8"),
+                        ("owner-panel", "PASS", "55,55,library,1,1,1,0")):
+            with self.subTest(failure=failure):
+                link = make_link(failure)
+                with self.assertRaises(runner.Failure) as error:
+                    runner.qualify_owner_panel(link)
+                self.assertEqual(error.exception.step, failure[0])
+                self.assertEqual(link.report["owner_display_check"]["status"], "INCOMPLETE")
+        link = make_link(gray=True)
+        runner.qualify_owner_panel(link)
+        self.assertEqual(link.report["owner_display_check"]["status"], "PASS")
+        self.assertEqual(link.report["owner_display_check"]["warm_waveform"], "full-grayscale")
+        self.assertTrue(link.report["owner_display_check"]["position_verified"])
+        link = make_link(saved=0)
+        runner.qualify_owner_panel(link)
+        result = link.report["owner_display_check"]
+        off = {"enabled": False, "dac_raw": None}
+        self.assertEqual(result["restored_lamp"], off)
+        self.assertEqual(result["cycles"][0]["lamp_before"], off)
+        self.assertEqual(result["cycles"][1]["lamp_after"], off)
+        for value in ("0,1,10012,1,63", "0,1,10012,0,0"):
+            with self.subTest(off=value):
+                link = make_link(("owner-panel-saved-cold", "READY", value), saved=0)
+                with self.assertRaises(runner.Failure):
+                    runner.qualify_owner_panel(link)
+
     def test_short_diagnostic_cannot_satisfy_the_ten_minute_soak(self):
         self.exercise(idle_sample=True)
         self.assertEqual(self.report["short_idle_sample_ms"],3002)

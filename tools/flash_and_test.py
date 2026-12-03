@@ -162,7 +162,7 @@ class Link:
             reset = not planned
         self.pending_reboot = False
         self.stage = stage
-        if stage == "touchloop" and self.frame_dir is not None:
+        if stage in ("touchloop", "feedback") and self.frame_dir is not None:
             from reader_trace import FixtureFrames
             self.frames = FixtureFrames(self.frame_dir, self.run)
         if reset:
@@ -181,7 +181,7 @@ class Link:
             # With no MATCH the bounded firmware handshake returns to ordinary boot.
             self.pending_reboot = True
             raise Failure("identity", "running ELF SHA-256 differs")
-        suffix = f" {self.mac.lower()}" if stage in ("rearm","legacy") else ""
+        suffix = f" {self.mac.lower()}" if stage in ("rearm","legacy","ownerpanel") else ""
         if self.delay_match:
             # The USB bridge rebooted the board on re-open before the fixture could
             # park. Keep this verified boot in its five-second pre-I/O handshake.
@@ -290,7 +290,7 @@ class Link:
                 self.capture_panic(raw)
                 raise Failure(step, "reader panic, brownout or watchdog")
             line = raw.strip()
-            if self.stage == "touchloop" and self.frames is not None:
+            if self.stage in ("touchloop", "feedback") and self.frames is not None:
                 try:
                     if self.frames.feed(raw):
                         continue
@@ -416,7 +416,7 @@ class Link:
                 require(any(m["boot"] == self.stage and m["sample"] == required
                             for m in self.report.get("resources", [])), required, "device resource sample missing")
             return value
-        if self.stage == "touchloop" and getattr(self.frames, "label", None):
+        if self.stage in ("touchloop", "feedback") and getattr(self.frames, "label", None):
             raise Failure("touch-frames", "fixture framebuffer timed out before its verified end")
         raise Failure(step, "serial deadline expired")
 
@@ -742,6 +742,32 @@ def exercise_controls(link, elf, args, saved):
     link.wait("display-ui",timeout=120)
     link.report["display"]="Portrait, landscape, grayscale full refresh, mono restore and manual clean passed"
 
+def qualify_interactions(link, elf):
+    link.overall += 660
+    link.boot("feedback", elf)
+    link.ready()
+    results = {}
+    for step in ("slider-drawer", "refresh-input", "grayscale-input", "slider-display", "mono-input", "slider-reader", "feedback-fresh-back"):
+        value = link.wait(step, timeout=90)
+        if step.startswith("slider-"):
+            fields = [int(v) for v in value.split(",")]
+            require(len(fields) == 5 and fields[0] != fields[1] and fields[2:] == [24, 0, 1],
+                    step, "stationary input redrew the panel or release did not settle exactly once")
+        elif step.endswith("-input"):
+            require(value == "18,0,1", step, "busy touch or held release reached the destination")
+        else:
+            require(value == "3", step, "fresh Back did not work on all brightness surfaces")
+        results[step] = value
+    require(link.frames is not None and link.frames.saved == {"busy-wait"}, "feedback-frame", "missing wait notice on the physical framebuffer")
+    link.boot("resumeui", elf)
+    link.ready()
+    resume = link.wait("resumeui-complete", timeout=360)
+    match = re.fullmatch(r"(\d+),(\d+),(\d+),([a-f0-9]{8})", resume)
+    require(match and int(match[1]) >= 18 and int(match[2]) == 2 and int(match[3]) >= 1 and int(match[4], 16),
+            "resumeui-complete", "missing independent input, wait window or stable passage evidence")
+    link.report["interaction_checks"] = {"status": "PASS", "results": results, "wait_frame": "busy-wait", "dedicated_resume": resume}
+
+
 def qualify_publisher_font(link, elf):
     from publisher_font_fixture import build
     archive, original_font = build()
@@ -822,6 +848,8 @@ def exercise(link, elf, args):
         saved = offline(link)
         if not getattr(args, "network_only", False):
             exercise_controls(link, elf, args, saved)
+        if getattr(args, "interaction_checks", False):
+            qualify_interactions(link, elf)
         if getattr(args,"idle_sample",False):
             link.boot("idlesample",elf)
             link.ready()
@@ -951,6 +979,13 @@ def exercise(link, elf, args):
             except Exception as e:
                 link.report["cleanup"] = "FAIL"
                 pending = pending or e
+        if getattr(args, "interaction_checks", False) and not pending:
+            try:
+                link.boot("ownerpanel", elf)
+                link.ready()
+                qualify_owner_panel(link)
+            except Exception as e:
+                pending = e
         try:
             demo = installed_fixture and not pending
             link.boot("demo" if demo else "owner", elf)
@@ -961,6 +996,8 @@ def exercise(link, elf, args):
                 network_params(link, installed_fixture, station)
                 link.wait("demo")
             link.wait("dispatcher", timeout=12)
+            if getattr(args, "interaction_checks", False) and not pending:
+                observe_owner_dispatcher(link)
             link.report["owner_restored"] = True
         except Exception as e:
             pending = pending or e
@@ -978,6 +1015,67 @@ def exercise(link, elf, args):
                     pass
     if pending:
         raise pending
+
+
+def qualify_owner_panel(link):
+    result = {"status": "INCOMPLETE", "cycles": []}
+    link.report["owner_display_check"] = result
+    def lamp_sample(step, light, enabled, raw):
+        expected = (1, 63 - light) if light else (0, -1)
+        require((enabled, raw) == expected, step, "physical lamp enable or DAC readback differs from requested brightness")
+        return {"enabled": bool(enabled), "dac_raw": raw if enabled else None}
+
+    for setting in ("saved", "max"):
+        for temperature in ("cold", "warm"):
+            step = f"owner-panel-{setting}-{temperature}"
+            value = link.wait(step, status="READY", timeout=36)
+            match = re.fullmatch(r"(\d{1,2}),([13]),(\d{1,8}),([01]),(-1|\d{1,3})", value)
+            require(match, step, "missing brightness, display mode, idle interval or physical lamp reading")
+            light, bits, gap, enabled, raw = map(int, match.groups())
+            if not result["cycles"]:
+                result.update(saved_light=light, pixel_bits=bits)
+            warm = temperature == "warm"
+            target = result["saved_light"] if setting == "saved" else 63
+            require(light == target and 0 <= light <= 63 and bits == result["pixel_bits"], step,
+                    "display mode or requested owner brightness changed")
+            require(gap <= 1000 if warm else gap >= 10000, step, "panel idle interval does not qualify")
+            cycle = {"setting": setting, "start": temperature, "light": light, "idle_ms": gap}
+            result["cycles"].append(cycle)
+            cycle["lamp_before"] = lamp_sample(step, light, enabled, raw)
+            value = link.wait(step, timeout=35)
+            match = re.fullmatch(r"([01]),([01]),(\d{1,8}),([01]),(-1|\d{1,3})", value)
+            require(match, step, "missing completed waveform counts, duration or physical lamp reading")
+            full, partial, duration, enabled, raw = map(int, match.groups())
+            cycle["lamp_after"] = lamp_sample(step, light, enabled, raw)
+            expected = (0, 1) if warm and bits == 1 else (1, 0)
+            require((full, partial) == expected and duration > 0, step,
+                    "power-good and completed production waveform were not verified")
+            cycle.update(full=full, partial=partial, waveform_ms=duration, power_good_verified=True)
+    value = link.wait("owner-panel", timeout=15)
+    link.pending_reboot = True  # The owner probe parks its peripherals before the next boot.
+    match = re.fullmatch(r"(\d{1,2}),(\d{1,2}),(book|library),1,1,([01]),(-1|\d{1,3})", value)
+    require(match and int(match[1]) == int(match[2]) == result["saved_light"], "owner-panel",
+            "owner brightness, caller or saved reading position was not restored")
+    result["restored_lamp"] = lamp_sample("owner-panel", int(match[2]), int(match[4]), int(match[5]))
+    result.update(restored_light=int(match[2]), caller=match[3], preference_verified=True, position_verified=True)
+    result["warm_waveform"] = "partial" if result["pixel_bits"] == 1 else "full-grayscale"
+    result["status"] = "PASS"
+
+
+def observe_owner_dispatcher(link, seconds=60):
+    from reader_trace import diagnostic
+    deadline = time.monotonic() + seconds
+    fatal = {"rom-reset", "app-start", "panic", "abort", "brownout", "task-watchdog", "stack-overflow"}
+    while time.monotonic() < deadline:
+        raw = link.s.readline()
+        if not raw:
+            continue
+        event = diagnostic(raw)
+        early_boot = event and event["event"] == "app" and event["args"][1:2] == [1]
+        if event and (event["event"] in fatal or early_boot):
+            link.report["owner_stability_failure"] = event
+            raise Failure("owner-stability", "owner dispatcher restarted or faulted during passive observation")
+    link.report["owner_stability_seconds"] = seconds
 
 
 def start_review(serial, report, log_path):
@@ -999,6 +1097,7 @@ def main():
     p.add_argument("--build-dir", type=Path, required=True)
     p.add_argument("--network-only", action="store_true",
                    help="after qualifying the disposable two-book shelf, run only acquisition and intake")
+    p.add_argument("--interaction-checks", action="store_true", help="replay contacts during full refresh, grayscale, brightness drags and dedicated Library Resume")
     p.add_argument("--publisher-font", action="store_true", help="stream a compact IDPF-obfuscated EPUB and verify its rendered face and offline resume")
     p.add_argument("--idle-sample",action="store_true",help="characterize a separate three-second fixture timer before the full idle test")
     p.add_argument("--idle-timers", action="store_true", help="measure the real ten-minute timeout and externally wake Never")

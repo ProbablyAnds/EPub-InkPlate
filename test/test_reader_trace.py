@@ -16,6 +16,13 @@ class PhysicalDiagnostics(unittest.TestCase):
                          {"event": "stack-overflow", "task": "GetEvent"})
         self.assertIsNone(diagnostic(b"some private book title or wireless password"))
 
+    def test_startup_evidence_keeps_only_hardware_stage_and_numbers(self):
+        self.assertEqual(diagnostic(b"E Platform startup failed: touch-driver"),
+                         {"event": "platform-failure", "stage": "touch-driver"})
+        self.assertEqual(diagnostic(b"RR-ACK touch-fail 1,0,0,0")["args"], [1, 0, 0, 0])
+        self.assertIsNone(diagnostic(b"RR-ACK private-title 1,0,0,0"))
+        self.assertIsNone(diagnostic(b"RR-ACK touch-fail 1,0,0,0 private-title"))
+
     def test_checked_frame_is_right_portrait_with_white_background(self):
         run = "1234567890ab" * 2
         prefix = f"RRFRAME {run} ".encode()

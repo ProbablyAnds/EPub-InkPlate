@@ -16,10 +16,10 @@ from pathlib import Path
 
 
 class FixtureFrames:
-    """Decode only the five disposable, run-bound portrait scenes exported by the I6P."""
+    """Decode only disposable, run-bound portrait scenes exported by the I6P."""
 
     width, height = 758, 1024
-    labels = frozenset(("book", "book-menu", "shelf", "find", "results"))
+    labels = frozenset(("book", "book-menu", "shelf", "find", "results", "busy-wait"))
 
     def __init__(self, output_dir, run_id):
         if not re.fullmatch(r"[0-9a-f]{24}", run_id):
@@ -101,6 +101,14 @@ def diagnostic(line):
     if b"abort() was called at PC" in line:
         pos = re.search(rb"PC (0x[0-9a-fA-F]+)", line)
         return {"event": "abort", "pc": pos[1].decode() if pos else None}
+    if match := re.search(rb"Platform startup failed:\s*(i2c-[a-z-]{1,28}|touch-driver|platform-[a-z-]{1,28})\b", line):
+        return {"event": "platform-failure", "stage": match[1].decode()}
+    if match := re.fullmatch(rb"RR-(I2C|ACK) (boot|settled|wire|display|battery|touch-fail) ([-\d]{1,10},[-\d]{1,10},[-\d]{1,10},[-\d]{1,10})", line.strip()):
+        try:
+            values = list(map(int, match[3].split(b",")))
+        except ValueError:
+            return None
+        return {"event": match[1].decode().lower(), "stage": match[2].decode(), "args": values}
     if line.strip() == b"RR1 WAIT":
         return {"event": "app-start"}
     match = re.fullmatch(rb"RRTRACE ([a-z][a-z0-9-]{0,31}) ((?:-?[0-9]+,){0,9}-?[0-9]+)", line.strip())

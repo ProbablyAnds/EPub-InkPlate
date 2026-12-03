@@ -10,16 +10,32 @@
 #include "viewers/reader_shell.hpp"
 #include "models/library_search.hpp"
 #include "models/shelf_context.hpp"
+#include "models/edition_digest.hpp"
+#include "viewers/html_interpreter.hpp"
 #include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <thread>
 #include <csignal>
 #include <sys/resource.h>
+#include <sys/statvfs.h>
 
 namespace fs = std::filesystem;
 using TickClock = std::chrono::steady_clock;
 const fs::path card = MAIN_FOLDER, books = card / "books";
+static bool useReferenceCardCapacity = false;
+extern "C" int __real_statvfs(const char *, struct statvfs *);
+extern "C" int __wrap_statvfs(const char *path, struct statvfs *volume) {
+  const int result = __real_statvfs(path, volume);
+  if (result == 0 && useReferenceCardCapacity && path == card && volume->f_frsize) {
+    // A screenshot of this fixture should not report the host's changing free
+    // space. The mount check, file enumeration and measured book sizes stay real.
+    volume->f_blocks = (uint64_t{4} << 30) / volume->f_frsize;
+    volume->f_bavail = volume->f_bfree = (uint64_t{3} << 30) / volume->f_frsize;
+    useReferenceCardCapacity = false;
+  }
+  return result;
+}
 void exitApp() {}
 // The Linux port lacks an input source for TOUCH_TRIAL. Send gestures directly
 // to the normal application dispatcher, with the real model and renderer.
@@ -80,6 +96,41 @@ static void tap(int x, int y) {
   appController.inputEvent({EventMgr::EventKind::TAP, uint16_t(x), uint16_t(y), 0});
   appController.finishTransitions();
 }
+static void slide(EventMgr::EventKind kind,int x,int y) {
+  appController.inputEvent({kind,uint16_t(ReaderShell::x(x)),uint16_t(ReaderShell::y(y)),0});
+  appController.finishTransitions();
+}
+static void checkSlider(int left,int width,int y) {
+  using Kind=EventMgr::EventKind;
+  const auto before=ReaderShell::light();
+  const auto writes=fs::last_write_time(card/"config.txt");
+  const int target=before<32?48:12;
+  const int x=left+(width*target+31)/63;
+  uint32_t paints=screen.updateCount();
+  slide(Kind::SLIDER_DOWN,x,y);
+  for(int i=0;i<32;++i) slide(Kind::SLIDER_MOVE,x+(i%3)-1,y);
+  check(ReaderShell::light()==target && screen.updateCount()==paints && fs::last_write_time(card/"config.txt")==writes,
+        "a held noisy slider previews the lamp without repainting or saving");
+  slide(Kind::SLIDER_UP,x,y);
+  check(ReaderShell::light()==target && screen.updateCount()==paints+1 && fs::last_write_time(card/"config.txt")!=writes,
+        "a changed brightness release paints once and publishes the level");
+  const auto committed=fs::last_write_time(card/"config.txt");
+  slide(Kind::SLIDER_UP,x,y);
+  slide(Kind::SLIDER_DOWN,x,y);slide(Kind::SLIDER_UP,x,y);
+  const int boundary=left+((2*target+1)*width+63)/126;
+  for(int i=0;i<12;++i) {
+    int noisy=boundary+(i%3)-1;
+    slide(Kind::SLIDER_DOWN,noisy,y);slide(Kind::SLIDER_UP,noisy,y);
+  }
+  check(screen.updateCount()==paints+1 && fs::last_write_time(card/"config.txt")==committed,
+        "duplicate releases and repeated noisy contact at a step boundary produce no paint or write");
+  slide(Kind::SLIDER_DOWN,left,y);slide(Kind::SLIDER_MOVE,left+width,y);
+  slide(Kind::SLIDER_CANCEL,left+width,y);slide(Kind::SLIDER_UP,left,y);
+  check(ReaderShell::light()==target && screen.updateCount()==paints+1 && fs::last_write_time(card/"config.txt")==committed,
+        "cancelled drag restores brightness and consumes a late release");
+  const int restore=left+(width*before+31)/63;
+  slide(Kind::SLIDER_DOWN,restore,y);slide(Kind::SLIDER_UP,restore,y);
+}
 static void settled() {
   const auto deadline=TickClock::now()+std::chrono::seconds(20);
   while(bookController.pendingPreparation() && TickClock::now()<deadline) {
@@ -110,6 +161,8 @@ static void findText(const std::string &query) {
   }
   tap(691,873);
 }
+#include "reader_busy_checks.hpp"
+#include "reader_panel_checks.hpp"
 int main(int argc, char **argv) {
   check(fs::exists(card / ".fixture-only"), "exclusive disposable card");
   if (argc == 2 && std::string(argv[1]) == "bad-font") {
@@ -136,6 +189,72 @@ int main(int argc, char **argv) {
   if (stage.empty()) check(fs::is_empty(books), "empty fixture directory");
   check(config.read() && appFonts.setup(), "settings and fonts");
   screen.setup(Screen::PixelResolution::ONE_BIT, Screen::Orientation::LEFT);
+  if (stage=="panel-resume" || stage=="panel-wake") {
+    checkFailedPanelRefresh(stage=="panel-wake");
+    return 0;
+  }
+  if (stage.starts_with("rich-")) {
+    const auto file=books/"rr-resume-probe.epub";
+    const auto digest=Opds::fileDigest(file);
+    check(EditionState::validDigest(digest),"long EPUB is on the disposable card");
+    if (stage=="rich-resume") {
+      auto book=EPub::Make();
+      EditionState::Record record;
+      record.basename=file.filename();
+      record.anchor={6,3819};
+      check(book && book->open(file.c_str()) && book->getItemCount()>=63 &&
+            HTMLInterpreter::translateLegacy(book,record.anchor,true),"resolve a nonzero legacy anchor in a long EPUB2 spine");
+      record.bookmarks.push_back(record.anchor);
+      check(EditionState::nextRecent(card,record.recent) && EditionState::save(card,digest,record) &&
+            ShelfContext::save(card,{}),"prepare an authenticated saved passage on the shelf");
+    }
+    auto record=EditionState::lookup(card,digest);
+    check(record && !record->bookmarks.empty(),"saved edition and bookmark");
+    if (stage=="rich-invalid" || stage=="rich-interrupt") {
+      if (stage=="rich-invalid") {record->anchor={30000,25};check(EditionState::save(card,digest,*record),"store an unmappable locator");}
+      ShelfContext::State wake;wake.wakeName=file.filename();wake.wakeDigest=digest;
+      check(ShelfContext::save(card,wake),"store verified automatic wake target");
+    }
+    booksDirController.setup();
+    appController.startRegression();
+    ShelfContext::State nav;
+    if (stage=="rich-interrupt") {
+      check(ShelfContext::load(card,nav) && nav.wakeDigest.empty(),"an interrupted automatic open cannot repeat itself on next boot");
+      std::_Exit(0);
+    }
+    appController.finishTransitions();
+    if (stage=="rich-invalid") {
+      check(appController.current()==AppController::Ctrl::BOOK && !ReaderBusy::active(),"failed resume releases the touch barrier");
+      tap(379,315);
+      check(appController.current()==AppController::Ctrl::BOOK,"stale Resume-row coordinates cannot dismiss recovery");
+      tap(100,930);
+      check(appController.current()==AppController::Ctrl::DIR && EditionState::lookup(card,digest)->anchor==record->anchor &&
+            ShelfContext::load(card,nav) && nav.wakeDigest.empty(),"Back retains the unmappable saved position and clears automatic retry");
+      tap(637,315);tap(555,930);settled();
+      auto recovered=EditionState::lookup(card,digest);
+      check(appController.current()==AppController::Ctrl::BOOK && recovered && recovered->anchor==EditionState::Anchor{0,0} &&
+            recovered->bookmarks==record->bookmarks,"explicit start-over renders the first passage and retains bookmarks");
+    } else {
+      check(appController.current()==AppController::Ctrl::DIR && booksDirController.showingShelf(),"fresh shelf ready for the dedicated Resume button");
+      const auto notices=ReaderBusy::presentations();
+      tap(637,315);
+      check(appController.current()==AppController::Ctrl::BOOK && ReaderBusy::presentations()>notices,"Resume starts opening the selected edition");
+      if (bookController.pendingPreparation()) {
+        for (int n=0;n<6;++n) bookController.inputEvent({EventMgr::EventKind::TAP,uint16_t(n%2?379:726),512,0});
+        appController.finishTransitions();
+      }
+      settled();
+      check(appController.current()==AppController::Ctrl::BOOK && !ReaderBusy::active() && !readerOverlay.visible() &&
+            bookController.logicalAnchor()==PageId{record->anchor.spine,record->anchor.offset} && bookController.activeBook()->getEditionDigest()==digest &&
+            ShelfContext::load(card,nav) && nav.wakeDigest==digest,"cold dedicated Resume renders and re-arms the exact nonzero passage after queued taps");
+      tap(379,512);check(readerOverlay.toolbarVisible(),"first fresh tap opens reader controls");
+      tap(100,888);
+      check(appController.current()==AppController::Ctrl::DIR && EditionState::lookup(card,digest)->bookmarks==record->bookmarks,
+            "leaving the resumed edition preserves its bookmarks");
+    }
+    pageLocs.stopControlTask();
+    return 0;
+  }
   if (stage.empty()) {
     const auto path=card/"svg-jpeg-bands.epub";
     fs::copy_file("test/fixtures/svg-jpeg-bands.epub",path);
@@ -151,6 +270,10 @@ int main(int argc, char **argv) {
   booksDirController.setup();
   appController.startRegression();
   appController.finishTransitions();
+  if (stage=="busy") {
+    checkBusyInput();
+    return 0;
+  }
   if (stage=="after-back") {
     check(appController.current()==AppController::Ctrl::DIR && booksDirController.showingResults() &&
           booksDirController.resultCount()==BooksDir::SEARCH_LIMIT,
@@ -252,6 +375,13 @@ int main(int argc, char **argv) {
   tap(658,888);
   check(readerOverlay.lightVisible(),"Light opens slider above toolbar");
   capture("reader-light");
+  checkSlider(411,294,730);
+  const int savedLight=ReaderShell::light();
+  slide(EventMgr::EventKind::SLIDER_DOWN,701,730);tap(100,888);
+  slide(EventMgr::EventKind::SLIDER_MOVE,411,730);slide(EventMgr::EventKind::SLIDER_UP,411,730);
+  check(booksDirController.showingResults() && ReaderShell::light()==savedLight,
+        "reader Back cancels preview and stale slider events cannot change the caller's lamp");
+  tap(w/2,437);tap(112,660);settled();tap(379,512);tap(658,888);
   appController.inputEvent({EventMgr::EventKind::SLIDER_DOWN,411,730,0});
   appController.inputEvent({EventMgr::EventKind::SLIDER_MOVE,705,730,0});
   std::this_thread::sleep_for(std::chrono::milliseconds(4100));
@@ -336,11 +466,23 @@ int main(int argc, char **argv) {
   }
   tap(665,971);check(readerSettings.showingDrawer(),"bottom Settings opens right-edge drawer");
   capture("settings-drawer");
+  checkSlider(327,311,486);
+  const int committedDrawer=ReaderShell::light();
+  slide(EventMgr::EventKind::SLIDER_DOWN,630,486);
   tap(94,442);check(booksDirController.showingShelf() && appController.current()==AppController::Ctrl::DIR,"outside tap returns to underlying shelf");
+  slide(EventMgr::EventKind::SLIDER_UP,630,486);
+  check(ReaderShell::light()==committedDrawer,"closing the Settings drawer cancels a live preview before its late release");
   tap(665,971);tap(400,897);capture("all-settings");
   tap(379,184);tap(560,430);
   check(screen.getWidth()==1024 && screen.getHeight()==758,"landscape display uses rotated canvas");
   capture("display-landscape");
+  checkSlider(28,701,225);
+  const int savedDisplay=ReaderShell::light();
+  slide(EventMgr::EventKind::SLIDER_DOWN,696,225);tap(ReaderShell::x(53),ReaderShell::y(90));
+  slide(EventMgr::EventKind::SLIDER_UP,696,225);
+  check(ReaderShell::light()==savedDisplay && !readerSettings.wantsSlider(ReaderShell::x(696),ReaderShell::y(225)),
+        "Display Back cancels its drag and a stale lift cannot change brightness");
+  tap(ReaderShell::x(379),ReaderShell::y(184));
   tap(ReaderShell::x(186),ReaderShell::y(430));
   check(screen.getWidth()==758 && screen.getHeight()==1024,"portrait canvas restored");
   tap(692,962);tap(379,511);capture("status-settings");tap(53,90);tap(53,90);
@@ -350,8 +492,11 @@ int main(int argc, char **argv) {
   tap(379,681);tap(187,967); // Cancel sleep before action
   tap(56,89); // Power → All settings
   tap(53,90); // Back to the Library main screen
+  useReferenceCardCapacity = std::getenv("RR_HOST_SCREENS") != nullptr;
   tap(477,975);
   check(appController.current()==AppController::Ctrl::SYSTEM,"Storage bottom tab");
+  if (std::getenv("RR_HOST_SCREENS"))
+    check(!useReferenceCardCapacity, "Storage screenshot uses the disposable card and its reference capacity");
   capture("storage");
   tap(359,510);tap(371,221);tap(565,964);capture("removal-confirmation");tap(167,959);
   check(fs::exists(books/"a.epub")&&fs::exists(books/"b.epub"),"cancel removal preserves both files");

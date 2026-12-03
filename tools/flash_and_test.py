@@ -827,6 +827,16 @@ def qualify_publisher_font(link, elf):
                                      "css_registered_glyph": "R", "radio_off_on_both_boots": True, "saved_passage": saved}
 
 
+def record_lan_fixture(report, stats_path):
+    try:
+        stats = json.loads(stats_path.read_text())
+    except (OSError, ValueError):
+        return
+    counters = ("tcp", "tls", "tls_failed", "get", "read_client_hello", "write_server_hello",
+                "read_client_key_exchange", "read_finished", "write_finished")
+    report["lan_fixture_counts"] = {key: stats[key] for key in counters if type(stats.get(key)) is int}
+
+
 def exercise(link, elf, args):
     if getattr(args,"legacy_inventory",None) and not args.cleanup_run:
         bind_legacy(link,elf,args.legacy_inventory)
@@ -902,6 +912,7 @@ def exercise(link, elf, args):
                     fixture = stack.enter_context(lan_catalog.serve(args.lan_bind, Path(tmp), getattr(args,"lan_interface",None)))
                 except (OSError, subprocess.SubprocessError):
                     raise Failure("catalog", "temporary LAN fixture could not start", "BLOCKED") from None
+                stack.callback(record_lan_fixture, link.report, Path(tmp) / "stats.json")
             else:
                 raise Failure("catalog", "fixture LAN address unavailable", "BLOCKED")
             link.report["network"] = "IN PROGRESS"

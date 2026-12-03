@@ -202,6 +202,14 @@ class PostFlashProtocol(unittest.TestCase):
                     link.boot("storage", ELF)
                 self.assertTrue(any(e["boot"] == stage and e["step"] == "reset-ready" for e in link.trace))
 
+    def test_lan_diagnostics_keep_only_counts_even_on_failed_handshakes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            stats = Path(temp) / "stats.json"
+            stats.write_text('{"tcp": 4, "tls": 1, "tls_failed": 2, "get": 1, "by_interface": {}, "url": "unused", "write_finished": "invalid"}')
+            report = {}
+            runner.record_lan_fixture(report, stats)
+            self.assertEqual(report["lan_fixture_counts"], {"tcp": 4, "tls": 1, "tls_failed": 2, "get": 1})
+
     def test_touch_recovery_diagnostics_preserve_the_boot_stage(self):
         link = runner.Link(SimulatedSerial(), RUN, {"events": []})
         link.stage = "start"

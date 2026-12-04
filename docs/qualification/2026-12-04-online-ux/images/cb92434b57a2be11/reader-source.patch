@@ -1,0 +1,3100 @@
+diff --git a/sdkconfig.native b/sdkconfig.native
+index b465797..89ceed0 100644
+--- a/sdkconfig.native
++++ b/sdkconfig.native
+@@ -3,6 +3,8 @@ CONFIG_ESP_HTTP_CLIENT_ENABLE_CUSTOM_TRANSPORT=y
+ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+ CONFIG_MBEDTLS_HAVE_TIME_DATE=y
++# Keep fixed-point curve tables in flash to speed up fresh TLS handshakes on the reader.
++CONFIG_MBEDTLS_ECP_FIXED_POINT_OPTIM=y
+ CONFIG_ML_PACKET_FILTER_ENFORCE=y
+ CONFIG_ML_DERP_VERIFY_CERT=y
+ CONFIG_ML_CTRL_TLS=y
+diff --git a/src/controllers/catalog_controller.cpp b/src/controllers/catalog_controller.cpp
+index a7c32c7..daf659f 100644
+--- a/src/controllers/catalog_controller.cpp
++++ b/src/controllers/catalog_controller.cpp
+@@ -9,6 +9,7 @@
+ #include "models/card_storage.hpp"
+ #include "viewers/reader_shell.hpp"
+ #include "viewers/catalog_icons.hpp"
++#include "viewers/catalog_status_layout.hpp"
+ #include "controllers/clock.hpp"
+ #include <ctime>
+ #include "models/page_locs.hpp"
+@@ -69,6 +70,21 @@ const char *wifiFailure() {
+     return "Connected, but the network could not be saved.";
+   return "Wi-Fi association failed. Check signal and network.";
+ }
++struct StatusFont {
++  int advance(char c, int pt) const {
++    const auto *g=appFonts.getFont(SYSTEM_REGULAR_FONT_INDEX)->getGlyph(static_cast<unsigned char>(c),pt);
++    return g ? g->advance : 0;
++  }
++  int lineHeight(int pt) const { return std::max<int>(1,appFonts.getFont(SYSTEM_REGULAR_FONT_INDEX)->getLineHeight(pt)); }
++  int descent(int pt) const { return std::max<int>(0,-appFonts.getFont(SYSTEM_REGULAR_FONT_INDEX)->getDescenderHeight(pt)); }
++};
++auto statusLine(Page &page,bool privateText=false) {
++  return [&page,privateText](std::string_view text,int x,int baseline,int pt) {
++    std::string value(text);
++    page.putStrAt(value,Pos(x,baseline),Page::Format{.fontIndex=SYSTEM_REGULAR_FONT_INDEX,.fontSize=int16_t(pt)});
++    if (privateText) mbedtls_platform_zeroize(value.data(),value.size());
++  };
++}
+ #if RR_HAS_MICROLINK
+ // The catalog worker publishes this transient URL only to the foreground UI.
+ // Neither USB tracing nor the fixture screenshot protocol reads this mailbox.
+@@ -104,16 +120,12 @@ void displayApproval(const char *url, bool canCancel) {
+   auto page = Page::Make(appFonts);
+   page->start(Page::Format{});
+   ReaderShell::status(*page);
+-  ReaderShell::text(*page, "Approve this reader", 24, 103, 710, 18);
+-  ReaderShell::text(*page, "Open this private Tailscale link on your computer.", 34, 200, 690, 12);
+-  int y = 285;
+-  std::string_view link(url);
+-  while (!link.empty()) {
+-    const auto n = std::min<size_t>(36, link.size());
+-    ReaderShell::text(*page, std::string(link.substr(0, n)), 34, y, 690, 12);
+-    link.remove_prefix(n);
+-    y += 48;
+-  }
++  StatusFont font;
++  CatalogStatus::Bounds bounds(Screen::getWidth(),Screen::getHeight());
++  const auto draw=statusLine(*page);
++  const int titleEnd=CatalogStatus::heading(bounds,CatalogStatus::approvalTitle,font,draw);
++  const int bodyEnd=CatalogStatus::body(bounds,titleEnd,CatalogStatus::approvalReason,font,draw);
++  CatalogStatus::loginLink(bounds,bodyEnd,url,font,statusLine(*page,true));
+   if (canCancel)
+     ReaderShell::button(*page, "Cancel", 24, 931, 710, 64);
+   page->paint();
+@@ -130,56 +142,55 @@ bool nativeAvailable() {
+   return false;
+ #endif
+ }
+-void displayBusy(const char *operation, size_t bytes, bool cancelled, Catalog::Phase phase) {
++void displayBusy(const char *operation, size_t bytes, bool cancelled, Catalog::Phase phase,
++                 bool cancellable = true, bool privateRoute = false) {
+   namespace R = ReaderShell;
+   auto page = Page::Make(appFonts);
+   page->start(Page::Format{});
+   R::status(*page);
+-  R::text(*page, operation, 24, 103, 710, 18);
+-  R::rule(*page, 24, 136, 710);
+-  const char *description = "Preparing";
+-  switch (phase) {
+-  case Catalog::Phase::Preparing:
+-    break;
+-  case Catalog::Phase::Joining:
+-    description = std::string_view(wifi.lastJoinStage()) == "wifi_dhcp" ? "Waiting for DHCP address"
+-                                                                        : "Joining local Wi-Fi";
+-    break;
+-  case Catalog::Phase::Tunnel:
+-    description = "Connecting this reader to Tailscale";
+-    break;
+-  case Catalog::Phase::Resolving:
+-    description = "Checking service address and private route";
+-    break;
+-  case Catalog::Phase::TLS:
+-    description = "Verifying TLS certificate";
+-    break;
+-  case Catalog::Phase::Reading:
+-    description = "Receiving catalog";
+-    break;
+-  case Catalog::Phase::Receiving:
+-    description = "Receiving EPUB";
+-    break;
+-  case Catalog::Phase::Checking:
+-    description = "Checking EPUB and content identity";
+-    break;
+-  case Catalog::Phase::Indexing:
+-    description = "Updating Library index";
+-    break;
+-  }
+-  R::text(*page, cancelled ? "Cancelling transfer" : description, 34, 208, 690, 13);
+-  R::text(*page, "Changes are in progress, please wait", 34, 337, 690, 10);
+-  if (bytes) {
+-    auto total = Catalog::expectedBytes();
+-    std::string line = std::to_string(bytes / 1024) + " KiB";
+-    if (total > 0)
+-      line += " / " + std::to_string(total / 1024) + " KiB";
+-    R::text(*page, line, 34, 270, 690, 12);
++  StatusFont font;
++  CatalogStatus::Bounds bounds(Screen::getWidth(),Screen::getHeight());
++  const auto draw=statusLine(*page);
++  const int titleEnd=CatalogStatus::heading(bounds,operation,font,draw);
++  page->setRegion(Dim(bounds.width,2),Pos(bounds.left,titleEnd+bounds.gap/2));
++  const int bodyEnd=CatalogStatus::body(bounds,titleEnd,CatalogStatus::reason(phase,privateRoute,cancelled),font,draw);
++  if (!cancelled && phase==Catalog::Phase::Receiving && bytes) {
++    const auto total=Catalog::expectedBytes();
++    std::string line=std::to_string(bytes/1024)+" KiB";
++    if (total>0) line+=" / "+std::to_string(total/1024)+" KiB";
++    CatalogStatus::paragraph(line,bounds.left,bodyEnd+bounds.gap,bounds.width,12,true,font,draw);
+   }
+-  R::button(*page, "Cancel", 24, 931, 710, 64);
++  if (cancellable && !cancelled) R::button(*page, "Cancel", 24, 931, 710, 64);
+   page->paint();
++  if (!cancelled) {
++    if (const auto *step=Catalog::progressStage(phase)) ReaderSelfTest::onlineUx("paint",step);
++  }
+ }
+ } // namespace
++void CatalogController::openEntry(size_t i, bool automatic) {
++  auto &e = feed.rows.at(i);
++  selected = i;
++  automaticDetail = automatic;
++  std::string sum;
++  std::optional<ReaderBusy::Modal> checking;
++  existing = !e.id.empty() && Opds::findPublication(Catalog::storage(), identity(), e.id, saved, sum, nullptr, {}, [&] {
++    if (!checking) {
++      checking.emplace(ReaderBusy::Action::Storage);
++      Catalog::phase(Catalog::Phase::Checking);
++      displayBusy("Checking the saved edition",0,false,Catalog::Phase::Checking,false);
++    }
++  });
++  sessionKey = existing ? saved : "";
++  savedChecksum = std::move(sum);
++  show(View::DETAIL);
++}
++bool CatalogController::indexDownloaded(std::string &name) {
++  if (booksDir.findByFilename(name.c_str()) >= 0) return true;
++  Catalog::phase(Catalog::Phase::Indexing);
++  displayBusy("EPUB saved to SD card",0,false,Catalog::Phase::Indexing,false);
++  int16_t index = -1;
++  return booksDir.refresh(name.data(),index,false,false) && booksDir.findByFilename(name.c_str()) >= 0;
++}
+ void CatalogController::fixtureApproval(const char *url) {
+ #if RR_HAS_MICROLINK
+   if (!ReaderPaths::fixtureProfile)
+@@ -192,7 +203,9 @@ void CatalogController::fixtureApproval(const char *url) {
+     auto page = Page::Make(appFonts);
+     page->start(Page::Format{});
+     ReaderShell::status(*page);
+-    ReaderShell::text(*page, "Checking reader approval", 24, 103, 710, 18);
++    StatusFont font;
++    CatalogStatus::Bounds bounds(Screen::getWidth(),Screen::getHeight());
++    CatalogStatus::heading(bounds,"Checking reader approval",font,statusLine(*page));
+     page->paint();
+     visible = false;
+   }
+@@ -248,7 +261,7 @@ bool CatalogController::demoSleepProbe(bool beforeSleep) {
+ const char *
+ CatalogController::run(const char *label,
+                        const std::function<const char *(Opds::Transfer &, const Opds::Cancel &)> &operation,
+-                       bool usesCatalog) {
++                       bool usesCatalog, Catalog::Phase activity) {
+   std::unique_lock dispatch(operationGate, std::try_to_lock);
+   if (!dispatch)
+     return "Another catalog operation is in progress.";
+@@ -257,10 +270,16 @@ CatalogController::run(const char *label,
+   eventMgr.setStayOn(true);
+   const auto &route = (view == View::PROFILE || view == View::PRIVATE) ? draft : profile;
+   const bool native = usesCatalog && !demo && route.native;
+-  Catalog::phase(Catalog::Phase::Preparing);
+-  // The cancel target and private connection status must be fully painted
+-  // before the worker starts Wi-Fi, the control handshake, or catalog TLS.
+-  displayBusy(label, 0, false, native ? Catalog::Phase::Tunnel : Catalog::Phase::Preparing);
++  const auto initial = !usesCatalog ? Catalog::Phase::Preparing :
++      !wifi.connected() ? Catalog::Phase::Joining :
++      native && !NativeTunnel::matchesPeer(route.peer.c_str()) ? Catalog::Phase::Tunnel : activity;
++  Catalog::phase(initial);
++  // A warm shelf already has a visible Back control that cancels the pending
++  // page. Keep it on glass for short requests. Cold starts and file transfers
++  // always paint their operation and Cancel before handing the radio to the worker.
++  const bool warmShelf = view == View::FEED && quickSession && initial == Catalog::Phase::OpeningShelf;
++  bool modalVisible = !warmShelf;
++  if (modalVisible) displayBusy(label, 0, false, initial, true, native);
+   wifi.useDemo(demo);
+   struct Job : Catalog::NativeCatalogWorker::Job {
+     std::atomic<bool> cancel{};
+@@ -270,6 +289,7 @@ CatalogController::run(const char *label,
+     ApprovalPrompt approval;
+ #endif
+   } job;
++  if (modalVisible) job.progress.presented(initial,esp_timer_get_time()/1000);
+   job.execute = [&] {
+     Opds::Cancel cancelled = [&] { return job.cancel.load(); };
+     auto https = Catalog::transport(demo ? demoCa.c_str() : route.ca.c_str(),
+@@ -278,7 +298,9 @@ CatalogController::run(const char *label,
+     Opds::Transfer get = [&](const std::string &url, size_t limit, bool book, const Opds::Sink &sink,
+                              std::string &final) -> const char * {
+       // Verifying a previously imported file or reconciling its index uses only the card.
+-      job.progress.beginRequest();
++      job.progress.beginRequest(!wifi.connected() ? Catalog::Phase::Joining :
++                                native && !NativeTunnel::matchesPeer(route.peer.c_str()) ? Catalog::Phase::Tunnel :
++                                book ? Catalog::Phase::RequestingBook : Catalog::Phase::OpeningShelf);
+       const bool firstFixtureFeed = ReaderPaths::fixtureProfile && demo && view == View::HOME;
+       if (firstFixtureFeed)
+         ReaderSelfTest::catalogStage("wifi-start");
+@@ -297,7 +319,7 @@ CatalogController::run(const char *label,
+         const bool firstConnection = ReaderPaths::fixtureProfile && !NativeTunnel::active();
+         if (firstConnection)
+           ReaderSelfTest::nativeResourceSample("station");
+-        Catalog::phase(Catalog::Phase::Tunnel);
++        if (!NativeTunnel::matchesPeer(route.peer.c_str())) Catalog::phase(Catalog::Phase::Tunnel);
+         NativeTunnel::Options opts{route.peer.c_str(), ReaderPaths::fixtureProfile,
+                                    ReaderPaths::fixtureProfile && fixtureRelay,
+                                    ReaderPaths::fixtureProfile ? ReaderSelfTest::nativeFixtureAuthKey() : nullptr};
+@@ -358,7 +380,6 @@ CatalogController::run(const char *label,
+   if (!submitted && !job.error)
+     job.error = "Insufficient memory for catalog task.";
+   if (submitted) {
+-    int64_t nextUpdate = esp_timer_get_time() + 2000000;
+     bool showingLogin = false;
+ #if RR_HAS_MICROLINK
+     unsigned approvalRevision = 0;
+@@ -368,9 +389,10 @@ CatalogController::run(const char *label,
+       char link[ApprovalPrompt::capacity]{};
+       if (job.approval.read(approvalRevision, link)) {
+         const bool show = *link && !job.cancel.load();
+-        if (show)
++        if (show) {
+           displayApproval(link, true);
+-        else if (showingLogin && !job.cancel.load())
++          modalVisible = true;
++        } else if (showingLogin && !job.cancel.load())
+           displayBusy(label, job.progress.bytes(), false, Catalog::Phase::Tunnel);
+         showingLogin = show;
+         job.approval.painted.store(approvalRevision);
+@@ -385,14 +407,19 @@ CatalogController::run(const char *label,
+       if (eventMgr.someEventWaiting()) {
+         auto e = eventMgr.getEvent();
+         powerDown |= e.kind == EventMgr::EventKind::WAKEUP_BUTTON;
+-        const bool cancelTap = e.kind == EventMgr::EventKind::TAP && ReaderShell::designY(e.y) >= 922;
++        const int x=ReaderShell::designX(e.x), y=ReaderShell::designY(e.y);
++        const bool cancelTap = e.kind == EventMgr::EventKind::TAP &&
++            (modalVisible ? (x>=24 && x<734 && y>=922 && y<1010) : (x<94 && y>=48 && y<134));
++        if (cancelTap && !job.cancel.load()) ReaderSelfTest::onlineUx("tap","cancel");
+         if ((powerDown || cancelTap) && !job.cancel.exchange(true) && !native)
+           displayBusy(label, job.progress.bytes(), true, Catalog::phase());
+       }
+-      if (!showingLogin && !job.cancel && esp_timer_get_time() >= nextUpdate &&
+-          job.progress.update(native, [&](Catalog::Phase phase, size_t bytes) { displayBusy(label,bytes,false,phase); })) {
+-        nextUpdate = esp_timer_get_time() + 2000000;
+-      }
++      if (!showingLogin && !job.cancel)
++        job.progress.update(native,warmShelf,esp_timer_get_time()/1000,Catalog::expectedBytes(),
++          [&](Catalog::Phase phase, size_t bytes) {
++            displayBusy(label,bytes,false,phase,true,native);
++            modalVisible = true;
++          });
+       vTaskDelay(pdMS_TO_TICKS(40));
+     }
+   }
+@@ -474,7 +501,13 @@ void CatalogController::enter() {
+     finishPowerRequest();
+     return;
+   }
+-  if (!queue.load(ReaderPaths::root()) && view == View::QUEUE)
++  if (view == View::HOME && !profile.url.empty() && (!profile.native || nativeAvailable())) {
++    quickSession = true;
++    browse({source()}, false, false, true);
++    finishPowerRequest();
++    return;
++  }
++  if ((view == View::HOME || view == View::QUEUE) && !queue.load(ReaderPaths::root()) && view == View::QUEUE)
+     return message("Cannot read saved queue.", View::HOME);
+   draw();
+ }
+@@ -529,6 +562,8 @@ bool CatalogController::leave(bool sleep, AppController::Ctrl next) {
+   retryLocation = {};
+   repairItem = {};
+   feed = {};
++  sections.reset();
++  quickSession = automaticDetail = retryQuick = false;
+   parentFeed = {};
+   parentCached = false;
+   current = {};
+@@ -691,14 +726,9 @@ void CatalogController::draw() {
+   switch (view) {
+   case View::HOME:
+     title("Online");
+-    box("Wi-Fi", wifi.connected() ? wifi.connectedName() : "Wi-Fi off");
+-    button(wifi.connected() ? "Connection information" : "Connect to Wi-Fi", Action::Wifi);
+-    group("Get books");
+-    row(profile.label,
+-        verified              ? "Verified / browse your library"
+-        : profile.url.empty() ? "Connect your Kavita library"
+-                              : "Saved / test and browse",
+-        Action::Browse);
++    row(profile.url.empty() ? "Set up catalog" : "Browse books", profile.url.empty() ? "Add your HTTPS catalog" : profile.label, Action::Browse);
++    if (sections) row("All catalog sections", "Search, collections and reading lists", Action::Sections);
++    row("Wi-Fi", wifi.connected() ? wifi.connectedName() : "Choose a network", Action::Wifi);
+     row("Private access", routeName(profile), Action::Private);
+     row("Receive from computer", "Upload EPUBs over a local network", Action::Receive);
+     row("Transfers",
+@@ -798,8 +828,13 @@ void CatalogController::draw() {
+     footer("Edit profile", Action::Profile, "Browse catalog", Action::Browse);
+     break;
+   case View::FEED:
+-    title(current.search ? "Search catalog" : "Catalog");
+-    txt(current.search ? query : profile.label);
++    title(current.search ? "Search catalog" :
++          feed.shelf == Opds::Shelf::Libraries ? "Choose a library" :
++          feed.shelf == Opds::Shelf::Series ? "Choose an edition" :
++          feed.shelf == Opds::Shelf::Library ? "Books" : "Catalog");
++    R::button(*p, "Options", 568, 56, 166, 69);
++    hit(568, 48, 166, 86, Action::Options);
++    if (current.search) txt(query);
+     if (feed.rows.empty())
+       box(current.search ? "No books found" : "No entries", "Return or choose another page.");
+     for (size_t i = 0; i < feed.rows.size(); ++i) {
+@@ -816,6 +851,7 @@ void CatalogController::draw() {
+       button("Clear search", Action::ClearSearch);
+     if (!history.empty() || !feed.previous.empty() || feed.more || !feed.next.empty())
+       footer("Previous", Action::Previous, (feed.more || !feed.next.empty()) ? "Next" : "", Action::Next);
++    R::text(*p, "Back cancels a page while it opens.", 34, 898, 665, 9);
+     break;
+   case View::DETAIL: {
+     title("Book details");
+@@ -966,5 +1002,11 @@ void CatalogController::draw() {
+     return;
+   }
+   p->paint();
++  const char *screen = view == View::FEED ? (feed.rows.empty() ? "empty" :
++      feed.shelf == Opds::Shelf::Libraries ? "libraries" : feed.shelf == Opds::Shelf::Series ? "editions" :
++      feed.shelf == Opds::Shelf::KavitaRoot ? "sections" : "shelf") :
++      view == View::DETAIL ? "details" : view == View::SAVED ? "saved" : view == View::MESSAGE ? "error" :
++      view == View::HOME ? "options" : nullptr;
++  if (screen) ReaderSelfTest::onlineUx("view",screen);
+ }
+ #endif
+diff --git a/src/controllers/catalog_controller.hpp b/src/controllers/catalog_controller.hpp
+index 8bb3997..bc9ce6d 100644
+--- a/src/controllers/catalog_controller.hpp
++++ b/src/controllers/catalog_controller.hpp
+@@ -16,7 +16,7 @@ public:
+   void restoreDemo();
+   bool demoSleepProbe(bool beforeSleep);
+   const char *settingsProbe(bool beforeSleep);
+-  const char *selectFixtureTitle(const std::string &url, const std::string &pem);
++  const char *selectFixtureTitle(const std::string &url, const std::string &pem, const char *uiUrl = nullptr);
+   const char *saveFixtureTitle(std::string &basename);
+   void fixtureApproval(const char *url);
+   const char *selectNativeFixtureTitle(bool relayOnly);
+@@ -73,6 +73,8 @@ private:
+     Roots,
+     Verify,
+     Browse,
++    Options,
++    Sections,
+     Private,
+     Gateway,
+     TestGateway,
+@@ -130,7 +132,7 @@ private:
+   Field field = Field::SSID;
+   KeyboardViewer keyboard;
+   Catalog::Profile profile, draft;
+-  bool fixtureRelay = false;
++  bool fixtureRelay = false, quickSession = false, retryQuick = false, automaticDetail = false;
+   int64_t retryStopAt = 0;
+   AppController::Ctrl afterStop = AppController::Ctrl::NONE;
+   static constexpr const char *stoppingNotice = "Private connection is still stopping.";
+@@ -145,6 +147,7 @@ private:
+   std::vector<WIFI::Network> networks;
+   std::vector<Hit> hits;
+   Opds::Feed feed, parentFeed;
++  std::optional<Opds::Feed> sections;
+   bool parentCached = false;
+   CatalogQueue::Journal queue;
+   std::optional<ReaderBusy::Modal> progressBoundary;
+@@ -169,11 +172,13 @@ private:
+   void search();
+   void confirm(Action, const std::string &);
+   void message(const std::string &, View, Action retry = Action::Back);
+-  void browse(Location, bool back = false, bool reconnect = false);
++  void browse(Location, bool back = false, bool reconnect = false, bool quick = false);
++  void openEntry(size_t index, bool automatic = false);
++  bool indexDownloaded(std::string &name);
+   void download(bool checkEdition = false, bool refreshEntry = false);
+   const char *run(const char *label,
+                   const std::function<const char *(Opds::Transfer &, const Opds::Cancel &)> &operation,
+-                  bool usesCatalog = true);
++                  bool usesCatalog = true, Catalog::Phase activity = Catalog::Phase::OpeningShelf);
+ };
+ extern CatalogController catalogController;
+ #endif
+diff --git a/src/controllers/catalog_interactions.cpp b/src/controllers/catalog_interactions.cpp
+index 50ee781..96ecf5b 100644
+--- a/src/controllers/catalog_interactions.cpp
++++ b/src/controllers/catalog_interactions.cpp
+@@ -19,12 +19,6 @@
+ #include <cstring>
+ 
+ namespace {
+-bool refreshBook(std::string &name) {
+-  if (booksDir.findByFilename(name.c_str()) >= 0)
+-    return true;
+-  int16_t index = -1;
+-  return booksDir.refresh(name.data(), index) && booksDir.findByFilename(name.c_str()) >= 0;
+-}
+ void wipe(std::string &s) {
+   std::fill(s.begin(), s.end(), 0);
+   s.clear();
+@@ -118,6 +112,8 @@ void CatalogController::verify(bool save) {
+       return message("Verified, but the profile could not be saved.", View::PROFILE);
+     profile = Catalog::selectedProfile();
+   }
++  sections.reset();
++  quickSession = automaticDetail = false;
+   verified = true;
+   verifiedAccess = accessible;
+   current = {base};
+@@ -125,7 +121,8 @@ void CatalogController::verify(bool save) {
+   feed = std::move(result);
+   show(View::VERIFY);
+ }
+-void CatalogController::browse(Location next, bool back, bool reconnect) {
++void CatalogController::browse(Location next, bool back, bool reconnect, bool quick) {
++  automaticDetail = false;
+   if (back && !history.empty() && next.url == history.back().url && next.offset == history.back().offset &&
+       parentCached) {
+     history.pop_back();
+@@ -137,6 +134,7 @@ void CatalogController::browse(Location next, bool back, bool reconnect) {
+   if (back && !wifi.connected() && !reconnect) {
+     retryLocation = std::move(next);
+     retryBack = true;
++    retryQuick = false;
+     return message("Wi-Fi is off. Retry to load the parent page.", view, Action::Reload);
+   }
+   if (next.url.empty())
+@@ -150,13 +148,50 @@ void CatalogController::browse(Location next, bool back, bool reconnect) {
+     if (history.size() >= 12)
+       return message("Navigation limit reached. Go back first.", view);
+   }
++  const auto requestedPage = next;
+   Opds::Feed result;
+-  auto error = run("Loading catalog", [&](Opds::Transfer &get, const Opds::Cancel &) {
+-    return Opds::fetchFeed(get, next.url, next.offset, result);
++  std::optional<Opds::Feed> rootSections;
++  bool singleEdition = false;
++  auto error = run("Opening bookshelf", [&](Opds::Transfer &get, const Opds::Cancel &cancel) -> const char * {
++    std::vector<std::string> visited;
++    for (;;) {
++      if (cancel()) return "Catalog loading cancelled.";
++      if (auto why = Opds::fetchFeed(get, next.url, next.offset, result)) return why;
++      if (!quick || back || next.search || next.offset != 0 || visited.size() >= 6 || next.route.size() >= 13)
++        return nullptr;
++      visited.push_back(next.url);
++      const bool atRoot = next.url == source() && next.route.empty();
++      const auto action = Opds::quickLink(result, atRoot);
++      if (action == Opds::Follow::None) return nullptr;
++      if (action == Opds::Follow::OnlyEdition) {
++        singleEdition = true;
++        ReaderSelfTest::onlineUx("auto","sole-edition");
++        return nullptr;
++      }
++      const bool all = action == Opds::Follow::Libraries;
++      const auto &target = all ? result.librariesLink : result.rows.front().navigation;
++      if (std::find(visited.begin(),visited.end(),target) != visited.end()) return nullptr;
++      if (std::any_of(history.begin(),history.end(),[&](const Location &p) { return p.url == target; })) return nullptr;
++      if (all) {
++        Opds::Entry libraries;
++        libraries.id = "allLibraries";
++        next.route.insert(next.route.end(),result.librariesOffset / Opds::PAGE_SIZE,"L");
++        next.route.push_back(CatalogQueue::folderStep(libraries));
++      } else {
++        next.route.push_back(CatalogQueue::folderStep(result.rows.front()));
++      }
++      next.url = target;
++      next.offset = 0;
++      if (all) rootSections = std::move(result);
++      result = {};
++      ReaderSelfTest::onlineUx("auto",all ? "catalog-libraries" : "sole-folder");
++    }
+   });
++  if (rootSections) sections = std::move(rootSections);
+   if (error) {
+-    retryLocation = std::move(next);
++    retryLocation = requestedPage;
+     retryBack = back;
++    retryQuick = quick;
+     return message(error, view, Action::Reload);
+   }
+   if (back) {
+@@ -177,6 +212,7 @@ void CatalogController::browse(Location next, bool back, bool reconnect) {
+   feed = std::move(result);
+   verified = true;
+   verifiedAccess = !feed.rows.empty();
++  if (singleEdition) return openEntry(0, true);
+   show(View::FEED);
+ }
+ void CatalogController::search() {
+@@ -233,7 +269,7 @@ void CatalogController::download(bool checkEdition, bool refreshEntry) {
+                              ReaderSelfTest::nativeResourceSample("validate");
+ #endif
+                          }, &savedChecksum);
+-                   });
++                   }, true, checkEdition ? Catalog::Phase::Checking : Catalog::Phase::RequestingBook);
+   if (CardWriter::powerPaused())
+     return message("Battery critically low. Transfer interrupted.", View::DETAIL);
+   if (error && !checkEdition) {
+@@ -259,7 +295,7 @@ void CatalogController::download(bool checkEdition, bool refreshEntry) {
+     return message(error, View::DETAIL, checkEdition ? Action::Check : Action::Download);
+   }
+   duplicate |= existing && checkEdition && saved == sessionKey;
+-  lastIndexed = refreshBook(saved);
++  lastIndexed = indexDownloaded(saved);
+ #if RR_HAS_MICROLINK
+   if (!demo && profile.native && ReaderPaths::fixtureProfile)
+     ReaderSelfTest::nativeResourceSample("index");
+@@ -315,8 +351,8 @@ void CatalogController::resume(bool single) {
+           if (auto err = CatalogQueue::resolve(get, cancel, source(), identity(), item, entry))
+             return err;
+           return Opds::importBook(storage, get, identity(), entry, filename, cancel, {}, false, &duplicate,
+-                                  true);
+-        });
++                                  true, [] { Catalog::phase(Catalog::Phase::Checking); });
++        }, true, Catalog::Phase::RequestingBook);
+     if (CardWriter::powerPaused())
+       return message("Battery critically low. Transfer interrupted.", View::QUEUE);
+     if (error && Opds::findByIdentity(storage, item.publication, filename, sum, &duplicate))
+@@ -324,7 +360,7 @@ void CatalogController::resume(bool single) {
+     item.state =
+         error ? (strstr(error, "cancel") || strstr(error, "interrupted") ? CatalogQueue::State::Interrupted
+                                                                          : CatalogQueue::State::Failed)
+-        : !refreshBook(filename) ? CatalogQueue::State::IndexPending
++        : !indexDownloaded(filename) ? CatalogQueue::State::IndexPending
+         : duplicate              ? CatalogQueue::State::Duplicate
+                                  : CatalogQueue::State::Added;
+     if (!queue.save(ReaderPaths::root()))
+@@ -366,6 +402,11 @@ void CatalogController::back() {
+   case View::PRIVATE:
+     return show(privateBack);
+   case View::DETAIL:
++    if (automaticDetail) {
++      automaticDetail = false;
++      if (!history.empty()) return browse(history.back(),true);
++      if (sections) return press(Action::Sections);
++    }
+   case View::SAVED:
+     return show(View::FEED);
+   case View::QUEUE:
+@@ -381,6 +422,7 @@ void CatalogController::back() {
+   case View::FEED:
+     if (!history.empty())
+       return browse(history.back(), true);
++    if (quickSession) return appController.setController(AppController::Ctrl::DIR);
+     return show(View::HOME);
+   default:
+     return show(View::HOME);
+@@ -396,7 +438,7 @@ void CatalogController::press(Action a, int i) {
+     return press(retry);
+   }
+   case Action::Reload:
+-    return browse(retryLocation, retryBack, true);
++    return browse(retryLocation, retryBack, true, retryQuick);
+   case Action::SetClock:
+     retainForClock = true;
+     devicePages.openClockFromCatalog();
+@@ -481,9 +523,9 @@ void CatalogController::press(Action a, int i) {
+   case Action::EditAddress:
+     return edit(Field::Address);
+   case Action::USB: {
+-    ReaderBusy::Scope work(ReaderBusy::Action::Network);
++    ReaderBusy::Modal work(ReaderBusy::Action::Network);
+     MsgViewer::show(MsgViewer::MsgType::INFO, false, true, "Receive via USB",
+-                    "Changes are in progress, please wait.\nWaiting for the private profile from the trusted computer.");
++                    "Send the private catalog profile from your trusted computer over USB.");
+     eventMgr.setStayOn(true);
+     auto err = Catalog::receiveHomeProfile(draft);
+     eventMgr.setStayOn(false);
+@@ -520,11 +562,23 @@ void CatalogController::press(Action a, int i) {
+       draft = profile;
+       return show(View::PROFILE);
+     }
+-    if (view == View::HOME && !verified && !demo) {
+-      entryView = view;
+-      return verify(false);
++    if (view == View::HOME && !demo) {
++      if (quickSession && !current.url.empty()) return show(View::FEED);
++      quickSession = true;
++      return browse({source()},false,false,true);
+     }
+     return browse({source()});
++  case Action::Options:
++    queue.load(ReaderPaths::root());
++    return show(View::HOME);
++  case Action::Sections:
++    if (!sections) return show(View::HOME);
++    parentFeed = {};
++    history.clear();
++    parentCached = automaticDetail = false;
++    current = {source()};
++    feed = *sections;
++    return show(View::FEED);
+   case Action::Private:
+     privateBack = view;
+     if (view != View::PROFILE)
+@@ -657,16 +711,9 @@ void CatalogController::press(Action a, int i) {
+     if (e.acquisition.empty() && !e.navigation.empty()) {
+       auto route = current.route;
+       route.push_back(CatalogQueue::folderStep(e));
+-      return browse({e.navigation, 0, std::move(route), current.search});
++      return browse({e.navigation, 0, std::move(route), current.search}, false, false, quickSession);
+     }
+-    std::string sum;
+-    std::optional<ReaderBusy::Scope> checking;
+-    existing = !e.id.empty() && Opds::findPublication(Catalog::storage(), identity(), e.id, saved, sum, nullptr, {}, [&] {
+-      if (!checking) checking.emplace(ReaderBusy::Action::Storage);
+-    });
+-    sessionKey = existing ? saved : "";
+-    savedChecksum = std::move(sum);
+-    return show(View::DETAIL);
++    return openEntry(i);
+   }
+   case Action::Next: {
+     auto route = current.route;
+@@ -716,7 +763,7 @@ void CatalogController::press(Action a, int i) {
+       ReaderBusy::Scope work(ReaderBusy::Action::Index);
+       if (savedChecksum.empty() || Opds::fileDigest(Catalog::storage().books + "/" + saved) != savedChecksum)
+         return message("Local edition changed. Check the card.", view);
+-      lastIndexed = refreshBook(saved);
++      lastIndexed = indexDownloaded(saved);
+       receiptText = lastIndexed ? "Available in Library" : "Saved / index pending";
+       return draw();
+     }
+@@ -743,7 +790,7 @@ void CatalogController::press(Action a, int i) {
+   case Action::Confirm:
+     switch (confirmation) {
+     case Action::EndServer: {
+-      ReaderBusy::Scope work(ReaderBusy::Action::Network);
++      ReaderBusy::Scope work(ReaderBusy::Action::StopUpload);
+       if (!stopTunnel())
+         return message(stoppingNotice, View::RECEIVE);
+       stopWebServer();
+@@ -772,6 +819,8 @@ void CatalogController::press(Action a, int i) {
+       draft = profile;
+       verified = verifiedAccess = false;
+       history.clear();
++      sections.reset();
++      quickSession = automaticDetail = false;
+       feed = {};
+       current = {};
+       return show(View::SETTINGS);
+@@ -800,6 +849,11 @@ void CatalogController::press(Action a, int i) {
+     }
+   case Action::Fixture:
+     if (!demoUrl.empty()) {
++      sections.reset();
++      parentFeed = {};
++      parentCached = quickSession = automaticDetail = false;
++      history.clear();
++      current = {};
+       demo = true;
+       return browse({demoUrl});
+     }
+@@ -870,6 +924,13 @@ void CatalogController::inputEvent(const EventMgr::Event &e) {
+   int x = ReaderShell::designX(e.x), y = ReaderShell::designY(e.y);
+   for (auto h : hits)
+     if (x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h) {
++      const char *action = h.action == Action::Book ? (feed.shelf == Opds::Shelf::Libraries ? "library" :
++        feed.shelf == Opds::Shelf::Series ? "edition" : "book") :
++        h.action == Action::Back ? "back" : h.action == Action::Download ? "download" :
++        h.action == Action::Next || h.action == Action::Previous ? "page" :
++        h.action == Action::Options ? "options" : h.action == Action::Sections ? "catalog-sections" :
++        h.action == Action::Retry ? "retry" : nullptr;
++      if (action) ReaderSelfTest::onlineUx("tap",action);
+       press(h.action, h.item);
+       return;
+     }
+@@ -885,7 +946,42 @@ bool CatalogController::tapFixture(Action a, int item) {
+     }
+   return false;
+ }
+-const char *CatalogController::selectFixtureTitle(const std::string &url, const std::string &pem) {
++const char *CatalogController::selectFixtureTitle(const std::string &url, const std::string &pem, const char *uiUrl) {
++  if (uiUrl) {
++    if (!ReaderPaths::fixtureProfile || appController.current()!=AppController::Ctrl::DIR ||
++        !booksDirController.showingShelf() || Opds::resolve(url,uiUrl)!=uiUrl || !Catalog::validCa(pem))
++      return "network.ui_profile";
++    Catalog::Profile temporary;
++    temporary.url=uiUrl;
++    temporary.ca=pem;
++    temporary.label="Fixture bookshelf";
++    if (!Catalog::saveHome(temporary) || !Catalog::selectNative(false)) return "network.ui_profile";
++    ReaderSelfTest::catalogStage("profile-validated");
++    appController.inputEvent({EventMgr::EventKind::TAP,uint16_t(ReaderShell::x(284)),uint16_t(ReaderShell::y(975)),0});
++    appController.finishTransitions();
++    if (appController.current()!=AppController::Ctrl::CATALOG || view!=View::FEED || feed.shelf!=Opds::Shelf::Libraries)
++      return Catalog::diagnostic("network.ui_root",notice.c_str());
++    auto choose=[&](const char *title) {
++      int at=-1;
++      for (size_t n=0;n<feed.rows.size();++n) if (feed.rows[n].title==title) {
++        if (at>=0) return false;
++        at=static_cast<int>(n);
++      }
++      return at>=0 && tapFixture(Action::Book,at);
++    };
++    ReaderSelfTest::catalogStage("root-feed");
++    if (feed.rows.size()!=2 || !choose("Other library") || view!=View::MESSAGE || !tapFixture(Action::Retry) ||
++        view!=View::FEED || !feed.rows.empty() || !tapFixture(Action::Back) || feed.shelf!=Opds::Shelf::Libraries ||
++        feed.rows.size()!=2 || !choose("Pond stories") || view!=View::FEED || feed.rows.size()!=2)
++      return Catalog::diagnostic("network.ui_shelf",notice.c_str());
++    ReaderSelfTest::catalogStage("collection-feed");
++    if (!choose("Lantern Pond") || view!=View::FEED || feed.rows.size()!=2 ||
++        !tapFixture(Action::Back) || view!=View::FEED || feed.rows.size()!=2 || !choose("Lantern Pond") ||
++        view!=View::FEED || feed.rows.size()!=2 || !choose("Illustrated edition") || view!=View::DETAIL ||
++        feed.rows[selected].author!="Willow Pike" || feed.rows[selected].id!="urn:ribbit:lan:b") return "network.ui_title";
++    ReaderSelfTest::catalogStage("publication");
++    return nullptr;
++  }
+   if (!ReaderPaths::fixtureProfile || !setDemo(url, pem) || appController.current() != AppController::Ctrl::DIR)
+     return "network.ui_profile";
+   if (!booksDirController.showingShelf())
+@@ -931,47 +1027,29 @@ const char *CatalogController::selectNativeFixtureTitle(bool relayOnly) {
+     return "native.ui_entry";
+   if (Catalog::nativeProfile().url.empty())
+     return "native.ui_profile";
+-  appController.inputEvent({EventMgr::EventKind::TAP, uint16_t(ReaderShell::x(284)), uint16_t(ReaderShell::y(975)), 0});
++  if (!Catalog::selectedProfile().native && !Catalog::selectNative(true)) return "native.ui_profile";
++  fixtureRelay=relayOnly;
++  appController.inputEvent({EventMgr::EventKind::TAP,uint16_t(ReaderShell::x(284)),uint16_t(ReaderShell::y(975)),0});
+   appController.finishTransitions();
+-  if (appController.current() != AppController::Ctrl::CATALOG || view != View::HOME)
+-    return "native.ui_online";
+-  fixtureRelay = relayOnly;
+-  if (!tapFixture(Action::Private) || view != View::PRIVATE || !tapFixture(Action::Native) || view != View::PROFILE)
+-    return "native.ui_route";
+-  if (!tapFixture(Action::Verify) || view != View::VERIFY)
+-    return Catalog::diagnostic("native.ui_verify", notice.c_str());
+-  if (!tapFixture(Action::Browse) || view != View::FEED)
++  if (appController.current()!=AppController::Ctrl::CATALOG) return "native.ui_online";
++  if (view!=View::FEED) return Catalog::diagnostic("native.ui_verify",notice.c_str());
++  if (feed.shelf!=Opds::Shelf::Libraries || (feed.rows.size()<2 && !feed.more && feed.next.empty()))
+     return "native.ui_browse";
+-  // These are the four feeds measured by the deployed Kavita check. Select
+-  // advertised rows through the same hit targets used by a finger on glass.
+-  for (const char *folder : {"All Libraries", "RibbitReader Check", "Test Book Title", ""}) {
+-    bool opened = false;
+-    for (unsigned page = 0; page < 16; ++page) {
+-      int target = -1;
+-      for (size_t i = 0; i < feed.rows.size(); ++i) {
+-        const auto &entry = feed.rows[i];
+-        const bool matches = *folder ? entry.title == folder && !entry.navigation.empty()
+-                                     : !entry.acquisition.empty();
+-        if (matches) {
+-          if (target >= 0)
+-            return "native.ui_ambiguous";
+-          target = static_cast<int>(i);
+-        }
+-      }
+-      if (target >= 0) {
+-        if (!tapFixture(Action::Book, target) || view != (*folder ? View::FEED : View::DETAIL))
+-          return Catalog::diagnostic("native.ui_publication", notice.c_str());
+-        opened = true;
+-        break;
+-      }
+-      if (!feed.more && feed.next.empty())
+-        break;
+-      if (!tapFixture(Action::Next) || view != View::FEED)
+-        return Catalog::diagnostic("native.ui_next", notice.c_str());
++  for (unsigned page=0;page<16 && view==View::FEED;++page) {
++    const char *wanted=feed.shelf==Opds::Shelf::Libraries ? "RibbitReader Check" : "Test Book Title";
++    int found=-1;
++    for (size_t n=0;n<feed.rows.size();++n) if (feed.rows[n].title==wanted) {
++      if (found>=0) return "native.ui_ambiguous";
++      found=static_cast<int>(n);
+     }
+-    if (!opened)
+-      return "native.ui_missing";
++    if (found>=0) {
++      if (!tapFixture(Action::Book,found)) return "native.ui_publication";
++    } else if (feed.more || !feed.next.empty()) {
++      if (!tapFixture(Action::Next)) return "native.ui_next";
++    } else return "native.ui_missing";
++    if (view==View::MESSAGE) return Catalog::diagnostic("native.ui_publication",notice.c_str());
+   }
++  if (view!=View::DETAIL || feed.rows[selected].acquisition.empty()) return "native.ui_missing";
+   return nullptr;
+ #else
+   return "native.unavailable";
+diff --git a/src/controllers/catalog_probe.cpp b/src/controllers/catalog_probe.cpp
+index 7a2086a..5928fec 100644
+--- a/src/controllers/catalog_probe.cpp
++++ b/src/controllers/catalog_probe.cpp
+@@ -2,7 +2,9 @@
+ #include "../../test/ribbit_network_probe.hpp"
+ #include "controllers/catalog_transport.hpp"
+ #include "controllers/catalog_controller.hpp"
++#include "controllers/catalog_profile.hpp"
+ #include "controllers/wifi.hpp"
++#include "helpers/reader_selftest.hpp"
+ #include "screen.hpp"
+ #include "models/books_dir.hpp"
+ #include "models/page_locs.hpp"
+@@ -25,7 +27,7 @@ bool isImportStem(const std::string &stem) {
+          suffix.substr(1).find_first_not_of("0123456789") == suffix.npos && atoi(suffix.c_str() + 1) <= 31;
+ }
+ } // namespace
+-const char *ribbitNetworkProbe(const char *url, const char *ca, const char *expected, std::string &name,
++const char *ribbitNetworkProbe(const char *url, const char *ca, const char *expected, const char *run, std::string &name,
+                                void (*passed)(const char *)) {
+   const auto pass = [&](const char *id) {
+     if (passed)
+@@ -33,14 +35,18 @@ const char *ribbitNetworkProbe(const char *url, const char *ca, const char *expe
+   };
+   if (!ReaderPaths::fixtureProfile)
+     return "network.profile";
+-  if (!url || !ca || !expected || strlen(url) > Opds::MAX_URL || strlen(ca) > 4096 || strlen(expected) != 64)
++  if (!url || !ca || !expected || !run || strlen(run) != 24 || strspn(run, "0123456789abcdef") != 24 ||
++      strlen(url) > Opds::MAX_URL || strlen(ca) > 4096 || strlen(expected) != 64)
+     return "network.config";
+   pageLocs.stopControlTask();
+   if (wifi.connected())
+     return "network.ui_expect_offline";
+-  if (auto failure = catalogController.selectFixtureTitle(url, ca))
++  const std::string uiRoot = Opds::resolve(url, std::string("ui/root?run=") + run);
++  if (uiRoot.empty()) return "network.ui_root";
++  if (auto failure = catalogController.selectFixtureTitle(url, ca, uiRoot.c_str()))
+     return failure;
+   pass("ui-title");
++  ReaderSelfTest::onlineBenchWork(true);
+   if (!wifi.fixtureLanOnly())
+     return "network.ui_route";
+   pass("isolation");
+@@ -111,13 +117,16 @@ const char *ribbitNetworkProbe(const char *url, const char *ca, const char *expe
+   if (!err || strcmp(err, "Download cancelled."))
+     return "network.cancel";
+   pass("cancel");
++  ReaderSelfTest::onlineBenchWork(false);
+   if (auto failure = catalogController.saveFixtureTitle(name))
+     return failure;
+   pass("ui-import");
+   auto noTransfer = [](const std::string &, size_t, bool, const Opds::Sink &, std::string &) -> const char * {
+     return "Unexpected duplicate fetch.";
+   };
+-  if (Opds::importBook(storage, noTransfer, url, shelf.rows[1], other, active, expected) || other != name)
++  const auto savedProfile = Catalog::homeProfile();
++  if (savedProfile.url != uiRoot || savedProfile.key.empty() ||
++      Opds::importBook(storage, noTransfer, savedProfile.key, shelf.rows[1], other, active, expected) || other != name)
+     return "network.duplicate";
+   pass("duplicate");
+   if (Opds::fileDigest(storage.books + "/" + name) != expected)
+diff --git a/src/controllers/catalog_profile.cpp b/src/controllers/catalog_profile.cpp
+index f295530..400b961 100644
+--- a/src/controllers/catalog_profile.cpp
++++ b/src/controllers/catalog_profile.cpp
+@@ -133,10 +133,11 @@ static Profile emptyProfile(bool native) {
+     profile.label = "Private catalog";
+   return profile;
+ }
+-static Profile readProfile(bool native) {
++static Profile readProfile(bool native, bool owner = false) {
+   Profile result = emptyProfile(native);
+   nvs_handle_t h;
+-  if (SettingsStore::open("rr_catalog_v1", NVS_READONLY, &h) != ESP_OK)
++  if ((owner ? nvs_open("rr_catalog_v1", NVS_READONLY, &h) :
++               SettingsStore::open("rr_catalog_v1", NVS_READONLY, &h)) != ESP_OK)
+     return result;
+   size_t n = 0;
+   if (nvs_get_blob(h, native ? "native_profile" : "profile", nullptr, &n) == ESP_OK && n > 0 && n <= PROFILE_LIMIT) {
+@@ -198,22 +199,36 @@ Profile homeProfile() { return readProfile(false); }
+ Profile nativeProfile() { return readProfile(true); }
+ 
+ static constexpr const char *qualifiedKey = "qualified_elf";
+-bool nativeQualified() {
+ #if RR_HAS_MICROLINK
+-  if (ReaderPaths::fixtureProfile)
+-    return false;
++using ElfDigest = uint8_t[sizeof(esp_app_desc_t::app_elf_sha256)];
++static bool readQualifiedElf(ElfDigest &recorded) {
+   nvs_handle_t h;
+   if (nvs_open("rr_catalog_v1", NVS_READONLY, &h) != ESP_OK)
+     return false;
+-  const auto *app = esp_app_get_description();
+-  uint8_t recorded[sizeof(app->app_elf_sha256)]{};
+   size_t len = sizeof(recorded);
+-  const uint8_t unset[sizeof(recorded)]{};
+-  const bool match = nvs_get_blob(h, qualifiedKey, recorded, &len) == ESP_OK &&
+-                     len == sizeof(recorded) && memcmp(recorded, unset, len) != 0 &&
+-                     !memcmp(recorded, app->app_elf_sha256, len);
++  const ElfDigest unset{};
++  const bool valid = nvs_get_blob(h, qualifiedKey, recorded, &len) == ESP_OK &&
++                     len == sizeof(recorded) && memcmp(recorded, unset, len) != 0;
+   nvs_close(h);
+-  return match;
++  return valid;
++}
++#endif
++bool nativeQualified() {
++#if RR_HAS_MICROLINK
++  ElfDigest recorded{};
++  return !ReaderPaths::fixtureProfile && readQualifiedElf(recorded) &&
++         !memcmp(recorded, esp_app_get_description()->app_elf_sha256, sizeof(recorded));
++#else
++  return false;
++#endif
++}
++bool ownerQualifiedForPeer(const char *peerIpv4) {
++#if RR_HAS_MICROLINK
++  ElfDigest accepted{};
++  if (!ReaderPaths::fixtureProfile || !peerIpv4 || !readQualifiedElf(accepted))
++    return false;
++  const auto profile = readProfile(true, true);
++  return !profile.url.empty() && profile.peer == peerIpv4;
+ #else
+   return false;
+ #endif
+diff --git a/src/controllers/catalog_profile.hpp b/src/controllers/catalog_profile.hpp
+index fca22c1..7e3c30d 100644
+--- a/src/controllers/catalog_profile.hpp
++++ b/src/controllers/catalog_profile.hpp
+@@ -14,6 +14,7 @@ Profile selectedProfile();
+ bool saveNative(const Profile &profile);
+ bool selectNative(bool selected);
+ bool nativeQualified();
++bool ownerQualifiedForPeer(const char *peerIpv4);
+ bool qualifyNativeImage();
+ bool clearFixtureSettings();
+ bool saveHome(const Profile &profile);
+diff --git a/src/controllers/catalog_progress.hpp b/src/controllers/catalog_progress.hpp
+index 4eea81f..9499029 100644
+--- a/src/controllers/catalog_progress.hpp
++++ b/src/controllers/catalog_progress.hpp
+@@ -5,34 +5,67 @@
+ #include <mutex>
+ 
+ namespace Catalog {
+-enum class Phase { Preparing, Joining, Tunnel, Resolving, TLS, Reading, Receiving, Checking, Indexing };
++enum class Phase { Preparing, Joining, Tunnel, Resolving, TLS, OpeningShelf, RequestingBook, Reading, Receiving, Checking, Indexing };
+ void phase(Phase step, int32_t total = -1);
+ Phase phase();
++inline const char *progressStage(Phase p) {
++  switch (p) {
++  case Phase::Preparing: return "prepare";
++  case Phase::Joining: case Phase::Tunnel: return "connect";
++  case Phase::Resolving: return "resolve";
++  case Phase::TLS: return "tls";
++  case Phase::OpeningShelf: case Phase::Reading: return "shelf";
++  case Phase::RequestingBook: case Phase::Receiving: return "transfer";
++  case Phase::Checking: return "check";
++  case Phase::Indexing: return "index";
++  default: return nullptr;
++  }
++}
+ 
+ // A catalog operation may make several requests. Synchronize a new radio
+ // join with a previous EPUB progress refresh, which runs on the UI task.
+ class ProgressPaint {
+ public:
+-  void beginRequest() {
++  void presented(Phase p, int64_t nowMs) { previous = p; lastPaint = nowMs; }
++  void beginRequest(Phase first = Phase::Joining) {
+     std::lock_guard lock(panel);
+     received(0);
+     shown = 0;
+-    phase(Phase::Joining);
++    newPhase = true;
++    followingRequest = started;
++    started = true;
++    phase(first);
+   }
+   void received(size_t count) { transferred.store(count); }
+   size_t bytes() const { return transferred.load(); }
+ 
+-  template <typename Paint> bool update(bool native, Paint paint) {
++  template <typename Paint> bool update(bool native, bool warmShelf, int64_t nowMs, int32_t expected, Paint paint) {
+     std::lock_guard lock(panel);
+     const auto current = phase();
++    if (newPhase || observed!=current) {
++      observed = current;
++      since = nowMs;
++      newPhase = false;
++    }
+     const size_t count = bytes();
+-    if (native && (current != Phase::Receiving || count <= shown))
++    // Selecting a new request waits for this paint. An optional frame is safe
++    // after authenticated response headers or while checking the card.
++    if (current == Phase::Joining ||
++        (native && current != Phase::Reading && current != Phase::Receiving && current != Phase::Checking))
+       return false;
+-    if (current == previous && count == shown)
++    const bool response = current == Phase::Reading || current == Phase::Receiving;
++    if (response && expected > 0 && count >= static_cast<size_t>(expected)) return false;
++    const bool smallBook = current == Phase::Receiving && expected > 0 && expected <= 64 * 1024;
++    const bool deferredShelf = warmShelf || (followingRequest && current == Phase::Reading);
++    const int64_t dwell = smallBook ? 3000 : deferredShelf ? 2400 : 900;
++    if (nowMs-since < dwell || nowMs-lastPaint < 1800) return false;
++    if (current == previous && (current != Phase::Receiving || count <= shown ||
++        (shown && count - shown < 64 * 1024)))
+       return false;
+     paint(current, count);
+     previous = current;
+     shown = count;
++    lastPaint = nowMs;
+     return true;
+   }
+ 
+@@ -40,6 +73,9 @@ private:
+   std::mutex panel;
+   std::atomic<size_t> transferred{};
+   Phase previous = Phase::Preparing;
++  Phase observed = Phase::Preparing;
++  bool newPhase = true, started = false, followingRequest = false;
++  int64_t since = 0, lastPaint = -1800;
+   size_t shown = 0;
+ };
+ } // namespace Catalog
+diff --git a/src/controllers/catalog_transport.cpp b/src/controllers/catalog_transport.cpp
+index 807b2b9..036539b 100644
+--- a/src/controllers/catalog_transport.cpp
++++ b/src/controllers/catalog_transport.cpp
+@@ -199,10 +199,12 @@ const char *openGet(esp_http_client_config_t &cfg, HttpClient &client, int64_t d
+ } // namespace
+ namespace Catalog {
+ void phase(Phase step, int32_t total) {
+-  if (step == Phase::Joining)
++  if (step == Phase::Joining || step == Phase::Tunnel || step == Phase::OpeningShelf || step == Phase::RequestingBook)
+     last = {};
+   expected = total;
+-  stage = step;
++  if (stage.exchange(step) != step) {
++    if (const auto *label=progressStage(step)) ReaderSelfTest::onlineUx("work",label);
++  }
+ }
+ Phase phase() { return stage.load(); }
+ int32_t expectedBytes() { return expected.load(); }
+diff --git a/src/controllers/device_pages.cpp b/src/controllers/device_pages.cpp
+index f0ffd31..d765f81 100644
+--- a/src/controllers/device_pages.cpp
++++ b/src/controllers/device_pages.cpp
+@@ -555,7 +555,7 @@ void DevicePages::removeChosen() {
+     draw();
+     return;
+   }
+-  ReaderBusy::Scope busy(ReaderBusy::Action::Storage);
++  ReaderBusy::Scope busy(ReaderBusy::Action::RemoveFiles);
+   std::vector<CardStorage::File> retained;
+   outcomes.clear();
+   bool changed = false;
+@@ -825,7 +825,7 @@ void DevicePages::inputEvent(const EventMgr::Event &event) {
+       else {
+         progress.emplace(ReaderBusy::Action::Index);
+         bookController.leave(true);
+-        notice = "Changes are in progress, please wait";
++        notice = "Finding EPUBs on the SD card";
+         draw();
+         bool ok = booksDir.rebuild();
+         notice = ok ? "Rescan complete · " +
+@@ -909,7 +909,7 @@ void DevicePages::inputEvent(const EventMgr::Event &event) {
+         break;
+       }
+       progress.emplace(ReaderBusy::Action::Clock);
+-      notice = "Changes are in progress, please wait · Back cancels";
++      notice = "Getting the time from your server · Back cancels";
+       draw();
+       auto old = textSetting(Config::Ident::NTP_SERVER);
+       putText(Config::Ident::NTP_SERVER, server);
+diff --git a/src/controllers/native_tunnel.cpp b/src/controllers/native_tunnel.cpp
+index 6ae645a..b2ca179 100644
+--- a/src/controllers/native_tunnel.cpp
++++ b/src/controllers/native_tunnel.cpp
+@@ -1,5 +1,6 @@
+ #include "controllers/native_tunnel.hpp"
+ #if RR_HAS_MICROLINK && EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
++#include "controllers/catalog_profile.hpp"
+ #include "controllers/native_tunnel_policy.hpp"
+ #include "controllers/clock.hpp"
+ #include "reader_paths.hpp"
+@@ -20,6 +21,9 @@ microlink_t *client = nullptr;
+ microlink_tcp_socket_t *stream = nullptr;
+ uint32_t peer = 0;
+ bool fixture = false, relayOnly = false, ephemeral = false, stopping = false;
++bool ownerCheckRequested = false;
++uint32_t qualifiedPeer = 0;
++char qualifiedOwner[17]{};
+ char auth[160]{};
+ portMUX_TYPE resultLock = portMUX_INITIALIZER_UNLOCKED;
+ Snapshot observed{};
+@@ -42,6 +46,25 @@ void waitMs(uint32_t ms) { vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS(ms))
+ }
+ 
+ bool active() { return ownsNetwork.load(); }
++bool useQualifiedOwner(const char *expectedNode, const char *peerIpv4) {
++  std::unique_lock lock(lifecycle, std::try_to_lock);
++  if (!lock || !ReaderPaths::fixtureProfile || active()) return false;
++  ownerCheckRequested = true;
++  const uint32_t address = peerAddress(peerIpv4);
++  if (!address || !expectedNode || strnlen(expectedNode, sizeof(qualifiedOwner)) != 16)
++    return false;
++  if (qualifiedPeer && (qualifiedPeer != address || strcmp(qualifiedOwner, expectedNode))) return false;
++  if (!Catalog::ownerQualifiedForPeer(peerIpv4) || !rr_ml_owner_matches(expectedNode)) return false;
++  qualifiedPeer = address;
++  memcpy(qualifiedOwner, expectedNode, sizeof(qualifiedOwner));
++  return true;
++}
++
++bool matchesOwner(const char *expectedNode) {
++  std::unique_lock lock(lifecycle, std::try_to_lock);
++  return lock && !ReaderPaths::fixtureProfile && !active() && rr_ml_owner_matches(expectedNode);
++}
++
+ bool matchesPeer(const char *ip) {
+   std::unique_lock lock(lifecycle, std::try_to_lock);
+   return lock && client && !stopping && peer == peerAddress(ip) && rr_ml_policy_ready(client);
+@@ -101,6 +124,9 @@ const char *start(const Options &opts, const Cancel &cancel, const Login &login)
+   if (opts.fixture != ReaderPaths::fixtureProfile || ((opts.relayOnly || opts.ephemeral) && !opts.fixture) ||
+       (opts.challengeTtlMs && (!opts.ephemeral || opts.challengeTtlMs > 60000)))
+     return "Reader identity scope mismatch.";
++  const bool ownerCheck = opts.fixture && !opts.ephemeral && ownerCheckRequested;
++  if (ownerCheck && (qualifiedPeer != address || (opts.authKey && opts.authKey[0])))
++    return "Qualified reader identity or catalog does not match.";
+   if (client) {
+     if (!stopping && address == peer && opts.fixture == fixture && opts.relayOnly == relayOnly &&
+         opts.ephemeral == ephemeral &&
+@@ -134,6 +160,7 @@ const char *start(const Options &opts, const Cancel &cancel, const Login &login)
+   cfg.rr_fixture = fixture;
+   cfg.rr_relay_only = relayOnly;
+   cfg.rr_ephemeral = ephemeral;
++  if (ownerCheck) memcpy(cfg.rr_qualified_owner, qualifiedOwner, sizeof(qualifiedOwner));
+   client = microlink_init(&cfg);
+   const char *error = nullptr;
+   if (!client || microlink_start(client) != ESP_OK)
+@@ -160,6 +187,7 @@ const char *start(const Options &opts, const Cancel &cancel, const Login &login)
+       break;
+     }
+     if (state == ML_STATE_NEEDS_LOGIN) {
++      if (ownerCheck) { error = "The qualified reader requires authorization."; break; }
+       if (!login) { error = "Approve this reader through private setup."; break; }
+       char url[MICROLINK_AUTH_URL_MAX]{};
+       if (microlink_get_auth_url(client, url, sizeof(url)) == ESP_OK && strcmp(shown, url) != 0) {
+@@ -234,11 +262,11 @@ bool forgetFixture() {
+ }
+ bool forgetOwner() {
+   std::unique_lock lock(lifecycle, std::try_to_lock);
+-  return lock && !active() && rr_ml_forget(false);
++  return lock && !ReaderPaths::fixtureProfile && !active() && rr_ml_forget(false);
+ }
+ bool promoteFixture(const char *expectedNode) {
+   std::unique_lock lock(lifecycle, std::try_to_lock);
+-  return lock && !active() && rr_ml_promote_fixture(expectedNode);
++  return lock && !ReaderPaths::fixtureProfile && !active() && rr_ml_promote_fixture(expectedNode);
+ }
+ const char *expireEphemeral(const char *expectedNode, const Cancel &cancel) {
+   std::unique_lock lock(lifecycle, std::try_to_lock);
+@@ -293,6 +321,8 @@ Snapshot snapshot() { return {}; }
+ bool forgetFixture() { return false; }
+ bool forgetOwner() { return false; }
+ bool promoteFixture(const char *) { return false; }
++bool useQualifiedOwner(const char *, const char *) { return false; }
++bool matchesOwner(const char *) { return false; }
+ const char *expireEphemeral(const char *, const Cancel &) { return "Native reader tunnel unavailable."; }
+ }
+ #endif
+diff --git a/src/controllers/native_tunnel.hpp b/src/controllers/native_tunnel.hpp
+index ece597d..3838cd7 100644
+--- a/src/controllers/native_tunnel.hpp
++++ b/src/controllers/native_tunnel.hpp
+@@ -52,6 +52,11 @@ const char *diagnosticKind(const char *reason); // fixed token for known tunnel
+ bool forgetFixture();
+ bool forgetOwner();
+ bool promoteFixture(const char *expectedNode);
++// An upgrade fixture may use the accepted identity only for its stored peer.
++// A binding lasts for this fixture boot, including fresh relay/direct sessions.
++bool useQualifiedOwner(const char *expectedNode, const char *peerIpv4);
++// Normal-mode activation can confirm an existing owner without moving any keys.
++bool matchesOwner(const char *expectedNode);
+ // Self-expire only an active RAM-only fixture node with authenticated prior
+ // peer traffic. A second control registration must deny the same node key.
+ const char *expireEphemeral(const char *expectedNode, const Cancel &cancel);
+diff --git a/src/helpers/native_provision.cpp b/src/helpers/native_provision.cpp
+index d21c810..aa6211e 100644
+--- a/src/helpers/native_provision.cpp
++++ b/src/helpers/native_provision.cpp
+@@ -35,7 +35,9 @@ const char *activate(const char *run) {
+   profile.native = true;
+   if (Catalog::receiveHomeProfile(profile, true))
+     return "activation-profile";
+-  if (!NativeTunnel::promoteFixture(node))
++  // An upgrade qualifies the existing owner identity on the new firmware.
++  // Initial provisioning moves the separately qualified fixture identity into the owner slot.
++  if (!NativeTunnel::matchesOwner(node) && !NativeTunnel::promoteFixture(node))
+     return "activation-identity";
+   if (!Catalog::saveNative(profile) || !Catalog::qualifyNativeImage() || !Catalog::selectNative(true))
+     return "activation-save";
+diff --git a/src/helpers/reader_busy.cpp b/src/helpers/reader_busy.cpp
+index b29240f..596be6c 100644
+--- a/src/helpers/reader_busy.cpp
++++ b/src/helpers/reader_busy.cpp
+@@ -18,13 +18,36 @@ std::atomic<bool> blocked{};
+ std::atomic<Action> current{Action::Waveform};
+ std::atomic<uint32_t> sequence{}, painted{};
+ 
+-bool paintNotice() {
++struct Notice { const char *title; const char *detail; };
++
++Notice noticeFor(Action action) {
++  switch (action) {
++  case Action::Refresh:     return {"Refreshing the display", "Clearing the previous image from the screen."};
++  case Action::Display:     return {"Changing display mode", "Redrawing the screen in the selected mode."};
++  case Action::Orientation: return {"Rotating the screen", "Fitting the page to the new orientation."};
++  case Action::Opening:     return {"Opening your book", "Reading the EPUB to find your page."};
++  case Action::Layout:      return {"Laying out the page", "Fitting the text to your reading settings."};
++  case Action::Index:       return {"Updating your Library", "Reading book details for the bookshelf."};
++  case Action::Storage:     return {"Checking the SD card", "Reading file details from the card."};
++  case Action::RemoveFiles: return {"Removing selected files", "Checking each file before deleting it."};
++  case Action::Network:     return {"Updating the connection", "Applying the network settings."};
++  case Action::StopUpload:  return {"Closing uploads", "Stopping the local file receiver."};
++  case Action::Clock:       return {"Setting the clock", "Getting the time from your time server."};
++  case Action::Waveform:    break;
++  }
++  return {};
++}
++
++bool paintNotice(Action action) {
++  const Notice notice = noticeFor(action);
++  if (!notice.title) return false;
+   auto page = Page::Make(appFonts);
+   if (!page) return false;
+   page->setComputeMode(Page::ComputeMode::DISPLAY);
+   page->start(Page::Format{});
+   ReaderShell::box(*page, 38, 441, 682, 139, true);
+-  ReaderShell::center(*page, "Changes are in progress, please wait", 379, 525, 12);
++  ReaderShell::center(*page, notice.title, 379, 499, 14);
++  ReaderShell::center(*page, notice.detail, 379, 548, 11);
+   page->paint(false, true);
+ #if INKPLATE_6PLUS
+   if (!screen.lastUpdateSucceeded()) return false;
+@@ -76,7 +99,7 @@ uint32_t presentations() { return painted.load(); }
+ void begin(Action operation) {
+   const bool outer = enter(operation);
+   if (touchHolds++ == 0) sourceBarrier(true);
+-  if (outer && operation != Action::Waveform && paintNotice()) {
++  if (outer && paintNotice(operation)) {
+     ++painted;
+ #if INKPLATE_6PLUS
+     ReaderSelfTest::busyPresented();
+diff --git a/src/helpers/reader_busy.hpp b/src/helpers/reader_busy.hpp
+index 6892c61..f7aed85 100644
+--- a/src/helpers/reader_busy.hpp
++++ b/src/helpers/reader_busy.hpp
+@@ -2,7 +2,8 @@
+ #include <cstdint>
+ 
+ namespace ReaderBusy {
+-enum class Action { Refresh, Display, Orientation, Opening, Layout, Index, Storage, Waveform, Network, Clock };
++enum class Action { Refresh, Display, Orientation, Opening, Layout, Index, Storage, Waveform, Network, Clock,
++                    RemoveFiles, StopUpload };
+ 
+ // Foreground operations nest. Waveform guards the physical refresh without drawing another frame.
+ void begin(Action action);
+diff --git a/src/helpers/reader_selftest.cpp b/src/helpers/reader_selftest.cpp
+index 632bdb9..96129b0 100644
+--- a/src/helpers/reader_selftest.cpp
++++ b/src/helpers/reader_selftest.cpp
+@@ -49,6 +49,7 @@
+ #include <cerrno>
+ #include <cstdio>
+ #include <cstring>
++#include <mutex>
+ #include <dirent.h>
+ #include <fcntl.h>
+ #include <sys/stat.h>
+@@ -82,6 +83,7 @@ const char *idleError = nullptr;
+ std::string fixtureAuthKey;
+ enum class NativeFault { None, Cancel, Short };
+ NativeFault nativeFault = NativeFault::None;
++std::atomic<bool> observingOnline{false};
+ 
+ void event(const char *step, const char *status, const char *value = "-") {
+   if (mode == Mode::Normal) return;
+@@ -89,6 +91,24 @@ void event(const char *step, const char *status, const char *value = "-") {
+   std::fflush(stdout);
+ }
+ 
++void onlineMarker(const char *kind, const char *label) {
++  static std::mutex ordering;
++  std::lock_guard lock(ordering);
++  char value[70];
++  snprintf(value, sizeof(value), "%s,%s,%lld", kind, label, esp_timer_get_time() / 1000);
++  event("online-journey", "OBSERVED", value);
++}
++
++void beginOnline(const char *scope) {
++  onlineMarker("begin", scope);
++  observingOnline = true;
++}
++
++void endOnline(const char *scope) {
++  observingOnline = false;
++  onlineMarker("end", scope);
++}
++
+ void measurements(const char *phase) {
+   char value[140];
+   const auto internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+@@ -496,6 +516,7 @@ void saveDownloadedPassage(const std::string &name, const std::string &digest, c
+ void network() {
+   std::string url, digest, pem, name;
+   receiveNetwork(false, url, digest, pem);
++  if (!ownsDirectory() || !SettingsStore::claimFixture()) bootFailure("network-ui-profile");
+   catalogStage("params-accepted");
+   reachShelf();
+   catalogStage("shelf-ready");
+@@ -507,8 +528,10 @@ void network() {
+     snprintf(value, sizeof(value), "%u,%u,%u", counts.initialTimeout, counts.peerReset, counts.peerEof);
+     event("connect-reasons", "OBSERVED", value);
+   };
+-  const char *err = ribbitNetworkProbe(url.c_str(), pem.c_str(), digest.c_str(), name,
++  beginOnline("lan");
++  const char *err = ribbitNetworkProbe(url.c_str(), pem.c_str(), digest.c_str(), runId, name,
+       [](const char *step) { event("network-check", "OBSERVED", step); });
++  endOnline("lan");
+   if (err) {
+     reportConnectRetries();
+     // The network probe returns a fixed diagnostic identifier; redact any other text.
+@@ -1130,6 +1153,26 @@ void catalogStage(const char *phase) {
+   }
+ }
+ 
++void onlineUx(const char *kind, const char *label) {
++  if (!observingOnline.load() || !kind || !label) return;
++  // Only compile-time UI roles and phases may cross USB. The selected book,
++  // server, challenge, addresses and all display text are intentionally absent.
++  constexpr std::string_view kinds[] = {"tap", "view", "work", "paint", "auto"};
++  constexpr std::string_view labels[] = {"online", "library", "book", "edition", "page", "back", "download",
++      "options", "catalog-sections", "cancel", "retry", "libraries", "shelf", "editions", "details", "saved",
++      "sections", "empty", "error", "prepare", "connect", "resolve", "tls", "transfer", "check", "index", "catalog-libraries", "sole-folder",
++      "sole-edition", "approval", "close"};
++  if (std::find(std::begin(kinds), std::end(kinds), kind) != std::end(kinds) &&
++      std::find(std::begin(labels), std::end(labels), label) != std::end(labels))
++    onlineMarker(kind, label);
++}
++
++void onlineBenchWork(bool begin) {
++  if (mode != Mode::Network && mode != Mode::Native) return;
++  observingOnline = !begin;
++  onlineMarker(begin ? "pause" : "resume", "checks");
++}
++
+ const char *nativeFixtureAuthKey() {
+   return mode == Mode::Native && !fixtureAuthKey.empty() ? fixtureAuthKey.c_str() : nullptr;
+ }
+diff --git a/src/helpers/reader_selftest.hpp b/src/helpers/reader_selftest.hpp
+index ad30c29..bde6a3c 100644
+--- a/src/helpers/reader_selftest.hpp
++++ b/src/helpers/reader_selftest.hpp
+@@ -12,6 +12,8 @@ namespace ReaderSelfTest {
+   void configureDisplay();
+   void beforeLibrary();
+   void catalogStage(const char *phase);
++  void onlineUx(const char *kind, const char *label);
++  void onlineBenchWork(bool begin);
+   const char *nativeFixtureAuthKey();
+   bool nativeRouteProbe();
+   void nativeFixtureLogin(const char *url);
+diff --git a/src/models/books_dir.cpp b/src/models/books_dir.cpp
+index fcb385a..b589573 100644
+--- a/src/models/books_dir.cpp
++++ b/src/models/books_dir.cpp
+@@ -740,7 +740,6 @@ auto BooksDir::loadNewBooksToDb(const char *theTitle, char *bookFilename, int16_
+     box(*page,24,311,710,11);
+     if (done) rule(*page,24,311,std::max(1,done*710/fileCount),11);
+     text(*page,std::to_string(skipped)+" skipped",24,372,710,10);
+-    text(*page,"Changes are in progress, please wait",24,421,710,10);
+     if (rebuilding) button(*page,"Cancel",24,924,710,78);
+     page->paint();
+   };
+diff --git a/src/models/epub.cpp b/src/models/epub.cpp
+index 38cfc2c..4b3dc54 100644
+--- a/src/models/epub.cpp
++++ b/src/models/epub.cpp
+@@ -509,8 +509,8 @@ auto EPub::retrieveFontsFromCss(CSSPtr &css) -> void {
+                 first = false;
+                 LOG_D("Displaying font loading msg.");
+                 MsgViewer::show(
+-                  MsgViewer::MsgType::INFO, false, false, "Retrieving Font(s)",
+-                  "The application is retrieving font(s) from the EPub file. Please wait.");
++                  MsgViewer::MsgType::INFO, false, false, "Loading the publisher's fonts",
++                  "Reading the typefaces in this EPUB to lay out its pages.");
+               }
+             }
+ 
+diff --git a/src/models/opds.cpp b/src/models/opds.cpp
+index 6d897e9..2a2a360 100644
+--- a/src/models/opds.cpp
++++ b/src/models/opds.cpp
+@@ -258,6 +258,17 @@ const char *decode(char *bytes, size_t size, const std::string &url, size_t offs
+     return "Expected an OPDS 1 Atom catalog.";
+   auto feedBase = single ? url : baseAt(root, url);
+   Feed result;
++  const auto author = child(root, "author");
++  const View authorUri = child(author, "uri").child_value();
++  if (!single && View(child(author, "name").child_value()) == "Kavita" &&
++      authorUri == "https://www.kavitareader.com") {
++    const View id = child(root, "id").child_value();
++    if (id == "root") result.shelf = Shelf::KavitaRoot;
++    else if (id == "libraries") result.shelf = Shelf::Libraries;
++    else if (id.starts_with("library-")) result.shelf = Shelf::Library;
++    else if (id.starts_with("series-")) result.shelf = Shelf::Series;
++  }
++  unsigned librarySections = 0;
+   size_t index = 0;
+   for (auto n = single ? root : root.first_child(); n; n = n.next_sibling()) {
+     auto base = baseAt(n, feedBase);
+@@ -273,17 +284,16 @@ const char *decode(char *bytes, size_t size, const std::string &url, size_t offs
+       }
+       if (token(rel, "next"))
+         result.next = target;
+-      if (token(rel, "previous"))
++      if (token(rel, "previous") || token(rel, "prev"))
+         result.previous = target;
+     }
+     if (!named(n, "entry"))
+       continue;
+-    if (index++ < offset)
+-      continue;
+-    if (result.rows.size() == PAGE_SIZE) {
+-      result.more = true;
+-      continue;
+-    }
++    const auto position = index++;
++    const bool visible = position >= offset && position - offset < PAGE_SIZE;
++    if (position >= offset && !visible) result.more = true;
++    const bool librarySection = result.shelf == Shelf::KavitaRoot && View(child(n, "id").child_value()) == "allLibraries";
++    if (!visible && !librarySection) continue;
+     Entry e;
+     e.title = textOf(child(n, "title"), 180);
+     e.author = textOf(child(child(n, "author"), "name"), 120);
+@@ -301,12 +311,15 @@ const char *decode(char *bytes, size_t size, const std::string &url, size_t offs
+       e.id = id;
+     if (e.title.empty())
+       e.title = "(Untitled)";
++    unsigned acquisitionLinks = 0, navigationLinks = 0;
+     for (auto link : n.children()) {
+       if (!named(link, "link") || !link.attribute("href") || link.first_child())
+         continue;
+       auto target = resolve(baseAt(link, base), link.attribute("href").value());
+       auto rel = link.attribute("rel").value();
+       auto type = essence(link.attribute("type").value());
++      if (token(rel, "http://opds-spec.org/acquisition") || token(rel, "http://opds-spec.org/acquisition/open-access"))
++        ++acquisitionLinks;
+       if (!e.id.empty() && type == "application/epub+zip" &&
+           (token(rel, "http://opds-spec.org/acquisition") ||
+            token(rel, "http://opds-spec.org/acquisition/open-access"))) {
+@@ -318,12 +331,33 @@ const char *decode(char *bytes, size_t size, const std::string &url, size_t offs
+         if (err == std::errc{} && end == raw.data() + raw.size())
+           e.advertisedBytes = value;
+       }
+-      if (xmlType(type) && (!*rel || token(rel, "subsection") || token(rel, "alternate")))
++      if (xmlType(type) && (!*rel || token(rel, "subsection") || token(rel, "alternate"))) {
++        ++navigationLinks;
+         e.navigation = target;
++      }
++    }
++    e.multipleTargets = navigationLinks + acquisitionLinks > 1;
++    if (librarySection) {
++      ++librarySections;
++      result.librariesLink = !e.multipleTargets && acquisitionLinks == 0 ? e.navigation : "";
++      result.librariesOffset = position / PAGE_SIZE * PAGE_SIZE;
+     }
+-    result.rows.push_back(std::move(e));
++    if (visible) result.rows.push_back(std::move(e));
+   }
++  if (librarySections != 1) result.librariesLink.clear();
+   out = std::move(result);
+   return nullptr;
+ }
++Follow quickLink(const Feed &feed, bool openingRoot) {
++  if (openingRoot && feed.shelf == Shelf::KavitaRoot && !feed.librariesLink.empty() &&
++      feed.librariesOffset / PAGE_SIZE + 1 <= 12)
++    return Follow::Libraries;
++  if ((feed.shelf != Shelf::Libraries && feed.shelf != Shelf::Library && feed.shelf != Shelf::Series) ||
++      feed.rows.size() != 1 || feed.more || !feed.next.empty() || !feed.previous.empty() || feed.rows[0].multipleTargets)
++    return Follow::None;
++  const auto &only = feed.rows[0];
++  if (!only.navigation.empty() && only.acquisition.empty()) return Follow::OnlyFolder;
++  if (feed.shelf == Shelf::Series && !only.acquisition.empty() && only.navigation.empty()) return Follow::OnlyEdition;
++  return Follow::None;
++}
+ } // namespace Opds
+diff --git a/src/models/opds.hpp b/src/models/opds.hpp
+index 02b2c19..fc09203 100644
+--- a/src/models/opds.hpp
++++ b/src/models/opds.hpp
+@@ -14,12 +14,19 @@ constexpr size_t CARD_RESERVE = 2 * 1024 * 1024;
+ struct Entry {
+   std::string title, author, id, acquisition, navigation, language, publisher, issued;
+   uint64_t advertisedBytes = 0;
++  bool multipleTargets = false;
+ };
++enum class Shelf { Generic, KavitaRoot, Libraries, Library, Series };
+ struct Feed {
+   std::vector<Entry> rows;
+   std::string next, previous, searchTemplate, searchDescription;
+   bool more = false;
++  Shelf shelf = Shelf::Generic;
++  std::string librariesLink;
++  size_t librariesOffset = 0;
+ };
++enum class Follow { None, Libraries, OnlyFolder, OnlyEdition };
++Follow quickLink(const Feed &feed, bool openingRoot);
+ 
+ // Empty on invalid input, TLS downgrade, or an origin change.
+ std::string resolve(const std::string &base, const std::string &reference);
+diff --git a/src/viewers/reader_shell.cpp b/src/viewers/reader_shell.cpp
+index f757f57..49ea35f 100644
+--- a/src/viewers/reader_shell.cpp
++++ b/src/viewers/reader_shell.cpp
+@@ -10,6 +10,7 @@
+ #include "config.hpp"
+ #if INKPLATE_6PLUS
+ #include "helpers/reader_battery.hpp"
++#include "helpers/reader_selftest.hpp"
+ #include "controllers/back_lit.hpp"
+ #include "controllers/wifi.hpp"
+ #include "controllers/original_touch.hpp"
+@@ -225,6 +226,7 @@ bool tapMainNav(const EventMgr::Event &e,Tab caller) {
+   case 0: booksDirController.revisitLibrary();appController.setController(AppController::Ctrl::DIR); break;
+   case 1:
+ #if INKPLATE_6PLUS
++    ReaderSelfTest::onlineUx("tap","online");
+     appController.setController(AppController::Ctrl::CATALOG);
+ #else
+     readerSettings.hostOnline();
+diff --git a/test/catalog_host.cpp b/test/catalog_host.cpp
+index bbeaa66..b102c9d 100644
+--- a/test/catalog_host.cpp
++++ b/test/catalog_host.cpp
+@@ -82,9 +82,45 @@ void verifyInflaterWorkspace() {
+   mz_zip_reader_end(&zip);
+ }
+ 
++}
++void checkQuickCatalog() {
++  const std::string author="<author><name>Kavita</name><uri>https://www.kavitareader.com</uri></author>";
++  const std::string folder="<entry><id>7</id><title>Book</title><link rel='subsection' type='application/atom+xml' href='opaque-folder'/></entry>";
++  const std::string libs="<entry><id>allLibraries</id><title>Bibliothèques</title><link rel='subsection' type='application/atom+xml' href='opaque-index'/></entry>";
++  const std::string epub="<entry><id>9</id><title>Volume</title><link rel='http://opds-spec.org/acquisition' type='application/epub+zip' href='opaque-book'/></entry>";
++  auto decode=[&](std::string id,std::string content, bool known=true) {
++    Opds::Feed feed;
++    auto xml="<feed xmlns='http://www.w3.org/2005/Atom'><id>"+id+"</id>"+(known?author:"")+content+"</feed>";
++    assert(!Opds::decode(xml.data(),xml.size(),"https://example.test/start",0,feed));
++    return feed;
++  };
++  std::string many;
++  for (size_t i=0;i<Opds::PAGE_SIZE;++i) many+=folder;
++  const auto root=decode("root",many+libs);
++  using enum Opds::Follow;
++  assert(Opds::quickLink(root,true)==Libraries && root.librariesLink=="https://example.test/opaque-index" &&
++         root.librariesOffset==Opds::PAGE_SIZE && root.rows.size()==Opds::PAGE_SIZE);
++  assert(Opds::quickLink(root,false)==None && Opds::quickLink(decode("root",libs+libs),true)==None &&
++         Opds::quickLink(decode("root",libs,false),true)==None);
++  auto unsafe=libs;
++  unsafe.replace(unsafe.find("opaque-index"),12,"https://other.test/catalog");
++  assert(Opds::quickLink(decode("root",unsafe),true)==None);
++  assert(Opds::quickLink(decode("libraries",folder+folder),false)==None &&
++         Opds::quickLink(decode("library-X",folder),false)==OnlyFolder &&
++         Opds::quickLink(decode("series-7",epub),false)==OnlyEdition &&
++         Opds::quickLink(decode("series-7",epub+epub),false)==None &&
++         Opds::quickLink(decode("generic",folder),false)==None);
++  const auto paged=decode("library-X",folder+"<link rel='next' href='page-two'/>");
++  assert(Opds::quickLink(paged,false)==None &&
++         Opds::quickLink(decode("library-X",folder+"<link rel='prev' href='page-one'/>"),false)==None);
++  auto formats=epub;
++  formats.insert(formats.find("</entry>"),"<link rel='http://opds-spec.org/acquisition' type='application/pdf' href='another-format'/>");
++  assert(Opds::quickLink(decode("series-7",formats),false)==None);
++  std::cout<<"PASS localized offset library links and safe singleton shortcuts preserve multi-library, title, format and page choices\n";
+ }
+ int main(int argc, char **argv) {
+   assert(argc == 5);
++  checkQuickCatalog();
+   verifyInflaterWorkspace();
+   std::string url = argv[1], digest = argv[3], root = argv[4];
+   auto get = curlGet(argv[2]);
+diff --git a/test/catalog_worker_host.cpp b/test/catalog_worker_host.cpp
+index 224ae72..4410923 100644
+--- a/test/catalog_worker_host.cpp
++++ b/test/catalog_worker_host.cpp
+@@ -82,24 +82,30 @@ void checkProgress() {
+   auto count = [&](Phase, size_t) { ++frames; };
+   progress.beginRequest();
+   for (Phase stage : {Phase::Preparing, Phase::Joining, Phase::Tunnel, Phase::Resolving,
+-                      Phase::TLS, Phase::Reading, Phase::Checking, Phase::Indexing}) {
++                      Phase::TLS, Phase::OpeningShelf, Phase::RequestingBook, Phase::Indexing}) {
+     phase(stage);
+     progress.received(100);
+     assert(!progress.update(true, count));
+   }
+   assert(frames == 0);
+   progress.beginRequest();
+-  assert(progress.update(false, count));
++  assert(!progress.update(false, count));
+   phase(Phase::TLS);
+   assert(progress.update(false, count));
++  phase(Phase::Reading);
++  assert(progress.update(true,count) && !progress.update(true,count));
++  phase(Phase::Checking);
++  assert(progress.update(true,count) && !progress.update(true,count));
+   phase(Phase::Receiving);
+-  assert(!progress.update(true, count));
++  assert(progress.update(true, count) && !progress.update(true,count));
+   progress.received(4096);
+   assert(progress.update(true, count) && !progress.update(true, count));
+-  std::cout << "PASS native joins, control, TLS and feed reads keep prepainted actions; LAN stages and EPUB bytes repaint\n";
++  progress.received(8192);
++  assert(!progress.update(true,count));
++  std::cout << "PASS protected radio setup, truthful shelf and validation, and bounded EPUB progress refreshes\n";
+ 
+   std::binary_semaphore painted(0), releasePanel(0), begin(0), joined(0);
+-  progress.received(8192);
++  progress.received(131072);
+   std::thread painter([&] {
+     assert(progress.update(true, [&](Phase, size_t) {
+       painted.release();
+diff --git a/test/native_tunnel/host.cpp b/test/native_tunnel/host.cpp
+index 6ffb22d..0158d8b 100644
+--- a/test/native_tunnel/host.cpp
++++ b/test/native_tunnel/host.cpp
+@@ -2,6 +2,7 @@
+ // an in-memory NVS and a deterministic simulated coordinator.
+ #include "controllers/native_tunnel.hpp"
+ #include "controllers/native_tunnel_policy.hpp"
++#include "controllers/catalog_profile.hpp"
+ #include <array>
+ #include <cassert>
+ #include <cerrno>
+@@ -16,7 +17,7 @@ std::map<int, Bytes> nvs;
+ std::vector<netif *> interfaces;
+ unsigned opens = 0, writes = 0, commits = 0, destroys = 0, joins = 0, checks = 0;
+ bool policy = true, clockOk = true, stuck = false, writeFail = false, install = true;
+-bool rejectExpired = true;
++bool rejectExpired = true, previousQualification = true;
+ std::array<uint8_t, 32> expiringKey{};
+ unsigned stackMargin = 1400, entropy = 0;
+ microlink_t *current = nullptr;
+@@ -29,6 +30,9 @@ void check(bool ok, const char *name) {
+ }
+ }
+ namespace ReaderPaths { bool fixtureProfile = true; }
++bool Catalog::ownerQualifiedForPeer(const char *peer) {
++    return ReaderPaths::fixtureProfile && previousQualification && peer && !strcmp(peer, "100.65.2.3");
++}
+ bool Clock::valid(time_t) { return clockOk; }
+ void vTaskDelay(unsigned ticks) { ms += ticks; }
+ int64_t esp_timer_get_time() { return ms * 1000; }
+@@ -342,13 +346,19 @@ int main() {
+     check(!start(f, never) && fp == snapshot().node && !snapshot().directTx && writes == 1,
+           "reconnect retains keys and resets session counters");
+     check(stop() && !promoteFixture("0000000000000000") && !promoteFixture("bad"), "reject wrong node");
++    check(!promoteFixture(fp.c_str()) && !matchesOwner(fp.c_str()), "fixture cannot promote or rearm owner mode");
++    ReaderPaths::fixtureProfile = false;
++    check(!promoteFixture("0000000000000000") && !promoteFixture("bad"), "owner checks promotion fingerprint");
+     check(promoteFixture(fp.c_str()) && !nvs.count(1) && nvs.count(2), "promote specifically qualified node");
+     check(promoteFixture(fp.c_str()), "repeat after interrupted handoff");
+-    ReaderPaths::fixtureProfile = false;
++    check(matchesOwner(fp.c_str()) && !matchesOwner("bad"), "normal-mode read-only owner fingerprint");
+     check(!start(owner, never) && fp == snapshot().node && stop(), "owner reuses qualified node");
+     ReaderPaths::fixtureProfile = true;
+     check(!start(f, never) && fp != snapshot().node, "second isolated identity is fresh");
+-    auto other = snapshot(); check(stop() && !promoteFixture(other.node), "never replace different owner");
++    auto other = snapshot(); check(stop(), "second fixture disconnected");
++    ReaderPaths::fixtureProfile = false;
++    check(!promoteFixture(other.node), "never replace different owner");
++    ReaderPaths::fixtureProfile = true;
+     check(forgetFixture() && !nvs.count(1) && nvs.count(2), "targeted fixture cleanup preserves owner");
+     const uint8_t ok[] = {0x88}, tableUpdate[] = {0x3f, 0xe1, 0x1f, 0x88}, forbidden[] = {0x8d};
+     check(rr_ml_headers_ok(ok, sizeof(ok), 4), "static 200 status");
+@@ -366,5 +376,61 @@ int main() {
+         check((e == nullptr) == rejects && !active(), "post-expiry requires genuine same-key rejection");
+         check(nvs.size() == 1 && nvs.count(2), "disposable identity never occupies persisted slot");
+     }
++    // A subsequent app-only update has only the promoted identity. Keep a
++    // stale, different fixture row here to prove it is ignored and preserved.
++    check(!start(f, never) && fp != snapshot().node && stop(), "unqualified fixture stays isolated");
++    const auto durable = nvs;
++    const auto previousWrites = writes, previousCommits = commits, previousEntropy = entropy;
++    ReaderPaths::fixtureProfile = false;
++    check(!useQualifiedOwner(fp.c_str(), f.peerIpv4), "normal boot cannot request qualification scope");
++    ReaderPaths::fixtureProfile = true;
++    previousQualification = false;
++    check(!useQualifiedOwner(fp.c_str(), f.peerIpv4), "previous owner qualification required");
++    failure(f, "Qualified reader identity or catalog does not match.");
++    previousQualification = true;
++    check(!useQualifiedOwner(nullptr, f.peerIpv4) && !useQualifiedOwner(fp.c_str(), "100.65.2.9") &&
++          !useQualifiedOwner("0000000000000000", f.peerIpv4), "stored peer and existing public key both required");
++    auto ownerBytes = nvs.at(2);
++    nvs.erase(2);
++    check(!useQualifiedOwner(fp.c_str(), f.peerIpv4), "missing owner rejected before handshake");
++    nvs[2] = ownerBytes;
++    nvs.at(2)[0] = 0;
++    check(!useQualifiedOwner(fp.c_str(), f.peerIpv4), "invalid owner version rejected");
++    nvs[2] = ownerBytes;
++    check(useQualifiedOwner(fp.c_str(), f.peerIpv4) && useQualifiedOwner(fp.c_str(), f.peerIpv4),
++          "accepted device-bound tuple can be received again");
++    check(!useQualifiedOwner(other.node, f.peerIpv4), "bound fixture cannot switch to stale peer identity");
++    Options foreign = f; foreign.peerIpv4 = "100.65.2.9";
++    failure(foreign, "Qualified reader identity or catalog does not match.");
++    Options withAuth = f; withAuth.authKey = "synthetic-local-test";
++    failure(withAuth, "Qualified reader identity or catalog does not match.");
++    check(!forgetOwner() && !promoteFixture(other.node), "qualification cannot modify durable owner");
++    check(!start(f, never) && fp == snapshot().node && current->rr_keys_saved, "new image uses promoted owner keys");
++    check(!useQualifiedOwner(fp.c_str(), f.peerIpv4) && start(withAuth, never), "live primary cannot change binding or auth");
++    rr_ml_sent(false, 89); rr_ml_received(false, 92);
++    check(expireEphemeral(fp.c_str(), never) && active() && stop(), "live upgrade primary cannot be expired");
++    Options forced = f; forced.relayOnly = true;
++    check(!start(forced, never) && fp == snapshot().node && current->config.rr_relay_only && stop(),
++          "new forced relay session keeps accepted identity");
++    unsigned prompts = 0;
++    nextState = ML_STATE_NEEDS_LOGIN;
++    check(start(f, never, [&](const char *) { ++prompts; }) && !prompts && !active(),
++          "prior owner that requires reauthorization cannot expose or follow a login");
++    nextState = ML_STATE_CONNECTED;
++    nvs.erase(2);
++    check(start(f, never) && !active() && !nvs.count(2), "missing owner on reconnect cannot rekey");
++    nvs[2] = durable.at(1);
++    check(start(f, never) && !active(), "changed owner on reconnect does not authenticate");
++    nvs[2] = ownerBytes;
++    check(durable == nvs && writes == previousWrites && commits == previousCommits && entropy == previousEntropy,
++          "primary qualification never generates keys or writes either namespace");
++    temporary.authKey = "synthetic-sacrificial-test";
++    check(!start(temporary, never) && !current->config.rr_qualified_owner[0] && !current->rr_keys_saved &&
++          fp != snapshot().node, "disposable keeps independent RAM keys when owner binding exists");
++    auto expendable = snapshot();
++    rr_ml_sent(false, 89); rr_ml_received(false, 92);
++    check(!expireEphemeral(expendable.node, never) && durable == nvs, "only the disposable self-expires");
++    check(!start(f, never) && fp == snapshot().node && stop() && durable == nvs,
++          "unchanged owner still connects after disposable expiry");
+     printf("%u native tunnel checks passed\n", checks);
+ }
+diff --git a/test/native_tunnel/host_shim.h b/test/native_tunnel/host_shim.h
+index 99271b1..d816aff 100644
+--- a/test/native_tunnel/host_shim.h
++++ b/test/native_tunnel/host_shim.h
+@@ -17,7 +17,8 @@
+ #include <cjson/cJSON.h>
+ 
+ typedef int esp_err_t;
+-enum { ESP_OK, ESP_FAIL, ESP_ERR_NVS_NOT_FOUND, ESP_ERR_INVALID_VERSION, NVS_READONLY, NVS_READWRITE };
++enum { ESP_OK, ESP_FAIL, ESP_ERR_NVS_NOT_FOUND, ESP_ERR_INVALID_VERSION, ESP_ERR_INVALID_STATE,
++       NVS_READONLY, NVS_READWRITE };
+ #include "microlink.h"
+ #include "rr_microlink.h"
+ struct netif { char name[2]; uint8_t num; };
+diff --git a/test/reader_busy_checks.hpp b/test/reader_busy_checks.hpp
+index d265e7e..f47d588 100644
+--- a/test/reader_busy_checks.hpp
++++ b/test/reader_busy_checks.hpp
+@@ -9,13 +9,16 @@ static void checkBusyInput() {
+   const auto notices = presentations();
+   const auto library = AppController::Ctrl::DIR;
+   const auto titleInk = ink(24, 46, 705, 98);
++  int refreshTitle = 0, refreshReason = 0;
+   {
+     Scope operation(Action::Refresh);
+     check(active() && action() == Action::Refresh && generation() == before + 1 && presentations() == notices + 1,
+           "a slow foreground action visibly presents one wait frame before it proceeds");
+-    check(titleInk > 50 && ink(24, 46, 705, 98) == titleInk && ink(48, 485, 662, 61) > 150,
+-          "the wait notice preserves the caller header and draws legible ink inside its outline");
+-    capture("changes-in-progress");
++    refreshTitle = ink(48, 460, 662, 49);
++    refreshReason = ink(48, 511, 662, 48);
++    check(titleInk > 50 && ink(24, 46, 705, 98) == titleInk && refreshTitle > 150 && refreshReason > 150,
++          "the refresh notice preserves its caller and draws both the action and its reason");
++    capture("refreshing-display");
+     {
+       Scope physicalClean(Action::Waveform);
+       tap(473, 974);
+@@ -31,6 +34,14 @@ static void checkBusyInput() {
+     check(active() && appController.current() == library && presentations() == notices + 1,
+           "a cancellable progress screen isolates its underlying controller");
+   }
++  {
++    Scope opening(Action::Opening);
++    const int title = ink(48, 460, 662, 49);
++    const int reason = ink(48, 511, 662, 48);
++    check(title > 150 && reason > 150 && title != refreshTitle && reason != refreshReason,
++          "opening a book draws a different action and reason from refreshing the panel");
++    capture("opening-book");
++  }
+   tap(473, 974);
+   check(appController.current() == AppController::Ctrl::SYSTEM && !active(),
+         "the first fresh navigation tap after the wait opens Storage");
+diff --git a/test/ribbit_native_probe.hpp b/test/ribbit_native_probe.hpp
+index 6a38852..2a58fd9 100644
+--- a/test/ribbit_native_probe.hpp
++++ b/test/ribbit_native_probe.hpp
+@@ -17,8 +17,15 @@ bool receiveStationField(std::string &decoded, unsigned maxBytes) {
+ Catalog::Profile receiveNativeProfile(bool preflight = false, std::string *revocationKey = nullptr) {
+   event(preflight ? "preflight-params" : "native-params", "READY");
+   Catalog::Profile profile;
+-  std::string clock, nas, station, password, display;
+-  if (!line(clock, 10, 10000) || clock.size() != 10 || clock.find_first_not_of("0123456789") != clock.npos ||
++  std::string clock, nas, station, password, display, acceptedOwner;
++  if (!line(clock, 24, 10000)) bootFailure("native-params");
++  if (clock.starts_with("NP2 ")) {
++    acceptedOwner = clock.substr(4);
++    if ((mode != Mode::Native && mode != Mode::NativeSleep) || acceptedOwner.size() != 16 ||
++        acceptedOwner.find_first_not_of("0123456789abcdef") != acceptedOwner.npos ||
++        !line(clock, 10, 5000)) bootFailure("native-owner-reference");
++  }
++  if (clock.size() != 10 || clock.find_first_not_of("0123456789") != clock.npos ||
+       (!preflight && !line(profile.url, Opds::MAX_URL, 5000)) || !line(profile.peer, 15, 5000) ||
+       !line(nas, 15, 5000) || !receiveStationField(station, 32) || !receiveStationField(password, 64) ||
+       (!preflight && (!line(fixtureAuthKey, 159, 5000) || !revocationKey || !line(*revocationKey, 159, 5000) ||
+@@ -32,6 +39,11 @@ Catalog::Profile receiveNativeProfile(bool preflight = false, std::string *revoc
+   privateLoginDisplay = display == "1";
+   profile.label = "Private catalog";
+   profile.native = true;
++  if (!acceptedOwner.empty()) {
++    if (!fixtureAuthKey.empty() || !NativeTunnel::useQualifiedOwner(acceptedOwner.c_str(), profile.peer.c_str()))
++      bootFailure("native-owner-reference");
++    event("native-owner-bound", "OBSERVED", acceptedOwner.c_str());
++  }
+   if (!preflight && (!SettingsStore::claimFixture() || !Catalog::saveNative(profile))) bootFailure("native-profile");
+   if ((!station.empty() && !wifi.setTestStation(station, password)) ||
+       !wifi.configureNativeFixtureEgress(nas.c_str())) bootFailure("native-station");
+@@ -214,12 +226,15 @@ void nativeTransferFaults(const Catalog::Profile &trusted, std::string &revocati
+   else qualifyNodeRevocation(trusted, revocationKey);
+   for (auto fault : {NativeFault::Cancel, NativeFault::Short}) {
+     reachShelf();
++    const char *scope = fault == NativeFault::Cancel ? "cancel" : "short";
++    beginOnline(scope);
+     if (const char *error = catalogController.selectNativeFixtureTitle(false)) nativeFailure(error);
+     const int count = booksDir.getBookCount();
+     nativeFault = fault;
+     bool existed = false;
+     std::string name;
+     reason = catalogController.saveNativeFixtureTitle(name, existed);
++    endOnline(scope);
+     nativeFault = NativeFault::None;
+     const char *kind = fault == NativeFault::Cancel ? ".cancel." : ".short.";
+     if (!reason || !strstr(reason, kind) || existed || !name.empty() || !radioOff() ||
+@@ -266,10 +281,12 @@ void qualifyNative() {
+     snprintf(number, sizeof(number), "%u", cycle);
+     event("native-cycle", "PASS", number);
+     reachShelf();
++    beginOnline("native");
+     if (const char *why = catalogController.selectNativeFixtureTitle(cycle == 2)) nativeFailure(why);
+     if (!wifi.verifyNativeFixtureEgress()) nativeFailure("native.underlay");
+     event("native-underlay", "PASS", "err-rte");
+     if (cycle == 1 && !diagnostic) {
++      onlineBenchWork(true);
+       const auto *keyError = CatalogKeyQualification::check(profile, runId, [](const char *step, int code) {
+         for (const char *known : {"catalog-key-create","catalog-key-before","catalog-key-rotate",
+                                   "catalog-key-after","catalog-key-primary","catalog-key-delete"}) {
+@@ -281,6 +298,7 @@ void qualifyNative() {
+           }
+         }
+       });
++      onlineBenchWork(false);
+       event("native-key-revocation", "OBSERVED", keyError ? "unverified" : "revoked-original-works");
+     }
+     const auto before = NativeTunnel::snapshot();
+@@ -291,6 +309,7 @@ void qualifyNative() {
+     bool existing = false;
+     std::string name;
+     if (const char *why = catalogController.saveNativeFixtureTitle(name, existing)) nativeFailure(why);
++    endOnline("native");
+     const auto after = NativeTunnel::snapshot();
+     if (existing || strncmp(before.node, after.node, sizeof(before.node))) nativeFailure("native.fresh");
+     emitNativeCounters("native-after", after);
+diff --git a/test/ribbit_network_probe.hpp b/test/ribbit_network_probe.hpp
+index 744fd32..b2f4c77 100644
+--- a/test/ribbit_network_probe.hpp
++++ b/test/ribbit_network_probe.hpp
+@@ -1,6 +1,6 @@
+ #pragma once
+ #include <string>
+-const char *ribbitNetworkProbe(const char *url, const char *ca, const char *expected, std::string &savedBasename,
++const char *ribbitNetworkProbe(const char *url, const char *ca, const char *expected, const char *run, std::string &savedBasename,
+                                void (*passed)(const char *) = nullptr);
+ const char *ribbitNetworkCleanup();
+ const char *ribbitNetworkReconnects(const char *url, const char *ca, void (*snapshot)(unsigned));
+diff --git a/tools/flash_and_test.py b/tools/flash_and_test.py
+index af5e8ea..c95186a 100644
+--- a/tools/flash_and_test.py
++++ b/tools/flash_and_test.py
+@@ -145,6 +145,7 @@ class Link:
+         self.observing_fallback = False
+         self.native_handshake = None
+         self.native_panel_busy = False
++        self.online_journey = None
+ 
+     def reconnect(self):
+         if self.software_fallback is not None:
+@@ -271,6 +272,7 @@ class Link:
+                     capture["bytes_first_2s"] += len(chunk)
+ 
+     def boot(self, stage, elf, *, reset=None):
++        self.online_journey = None
+         self.native_handshake = None
+         self.native_panel_busy = False
+         previous = self.stage
+@@ -384,6 +386,9 @@ class Link:
+             recovery.update(identity_verified=True, reused_boot=not self.hardware_reset_sent)
+ 
+     def diagnostic(self, raw, stage=None, step=None):
++        if self.online_journey is not None:
++            from online_measurements import record_wave
++            record_wave(self, raw, require)
+         if self.observing_fallback:
+             self.software_fallback.observe(raw)
+         if self.native_cold is not None:
+@@ -660,6 +665,12 @@ class Link:
+             require(len(fields) == 3 and re.fullmatch(r"[a-z0-9-]{1,40}", fields[0]),
+                     step, "malformed serial test event")
+             name, outcome, value = fields
++            if name == "online-journey":
++                from online_measurements import receive
++                require(outcome == "OBSERVED", "online-journey", "invalid measurement status")
++                receive(self, value, require)
++                self.trace.append(dict(boot=self.stage, step=name, status=outcome, value=value))
++                continue
+             if name == "native-login":
+                 require(outcome == "READY", name, "invalid private display request")
+                 from native_qualification import private_login
+@@ -674,6 +685,10 @@ class Link:
+                                "value": "local endpoint" if name == "upload" and outcome == "READY" else value})
+             if self.live:
+                 print(f"{self.stage}: {name} {outcome} {self.trace[-1]['value']}", flush=True)
++            if name == "native-owner-bound" and outcome == "OBSERVED":
++                from native_owner_reference import check_binding
++                check_binding(self, value, require)
++                continue
+             if self.stage.startswith("native") and outcome == "OBSERVED" and name == "native-path":
+                 tx, rx, relay, err = (int(n, 16) for n in value.split(","))
+                 self.report.setdefault("native_path_diagnostics", []).append(dict(
+@@ -1357,8 +1372,9 @@ def record_lan_fixture(report, stats_path):
+         stats = json.loads(stats_path.read_text())
+     except (OSError, ValueError):
+         return
+-    counters = ("tcp", "tls", "tls_failed", "get", "read_client_hello", "write_server_hello",
+-                "read_client_key_exchange", "read_finished", "write_finished")
++    counters = ("tcp", "tls", "tls_failed", "get", "read_client_hello", "write_server_hello", "read_client_key_exchange",
++                "read_finished", "write_finished", "ui_root", "ui_libraries", "ui_other", "ui_retry_required",
++                "ui_pond", "ui_editions", "ui_recent", "ui_quiet")
+     report["lan_fixture_counts"] = {key: stats[key] for key in counters if type(stats.get(key)) is int}
+ 
+ 
+@@ -1415,6 +1431,11 @@ def qualify_network(link, elf, args, station):
+         link.wait("network-params", status="READY")
+         network_params(link, fixture, station)
+         link.wait("catalog", timeout=540 if stress else 240)
++        if getattr(args, "online_ux_checks", False) or link.report.get("online_journeys"):
++            from online_measurements import read_lan_observations, verify_suite
++            fixture_stats = args.lan_profile.parent if args.lan_profile else Path(tmp)
++            read_lan_observations(link.report, fixture_stats / "stats.json", require)
++            verify_suite(link.report, "lan", require)
+         if stress:
+             snapshots = {r["sample"] for r in link.report.get("resources", []) if r["boot"] == "netstress"}
+             require({"first-join", "first-get", "reconnect-1", "reconnect-10"} <= snapshots, "reconnect-10", "missing reconnect resource samples")
+@@ -1771,6 +1792,9 @@ def main():
+     p.add_argument("--activate-with", nargs=2, type=Path, metavar=("OFFLINE_REPORT", "LAN_REPORT"),
+                    help="after live native qualification, verify both same-image reports and activate the handoff identity")
+     p.add_argument("--owner-reference", type=Path, help="compare normal owner state against a registered preflash report")
++    p.add_argument("--online-ux-checks", action="store_true", help="require measured Online navigation, progress and e-paper completions")
++    p.add_argument("--native-owner-reference", type=Path, help="verified activation receipt for the reader's existing native identity")
++    p.add_argument("--native-owner-sha256", type=str.lower, help="expected SHA-256 of that activation receipt")
+     p.add_argument("--private-login-display", action="store_true", help="allow a local private desktop display during reader enrollment")
+     p.add_argument("--publisher-font", action="store_true", help="stream a compact IDPF-obfuscated EPUB and verify its rendered face and offline resume")
+     p.add_argument("--idle-sample",action="store_true",help="characterize a separate three-second fixture timer before the full idle test")
+@@ -1797,6 +1821,11 @@ def main():
+     p.add_argument("--reports", type=Path, help="local report directory (default build-dir/test-reports)")
+     p.add_argument("--review-log", type=Path, help="keep a passive redacted trace of the final review on the same USB session")
+     args = p.parse_args()
++    if bool(args.native_owner_reference) != bool(args.native_owner_sha256) or (args.native_owner_reference and
++            (not re.fullmatch(r"[0-9a-f]{64}", args.native_owner_sha256) or not args.test_only or not args.owner_reference or
++             not args.native_profile or args.native_auth_key_file or
++             not (args.native_only or args.native_probe or args.native_node_revocation or args.activate_qualified_native))):
++        p.error("existing native identity requires --native-owner-reference, --native-owner-sha256 and a matched native suite")
+     if (bool(args.catalog_key_evidence) != bool(args.catalog_key_evidence_sha256) or
+             (args.catalog_key_evidence_sha256 and not re.fullmatch("[0-9a-f]{64}", args.catalog_key_evidence_sha256))):
+         p.error("--catalog-key-evidence requires its --catalog-key-evidence-sha256")
+@@ -1892,6 +1921,10 @@ def main():
+         image, table, elf, digest, build = build_image(args.build_dir)
+         report.update({"build": build, "app_sha256": digest, "elf_sha256": elf, "app_bytes": image.stat().st_size,
+                        "factory_slot_bytes": SLOT, "factory_free_bytes": SLOT - image.stat().st_size})
++        if args.native_owner_reference:
++            from native_owner_reference import load_reference
++            report["native_owner_reference"] = load_reference(args.native_owner_reference, args.native_owner_sha256,
++                                                                sys.modules[__name__])
+         reference = None
+         if args.owner_reference and not args.demo_only:
+             from owner_reference import OwnerReference
+diff --git a/tools/lan_catalog.py b/tools/lan_catalog.py
+index 2fb222d..5fd084e 100644
+--- a/tools/lan_catalog.py
++++ b/tools/lan_catalog.py
+@@ -9,6 +9,7 @@ import ipaddress
+ import json
+ import os
+ from pathlib import Path
++import re
+ import socket
+ import ssl
+ import struct
+@@ -25,6 +26,39 @@ PREFIX = "/rr-fixture/catalog/"
+ SOURCE = Path(__file__).resolve().parents[1] / "test/fixtures/minimal.epub"
+ ATOM = "http://www.w3.org/2005/Atom"
+ ACQ = "http://opds-spec.org/acquisition"
++SLOW_SHELF_SECONDS = 3.5
++
++
++def online_feed(path, nonce):
++    """The UI fixture has two libraries, two books and two advertised EPUB editions."""
++    if not re.fullmatch(r"[0-9a-f]{24}", nonce):
++        raise ValueError("invalid UI fixture nonce")
++
++    def folder(identifier, title, href):
++        return (f'<entry><id>{identifier}</id><title>{title}</title><link rel="subsection" '
++                f'type="application/atom+xml" href="{href}?run={nonce}"/></entry>')
++
++    def edition(identifier, title, author):
++        return (f'<entry><id>urn:ribbit:lan:{identifier}</id><title>{title}</title><author><name>{author}</name></author>'
++                f'<link rel="{ACQ}" type="application/pdf" href="unsupported.pdf"/>'
++                f'<link rel="{ACQ}" type="application/epub+zip" href="../files/{identifier}"/></entry>')
++
++    reading = edition("a", "Reading edition", "Aster Reed")
++    feeds = {
++        "root": ("root", "Kavita", folder("recent", "Recently Added", "recent") +
++                 folder("allLibraries", "All Libraries", "libraries")),
++        "libraries": ("libraries", "All Libraries", folder("library-Other library", "Other library", "other") +
++                      folder("library-Pond stories", "Pond stories", "pond")),
++        "other": ("library-Other library", "Other library", ""),
++        "recent": ("recent", "Recently Added", ""),
++        "pond": ("library-Pond stories", "Pond stories", folder("series-123", "Quiet Water", "quiet") +
++                 folder("series-456", "Lantern Pond", "editions")),
++        "quiet": ("series-123", "Quiet Water", reading),
++        "editions": ("series-456", "Lantern Pond", reading + edition("b", "Illustrated edition", "Willow Pike")),
++    }
++    identifier, title, entries = feeds[path]
++    return (f'<feed xmlns="{ATOM}"><id>{identifier}</id><title>{title}</title>'
++            '<author><name>Kavita</name><uri>https://www.kavitareader.com</uri></author>' + entries + '</feed>').encode()
+ 
+ 
+ def book(author):
+@@ -181,7 +215,21 @@ def serve(bind_ip, workdir, interface=None):
+                     return self.send_error(404)
+                 path = self.path[len(PREFIX):]
+                 kind, chunks, cut = "application/xml; charset=utf-8", False, False
+-                if path == "root":
++                delay_body = False
++                if path.startswith("ui/"):
++                    ui = re.fullmatch(r"ui/(root|libraries|other|recent|pond|quiet|editions)\?run=([a-f0-9]{24})", path)
++                    if not ui:
++                        return self.send_error(404)
++                    route, nonce = ui.groups()
++                    attempt = self.server.bump("ui_" + route, nonce)
++                    if not attempt:
++                        return self.send_error(429)
++                    if route == "other" and attempt == 1:
++                        self.server.bump("ui_retry_required", nonce)
++                        return self.send_error(503)
++                    delay_body = route == "libraries" and attempt == 1
++                    data = online_feed(route, nonce)
++                elif path == "root":
+                     data = response_xml('<entry xml:base="shelves/"><id>urn:ribbit:shelf</id><title>Pond stories</title>'
+                                         '<link type="application/atom+xml" rel="subsection" href="pond"/></entry>')
+                 elif path == "shelves/pond":
+@@ -219,6 +267,16 @@ def serve(bind_ip, workdir, interface=None):
+                 else:
+                     self.send_header("Content-Length", str(len(data)))
+                 self.end_headers()
++                if delay_body:
++                    # Deliver the beginning of the real XML so an HTTPS client
++                    # is waiting on the body for longer than the shelf dwell.
++                    self.wfile.write(data[:16])
++                    self.wfile.flush()
++                    started = time.monotonic_ns()
++                    time.sleep(SLOW_SHELF_SECONDS)
++                    elapsed_ms = (time.monotonic_ns() - started) // 1_000_000
++                    self.server.bump("ui_slow_body", nonce, elapsed_ms)
++                    data = data[16:]
+                 if chunks:
+                     for i in range(0, len(data), 401):
+                         block = data[i:i + 401]
+@@ -236,8 +294,18 @@ def serve(bind_ip, workdir, interface=None):
+         counts = dict.fromkeys(("tcp", "tls", "tls_failed", "get"), 0)
+         counts["by_interface"] = {nic: {} for nic in interfaces}
+         lock = threading.Lock()
+-        def bump(key, nic):
++        def bump(key, nic, nonce=None, elapsed_ms=None):
+             with lock:
++                attempt = 0
++                if nonce is not None:
++                    runs = counts.setdefault("ui_runs", {})
++                    if nonce not in runs and len(runs) >= 256:
++                        return 0
++                    run = runs.setdefault(nonce, {})
++                    attempt = min(run.get(key, 0) + 1, 2**31-1)
++                    run[key] = attempt
++                    if elapsed_ms is not None:
++                        run["body_delay_ms"] = elapsed_ms
+                 counts[key] = min(counts.get(key, 0) + 1, 2**31-1)
+                 if nic in interfaces:
+                     individual = counts["by_interface"][nic]
+@@ -248,6 +316,7 @@ def serve(bind_ip, workdir, interface=None):
+                 temp = tmp / "stats.new"
+                 temp.write_text(json.dumps(counts))
+                 os.replace(temp, workdir / "stats.json")
++                return attempt
+         def handshake_message(connection, direction, _version, content, message, _data):
+             if content.name == "HANDSHAKE" and message.name in (
+                     "CLIENT_HELLO", "SERVER_HELLO", "CLIENT_KEY_EXCHANGE", "FINISHED"):
+@@ -269,7 +338,7 @@ def serve(bind_ip, workdir, interface=None):
+                 server.server_activate()
+                 port = server.server_port
+                 server.context = context
+-                server.bump = lambda key, bound=nic: bump(key, bound)
++                server.bump = lambda key, nonce=None, delay=None, bound=nic: bump(key, bound, nonce, delay)
+                 listeners.append(server)
+             fixture = Fixture(f"https://{ip}:{port}{PREFIX}root", (tmp / "ca.pem").read_text(),
+                               hashlib.sha256(books[1]).hexdigest(), interfaces[0] if len(interfaces)==1 else None,
+diff --git a/tools/microlink/reader.patch b/tools/microlink/reader.patch
+index 29e79b8..1c1c496 100644
+--- a/tools/microlink/reader.patch
++++ b/tools/microlink/reader.patch
+@@ -55,13 +55,14 @@
+  					       dest.public_key[0], dest.public_key[1],
+ --- a/include/microlink.h
+ +++ b/include/microlink.h
+-@@ -75,6 +75,9 @@
++@@ -75,6 +75,10 @@
+       * Tailscale's default. NULL = CONFIG_ML_ADVERTISE_ROUTES. The string
+       * must stay valid until microlink_init() returns. */
+      const char *advertise_routes;
+ +    bool rr_fixture;
+ +    bool rr_relay_only;
+ +    bool rr_ephemeral;
+++    char rr_qualified_owner[17]; /* Optional read-only identity for a matched upgrade fixture. */
+  } microlink_config_t;
+  
+  /* Peer info (read-only snapshot) */
+@@ -395,7 +396,7 @@
+      }
+  
+      /* Null-terminate for cJSON */
+-@@ -1340,10 +1353,21 @@
++@@ -1340,10 +1353,24 @@
+          ESP_LOGW(TAG, "First 100 chars: %.100s", parse_start);
+          parse_start[parse_len] = saved;
+          free(resp_buf);
+@@ -410,7 +411,10 @@
+ +        cJSON_Delete(resp_json);
+ +        return 0;
+ +    }
+-+    if (cJSON_IsTrue(cJSON_GetObjectItem(resp_json, "NodeKeyExpired"))) {
+++    const cJSON *challenge = cJSON_GetObjectItemCaseSensitive(resp_json, "AuthURL");
+++    if (cJSON_IsTrue(cJSON_GetObjectItem(resp_json, "NodeKeyExpired")) ||
+++        (ml->config.rr_qualified_owner[0] && (!rr_ml_register_accepted(resp_json, rr_http_ok && rr_complete_body && got_end_stream) ||
+++         (cJSON_IsString(challenge) && challenge->valuestring[0])))) {
+ +        cJSON_Delete(resp_json);
+ +        set_auth_url(ml, NULL);
+ +        return ML_REG_AUTH_FAILED;
+diff --git a/tools/microlink/rr_microlink.h b/tools/microlink/rr_microlink.h
+index f29f708..dd8fc53 100644
+--- a/tools/microlink/rr_microlink.h
++++ b/tools/microlink/rr_microlink.h
+@@ -48,6 +48,7 @@ esp_err_t rr_ml_load_keys(microlink_t *ml);
+ bool rr_ml_accept_keys(microlink_t *ml, uint8_t fingerprint[8]);
+ bool rr_ml_forget(bool fixture);
+ bool rr_ml_promote_fixture(const char *expected_node);
++bool rr_ml_owner_matches(const char *expected_node);
+ enum { RR_ML_EXPIRY_REQUEST = 1, RR_ML_EXPIRY_CONFIRM = 2 };
+ bool rr_ml_prepare_expiry(microlink_t *ml, const char *node, unsigned mode);
+ int rr_ml_expiry_status(microlink_t *ml);
+diff --git a/tools/microlink/rr_reader.c b/tools/microlink/rr_reader.c
+index f8c08ef..5bc7a6e 100644
+--- a/tools/microlink/rr_reader.c
++++ b/tools/microlink/rr_reader.c
+@@ -77,6 +77,14 @@ static bool matches_node(const rr_keys_t *keys, const char *expected) {
+     return matches_public(public_key, expected);
+ }
+ 
++bool rr_ml_owner_matches(const char *expected_node) {
++    if (!expected_node || strnlen(expected_node, 17) != 16) return false;
++    rr_keys_t owner = {0};
++    bool ok = load_keys(false, &owner) == ESP_OK && matches_node(&owner, expected_node);
++    mbedtls_platform_zeroize(&owner, sizeof(owner));
++    return ok;
++}
++
+ bool rr_ml_promote_fixture(const char *expected_node) {
+     if (!expected_node || strnlen(expected_node, 17) != 16) return false;
+     rr_keys_t src = {0}, dest = {0};
+@@ -106,9 +114,15 @@ static void keypair(uint8_t secret[32], uint8_t pub[32], const uint8_t saved[32]
+ 
+ esp_err_t rr_ml_load_keys(microlink_t *ml) {
+     rr_keys_t keys = {0};
+-    esp_err_t rc = ml->config.rr_ephemeral ? ESP_ERR_NVS_NOT_FOUND : load_keys(ml->config.rr_fixture, &keys);
++    const bool owner_check = ml->config.rr_qualified_owner[0] != 0;
++    if (owner_check && (!ml->config.rr_fixture || ml->config.rr_ephemeral ||
++                        (ml->config.auth_key && ml->config.auth_key[0]))) return ESP_ERR_INVALID_STATE;
++    esp_err_t rc = ml->config.rr_ephemeral ? ESP_ERR_NVS_NOT_FOUND :
++                   load_keys(ml->config.rr_fixture && !owner_check, &keys);
++    if (owner_check && rc == ESP_OK && !matches_node(&keys, ml->config.rr_qualified_owner))
++        rc = ESP_ERR_INVALID_STATE;
+     bool have = rc == ESP_OK;
+-    if (have || rc == ESP_ERR_NVS_NOT_FOUND) {
++    if (have || (!owner_check && rc == ESP_ERR_NVS_NOT_FOUND)) {
+         keypair(ml->machine_private_key, ml->machine_public_key, have ? keys.machine : NULL);
+         keypair(ml->wg_private_key, ml->wg_public_key, have ? keys.node : NULL);
+         keypair(ml->disco_private_key, ml->disco_public_key, have ? keys.disco : NULL);
+@@ -209,7 +223,7 @@ const char *rr_ml_wait_reason(microlink_t *ml) {
+ }
+ 
+ bool rr_ml_accept_keys(microlink_t *ml, uint8_t fingerprint[8]) {
+-    if (!rr_ml_policy_ready(ml)) return false;
++    if (!rr_ml_policy_ready(ml) || (ml->config.rr_qualified_owner[0] && !ml->rr_keys_saved)) return false;
+     uint8_t digest[32];
+     if (mbedtls_sha256(ml->wg_public_key, 32, digest, 0) != 0) return false;
+     if (!ml->rr_keys_saved && !ml->config.rr_ephemeral) {
+@@ -227,7 +241,8 @@ bool rr_ml_accept_keys(microlink_t *ml, uint8_t fingerprint[8]) {
+ }
+ 
+ bool rr_ml_prepare_expiry(microlink_t *ml, const char *node, unsigned mode) {
+-    if (!ml || !ml->config.rr_fixture || !ml->config.rr_ephemeral || !ml->rr_was_authorized ||
++    if (!ml || !ml->config.rr_fixture || !ml->config.rr_ephemeral || ml->config.rr_qualified_owner[0] ||
++        !ml->rr_was_authorized ||
+         ml->rr_keys_saved || ml->started || ml_tasks_alive(ml) || !matches_public(ml->wg_public_key, node))
+         return false;
+     rr_ml_counts_t traffic;
+diff --git a/tools/native_activation.py b/tools/native_activation.py
+index 4e95022..c70afcb 100644
+--- a/tools/native_activation.py
++++ b/tools/native_activation.py
+@@ -9,6 +9,12 @@ from provision_catalog import send_draft
+ 
+ def qualification_evidence(offline, lan, live, runner, *, split=None):
+     require = runner.require
++    if live.get("native_owner_reference"):
++        from native_owner_reference import verify_bindings
++        from online_measurements import verify_suite
++        verify_suite(lan, "lan", require, archived=True)
++        verify_suite(live, "native", require, archived=True)
++        verify_bindings(live, ("native", "nativesleep"), require)
+     for report in (offline, lan):
+         require(report.get("status") == "PASS" and report.get("owner_restored") is True and
+                 report.get("cleanup") == "PASS" and report.get("flash_verified") is True and
+@@ -96,6 +102,8 @@ def activate(link, elf, args, runner):
+ def check_saved_reports(installed, reports, runner, *, revocation_source=None, revocation_sha256=None,
+                         catalog_source=None, catalog_sha256=None,core_path=None,node_source=None,node_sha256=None):
+     reference = installed.get("owner_reference", {})
++    runner.require(reports[-1].get("native_owner_reference") == installed.get("native_owner_reference"),
++                   "native-owner-reference", "upgrade activation must verify the same durable reader as the physical core")
+     runner.require(installed.get("flash_verified") is True and installed.get("owner_restored") is True and
+                    re.fullmatch(r"[0-9a-f]{24}", reference.get("reference_run", "")) and
+                    re.fullmatch(r"[0-9a-f]{8}", reference.get("expected_context", "")),
+diff --git a/tools/native_qualification.py b/tools/native_qualification.py
+index 952c559..6e5b18c 100644
+--- a/tools/native_qualification.py
++++ b/tools/native_qualification.py
+@@ -39,7 +39,7 @@ def public_observation(name, outcome, value, expected, require):
+     require(outcome in {"PASS", "READY", "OBSERVED", "METRIC", "FAIL", "BLOCKED"},
+             "native-protocol", "invalid private event status")
+     observations = {"revoke-node", "revoke-before", "revoke-after", "download-resume-sha256",
+-                    "native-map-stack", "native-map-node", "native-path"}
++                    "native-map-stack", "native-map-node", "native-path", "native-owner-bound"}
+     if name in CATALOG_HTTP:
+         require(outcome=="OBSERVED" and re.fullmatch("[0-5]?[0-9]{1,2}",value),
+                 "catalog-key-http","invalid public HTTP observation")
+@@ -180,6 +180,8 @@ def inputs(args, runner):
+ def send_travel_params(link, args, runner):
+     profile, nas, station = inputs(args, runner)
+     link.wait("preflight-params", status="READY")
++    from native_owner_reference import send_binding
++    send_binding(link)
+     for value in (str(int(time.time())), profile.peer, str(nas),
+                   station.get("ssid", "").encode().hex() or "-",
+                   station.get("password", "").encode().hex() or "-"):
+@@ -244,6 +246,8 @@ def qualify(link, elf, args, runner):
+     link.boot({"automatic": "nativeauto", "revoked": "nativeauto", "derp": "nativederp"}.get(diagnostic, "native"), elf)
+     link.ready()
+     link.wait("native-params", status="READY")
++    from native_owner_reference import send_binding
++    send_binding(link)
+     try:
+         for value in (str(int(time.time())), profile.url, profile.peer, str(nas),
+                       station.get("ssid", "").encode().hex() or "-",
+@@ -311,6 +315,10 @@ def qualify(link, elf, args, runner):
+         node = link.wait("native-node")
+         require(re.fullmatch(r"(?!0{16}$)[a-f0-9]{16}", node) and result.setdefault("node", node) == node,
+                 "native-node", "reader-owned node fingerprint missing or changed")
++        if "native_owner_reference" in link.report:
++            stage = link.report.get("native_owner_boots", {}).get(link.stage, {})
++            require(node == stage.get("node") == link.report["native_owner_reference"]["node"],
++                    "native-owner-reference", "acquisition did not use the verified existing reader identity")
+         if catalog_proof and cycle==1 and result["embedded_catalog_revocation"]=="unverified":
+             require(catalog_proof["primary_node"]==node,"catalog-key-evidence","live reader differs from catalog key receipts")
+             result["catalog_key_evidence"]=catalog_proof
+@@ -353,6 +361,12 @@ def qualify(link, elf, args, runner):
+             result["download_verification"]["card_sha256"] = digest
+             if binding:
+                 result["catalog_credential"]=dict(binding=binding,outcome="fresh-epub",observed_unix_ns=time.time_ns())
++            if getattr(args, "online_ux_checks", False) or "native_owner_reference" in link.report or link.report.get("online_journeys"):
++                from online_measurements import verify_suite
++                verify_suite(link.report, "probe", require)
++            if "native_owner_reference" in link.report:
++                from native_owner_reference import verify_bindings
++                verify_bindings(link.report, (link.stage,), require)
+             result["status"] = "PASS"
+             return
+         if cycle != 2 and route == "direct":
+@@ -403,6 +417,12 @@ def qualify(link, elf, args, runner):
+     require(link.wait("native-sleep-wake") == "timer-radio-off", "native-sleep-wake",
+             "missing real timer wake or unexpected radio activity")
+     gates["sleep"] = "PASS"
++    if "native_owner_reference" in link.report:
++        from native_owner_reference import verify_bindings
++        verify_bindings(link.report, ("native", "nativesleep"), require)
++    if getattr(args, "online_ux_checks", False) or "native_owner_reference" in link.report or link.report.get("online_journeys"):
++        from online_measurements import verify_suite
++        verify_suite(link.report, "native", require)
+     missing = sorted(REQUIRED_GATES - {gate for gate in gates if gates[gate] == "PASS"})
+     if deferred and missing==["node_revocation"] and gates.get("node_revocation")=="DEFERRED":
+         result["outstanding_gates"]=missing
+diff --git a/tools/node_qualification.py b/tools/node_qualification.py
+index e1fde94..35060ed 100644
+--- a/tools/node_qualification.py
++++ b/tools/node_qualification.py
+@@ -28,6 +28,7 @@ def verified_file(path, digest, require):
+ 
+ 
+ def same_reader(report, installed, require):
++    check(report.get("native_owner_reference") == installed.get("native_owner_reference"), require)
+     check(report.get("operation")=="verify-installed" and report.get("status")=="PASS" and
+           report.get("flash_verified") is True and installed.get("flash_verified") is True and
+           report.get("owner_restored") is True and report.get("cleanup")=="PASS" and
+@@ -93,6 +94,11 @@ def core_contents(core,installed,runner):
+     check(challenges==["real-challenge-cancel-radio-off","reader-ttl-expired-radio-off"] and
+           core["native_preflight"].get("status")=="PASS" and core["native_preflight"].get("scenarios")==challenges,req)
+     check_core_cycles(core,req)
++    if core.get("native_owner_reference"):
++        from native_owner_reference import verify_bindings
++        from online_measurements import verify_suite
++        verify_bindings(core, ("native", "nativesleep"), req)
++        verify_suite(core, "native", req, archived=True)
+     order=[]
+     for stage,name,value in (("native","download-save",None),("nativeres","identity",core["elf_sha256"]),
+             ("nativeres","download-resume-sha256",KNOWN_SHA256),("nativeres","native-shelf-reopen","same-passage-radio-off"),
+@@ -134,6 +140,8 @@ def qualify_node(link,elf,args,runner):
+     link.boot(STAGE,elf)
+     link.ready()
+     link.wait("native-params",status="READY")
++    from native_owner_reference import send_binding
++    send_binding(link)
+     for field in (str(int(time.time())),profile.url,profile.peer,str(nas),station.get("ssid","").encode().hex() or "-",
+                   station.get("password","").encode().hex() or "-","-",key,"1" if args.private_login_display else "0"):
+         link.send(field)
+@@ -157,6 +165,9 @@ def qualify_node(link,elf,args,runner):
+ 
+ 
+ def evidence(*,node_report,core,require,finished):
++    if finished:
++        from native_owner_reference import verify_bindings
++        verify_bindings(node_report, ("nativenode",), require)
+     out=node_report["native_node_revocation"]
+     primary=core["native_qualification"]["node"]
+     events=[e for e in node_report["events"] if e["boot"]==STAGE]
+diff --git a/src/viewers/catalog_status_layout.hpp b/src/viewers/catalog_status_layout.hpp
+new file mode 100644
+index 0000000..29093d9
+--- /dev/null
++++ b/src/viewers/catalog_status_layout.hpp
+@@ -0,0 +1,72 @@
++#pragma once
++#include "controllers/catalog_progress.hpp"
++#include <algorithm>
++#include <string_view>
++
++namespace CatalogStatus {
++inline const char *reason(Catalog::Phase phase, bool privateRoute, bool cancelled) {
++  using enum Catalog::Phase;
++  if (cancelled) return "Stopping the request and closing the connection.";
++  switch (phase) {
++  case Preparing: return "Starting Wi-Fi on the reader.";
++  case Joining: return privateRoute ? "Joining Wi-Fi to reach your private library through Tailscale."
++                                    : "Joining Wi-Fi to reach your catalog.";
++  case Tunnel: return "Connecting through Tailscale to your private library.";
++  case Resolving: return "Finding the catalog on the selected network.";
++  case TLS: return "Checking the catalog's security certificate.";
++  case OpeningShelf: return "Requesting the bookshelf from your catalog.";
++  case RequestingBook: return "Requesting the EPUB from your catalog.";
++  case Reading: return "Reading the bookshelf from your catalog.";
++  case Receiving: return "Saving the EPUB to the SD card.";
++  case Checking: return "Checking the EPUB's structure and contents.";
++  case Indexing: return "Adding the book to your Library for offline reading.";
++  }
++  return "";
++}
++inline constexpr char approvalTitle[] = "Approve this reader";
++inline constexpr char approvalReason[] = "Open this Tailscale link on your computer to approve the reader.";
++
++// These status strings and the allowlisted authentication URL are ASCII.
++// Preserve every URL character, including at a line boundary.
++template <typename Font, typename Draw>
++int paragraph(std::string_view text, int left, int top, int width, int pt, bool words, Font &font, Draw draw) {
++  const int height = font.lineHeight(pt);
++  while (!text.empty()) {
++    size_t end = 0, lastSpace = 0;
++    int used = 0;
++    for (; end < text.size(); ++end) {
++      const int advance = font.advance(text[end],pt);
++      if (end && used + advance > width) break;
++      used += advance;
++      if (text[end]==' ') lastSpace=end;
++    }
++    if (words && end<text.size() && text[end]!=' ' && lastSpace) end=lastSpace;
++    draw(text.substr(0,end),left,top+height-font.descent(pt),pt);
++    top += height;
++    text.remove_prefix(end);
++    if (words) while (!text.empty() && text.front()==' ') text.remove_prefix(1);
++  }
++  return top;
++}
++struct Bounds {
++  int left, top, width, gap, footer;
++  Bounds(int w,int h) : left(34*w/758), top(57*h/1024), width(w-2*left-2),
++                         gap(std::max(8,20*h/1024)), footer(931*h/1024) {}
++};
++template <typename Font, typename Draw>
++int heading(const Bounds &b,std::string_view title, Font &font,Draw draw) {
++  return paragraph(title,b.left,b.top,b.width,16,true,font,draw);
++}
++template <typename Font, typename Draw>
++int body(const Bounds &b,int titleEnd,std::string_view description,Font &font,Draw draw) {
++  return paragraph(description,b.left,titleEnd+2*b.gap,b.width,13,true,font,draw);
++}
++template <typename Font, typename Draw>
++int loginLink(const Bounds &b,int after,std::string_view url,Font &font,Draw draw) {
++  const int top=after+b.gap;
++  const auto measure=[](std::string_view,int,int,int) {};
++  int size=12;
++  while (size>8 && paragraph(url,b.left,top,b.width,size,false,font,measure)>b.footer-b.gap) --size;
++  return paragraph(url,b.left,top,b.width,size,false,font,draw);
++}
++} // namespace CatalogStatus
+diff --git a/test/test_online_journey.py b/test/test_online_journey.py
+new file mode 100644
+index 0000000..e78198a
+--- /dev/null
++++ b/test/test_online_journey.py
+@@ -0,0 +1,246 @@
++import copy
++import hashlib
++import json
++import http.client
++from pathlib import Path
++import ssl
++import sys
++import tempfile
++from types import SimpleNamespace
++import unittest
++from xml.etree import ElementTree
++from urllib.parse import urlsplit
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
++import flash_and_test as runner
++import lan_catalog
++import native_owner_reference as owner
++import online_measurements as ux
++from test_split_node_qualification import core_report, event, node_receipt, write_receipt
++
++
++def measure(scope="native", cycle=3):
++    link = SimpleNamespace(stage="netstress" if scope == "lan" else "native", native_cycle=cycle,
++                           report={"events": [], "run": "1" * 24})
++    if scope == "lan":
++        link.report["online_lan_fixture"] = dict(run=link.report["run"], ui_root=1, ui_libraries=1, ui_other=2,
++            ui_retry_required=1, ui_pond=1, ui_editions=1, ui_quiet=0, ui_recent=0, ui_slow_body=1, body_delay_ms=3501)
++    marks = []
++    def add(kind, label):
++        marks.append((kind, label))
++    def display(label):
++        add("view", label)
++    def work(label):
++        add("work", label)
++        add("paint", label)
++    add("begin", scope)
++    add("tap", "online")
++    work("connect")
++    add("auto", "catalog-libraries")
++    work("shelf")
++    display("libraries")
++    add("tap", "library")
++    if scope == "lan":
++        display("error")
++        add("tap", "retry")
++        display("empty")
++        add("tap", "back")
++        display("libraries")
++        add("tap", "library")
++        display("shelf")
++        add("tap", "book")
++        display("editions")
++        add("tap", "back")
++        display("shelf")
++        add("tap", "book")
++        display("editions")
++        add("tap", "edition")
++    else:
++        add("auto", "sole-edition")
++    display("details")
++    if scope == "lan" or cycle == 1:
++        add("pause", "checks")
++        add("resume", "checks")
++    add("tap", "download")
++    work("transfer")
++    if scope in ("short", "cancel"):
++        if scope == "cancel":
++            add("tap", "cancel")
++        display("error")
++    else:
++        work("index")
++        display("saved")
++    add("end", scope)
++    for i, (kind, label) in enumerate(marks, 1):
++        ms = i * 1000
++        if kind in ("paint", "view"):
++            for t, detail in ((ms - 140, -1), (ms - 2, 138)):
++                ux.record_wave(link, f"RRTRACE app {t},7,1,{detail}".encode(), runner.require)
++        value = f"{kind},{label},{ms}"
++        ux.receive(link, value, runner.require)
++        link.report["events"].append(event(link.stage, "online-journey", value, "OBSERVED"))
++    return link.report
++
++
++class OnlineJourneys(unittest.TestCase):
++    def test_actual_hits_explain_progress_and_account_for_all_panel_updates(self):
++        for scope in ("native", "cancel", "short", "lan"):
++            journey = measure(scope)["online_journeys"][0]
++            metrics = ux.analyze(journey, runner.require)
++            self.assertEqual(metrics["actions_to_first_shelf"], 1)
++            self.assertIn("shelf", metrics["progress_paints"])
++            self.assertGreater(metrics["refreshes_to_result"], metrics["views_to_result"])
++            if scope == "native":
++                self.assertEqual(metrics["actions_to_result"], 3)
++                self.assertEqual(metrics["actions_to_first_title"], 2)
++                self.assertEqual(metrics["superseded_at_scanout"], [])
++            if scope == "lan":
++                self.assertEqual(metrics["wall_ms"] - metrics["elapsed_ms"], 1000)
++
++    def test_missing_retry_choice_wave_or_false_loading_reason_is_rejected(self):
++        for change in ("tap", "view", "work", "wave", "failed", "count", "early"):
++            j = measure("lan")["online_journeys"][0]
++            if change == "tap": j["events"] = [e for e in j["events"] if e["label"] != "retry"]
++            if change == "view": j["events"] = [e for e in j["events"] if e["label"] != "editions"]
++            if change == "work": next(e for e in j["events"] if e["kind"] == "work")["label"] = "check"
++            if change == "wave": j["waves"] = j["waves"][2:]
++            if change == "failed": j["waves"][1]["detail"] = -2
++            if change == "count": j["waves"].append(j["waves"][-1])
++            if change == "early": j["events"].insert(3, dict(kind="view", label="options", ms=j["events"][2]["ms"]))
++            with self.subTest(change=change), self.assertRaises(runner.Failure):
++                ux.analyze(j, runner.require)
++
++    def test_archive_recomputes_every_journey_including_the_real_lan_retry(self):
++        report = measure("lan", 0)
++        ux.verify_suite(report, "lan", runner.require)
++        ux.verify_suite(report, "lan", runner.require, archived=True)
++        for field in ("scope", "cycle", "wire", "timing"):
++            altered = copy.deepcopy(report)
++            if field == "scope": altered["online_journeys"][0]["scope"] = "native"
++            if field == "cycle": altered["online_journeys"][0]["cycle"] = 9
++            if field == "wire": altered["events"].pop(4)
++            if field == "timing": altered["online_measurements"]["lan"][0]["first_shelf_ms"] = 1
++            with self.subTest(field=field), self.assertRaises(runner.Failure):
++                ux.verify_suite(altered, "lan", runner.require, archived=True)
++        with self.assertRaises(runner.Failure):
++            ux.stamp("view,secret-user-book,1", runner.require)
++
++    def test_lan_advertises_real_distinct_libraries_and_epub_editions(self):
++        ns = {"f": lan_catalog.ATOM}
++        run = "a" * 24
++        for name, expected in (("root", ["Recently Added", "All Libraries"]),
++                               ("libraries", ["Other library", "Pond stories"]),
++                               ("pond", ["Quiet Water", "Lantern Pond"]),
++                               ("editions", ["Reading edition", "Illustrated edition"])):
++            feed = ElementTree.fromstring(lan_catalog.online_feed(name, run))
++            self.assertEqual([e.text for e in feed.findall("f:entry/f:title", ns)], expected)
++            if name == "editions":
++                acquisitions = [e.get("href") for e in feed.findall("f:entry/f:link", ns) if e.get("type") == "application/epub+zip"]
++                self.assertEqual(acquisitions, ["../files/a", "../files/b"])
++            else:
++                self.assertTrue(all(e.get("href").endswith("?run=" + run) for e in feed.findall("f:entry/f:link", ns)))
++
++    def test_slow_feedback_is_bound_to_the_actual_first_chooser_and_current_server_run(self):
++        original = measure("lan", 0)
++        for key, altered in (("run", "9" * 24), ("body_delay_ms", 1490), ("ui_other", 1), ("ui_quiet", 1)):
++            report = copy.deepcopy(original)
++            report["online_lan_fixture"][key] = altered
++            with self.subTest(key=key), self.assertRaises(runner.Failure):
++                ux.verify_suite(report, "lan", runner.require)
++        journey = original["online_journeys"][0]
++        # Later shelf feedback cannot substitute for the slow first libraries body.
++        first_slow = next(r for r in journey["events"] if r["kind"] == "paint" and r["label"] == "shelf")
++        journey["events"].remove(first_slow)
++        with self.assertRaises(runner.Failure):
++            ux.analyze(journey, runner.require)
++
++    def test_quick_index_can_complete_without_a_progress_refresh_and_stale_work_is_measurable(self):
++        journey = measure()["online_journeys"][0]
++        index_paint = next(r for r in journey["events"] if (r["kind"], r["label"]) == ("paint", "index"))
++        journey["events"].remove(index_paint)
++        journey["waves"] = [w for w in journey["waves"] if w["ms"] not in (index_paint["ms"]-140, index_paint["ms"]-2)]
++        transfer = next(r for r in journey["events"] if (r["kind"], r["label"]) == ("paint", "transfer"))
++        journey["events"].insert(journey["events"].index(transfer), dict(kind="work", label="check", ms=transfer["ms"]-175))
++        metrics = ux.analyze(journey, runner.require)
++        self.assertEqual(metrics["superseded_at_scanout"], [dict(shown="transfer", current="check")])
++        self.assertNotIn("index", metrics["progress_paints"])
++
++    def test_real_https_fixture_retries_once_per_run_and_serves_the_selected_bytes(self):
++        with tempfile.TemporaryDirectory() as folder, lan_catalog.serve("127.0.0.1", Path(folder)) as fixture:
++            url = urlsplit(fixture.url)
++            context = ssl.create_default_context(cadata=fixture.ca_pem)
++            def get(tail):
++                client = http.client.HTTPSConnection(url.hostname, url.port, context=context, timeout=12)
++                try:
++                    client.request("GET", lan_catalog.PREFIX + tail)
++                    response = client.getresponse()
++                    return response.status, response.read()
++                finally:
++                    client.close()
++            for run in ("1" * 24, "2" * 24):
++                self.assertEqual(get("ui/other?run=" + run)[0], 503)
++                status, feed = get("ui/other?run=" + run)
++                self.assertEqual(status, 200)
++                self.assertEqual(ElementTree.fromstring(feed).findall("{*}entry"), [])
++            run = "1" * 24
++            for _ in range(2):
++                status, body = get("ui/libraries?run=" + run)
++                self.assertEqual((status, body), (200, lan_catalog.online_feed("libraries", run)))
++            observed = dict(run=run)
++            ux.read_lan_observations(observed, Path(folder) / "stats.json", runner.require)
++            stats = observed["online_lan_fixture"]
++            self.assertEqual((stats["ui_libraries"], stats["ui_slow_body"], stats["ui_other"], stats["ui_retry_required"]), (2, 1, 2, 1))
++            self.assertGreaterEqual(stats["body_delay_ms"], 3500)
++            self.assertEqual(get("ui/root?run=invalid")[0], 404)
++            self.assertEqual(hashlib.sha256(get("files/b")[1]).hexdigest(), fixture.sha256)
++
++    def test_short_route_probe_reports_the_physical_journey_without_qualifying_the_full_suite(self):
++        for requested, boot, cycle in (("automatic", "nativeauto", 1), ("derp", "nativederp", 2)):
++            report = measure("native", cycle)
++            report["native_route_probe"] = dict(requested=requested)
++            for row in report["events"] + report["online_journeys"]:
++                row["boot"] = boot
++            report["resources"] = [dict(boot=boot, native_cycle=cycle, sample=name, boot_ms=ms) for name, ms in
++                (("native-station", 2100), ("native-map", 3600), ("native-http-ready", 5100),
++                 ("native-tls", 5200), ("native-http-ready", 5500), ("native-index", 17500))]
++            metrics = ux.verify_suite(report, "probe", runner.require)
++            self.assertEqual(metrics[0]["https_requests"], 1)
++            with self.assertRaises(runner.Failure):
++                ux.verify_suite(report, "native", runner.require)
++
++    def test_hashed_prior_activation_requires_real_matching_receipts_and_deliberate_boot_scope(self):
++        core = core_report()
++        with tempfile.TemporaryDirectory() as tmp:
++            folder = Path(tmp)
++            core_path, core_hash = write_receipt(folder, core)
++            node = node_receipt(core, core_hash)
++            node_path, node_hash = write_receipt(folder, node)
++            from node_qualification import paired
++            accepted = copy.deepcopy(core)
++            accepted.update(run="c" * 24, operation="activate-qualified-native", owner_activation="PASS")
++            elf = accepted["elf_sha256"]
++            owners = [row for row in accepted["events"] if row["boot"] == "owner"]
++            accepted["events"] = owners[:2] + [event("nativeapply", "identity", elf),
++                event("nativeapply", "native-activate", status="READY"), event("nativeapply", "native-activate")] + owners[2:]
++            accepted["owner_reference"]["boots"].insert(1, dict(boot="nativeapply", context_matches=True, dispatcher="library"))
++            receipt = paired(core_path, node_path, node_hash, accepted, runner)
++            accepted["activation_evidence"] = dict(offline="PASS", network="PASS", native="PASS", touch_loop="PASS",
++                                                  node_revocation=receipt, native_run=core["run"])
++            path, digest = write_receipt(folder, accepted)
++            saved = owner.load_reference(path, digest, runner)
++            sent = []
++            link = SimpleNamespace(report={"native_owner_reference": saved}, send=sent.append)
++            for link.stage in ("nativeprep", "native", "nativenode", "nativesleep", "owner", "nativeres"):
++                owner.send_binding(link)
++            self.assertEqual(sent, ["NP2 " + saved["node"]] * 3)
++            with self.assertRaises(runner.Failure):
++                owner.load_reference(path, "0" * 64, runner)
++            accepted["activation_evidence"]["node_revocation"]["primary_node"] = "f" * 16
++            data = json.dumps(accepted).encode()
++            path.write_bytes(data)
++            with self.assertRaises(runner.Failure):
++                owner.load_reference(path, hashlib.sha256(data).hexdigest(), runner)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tools/native_owner_reference.py b/tools/native_owner_reference.py
+new file mode 100644
+index 0000000..6286427
+--- /dev/null
++++ b/tools/native_owner_reference.py
+@@ -0,0 +1,96 @@
++"""Bind an upgrade fixture to the durable reader identity proved by a prior owner activation."""
++import hashlib
++import json
++from pathlib import Path
++import re
++
++
++def load_reference(path, digest, runner):
++    require = runner.require
++
++    def check(test):
++        require(test, "native-owner-reference", "prior accepted reader activation or its physical identity evidence differs")
++
++    try:
++        source = Path(path)
++        raw = source.read_bytes()
++        check(re.fullmatch(r"[0-9a-f]{64}", digest or "") and hashlib.sha256(raw).hexdigest() == digest)
++        previous = json.loads(raw)
++        run = previous["run"]
++        check(re.fullmatch(r"[0-9a-f]{24}", run) and source.name == run + ".json" and
++              previous.get("operation") == "activate-qualified-native" and previous.get("status") == "PASS" and
++              previous.get("owner_activation") == "PASS" and previous.get("flash_verified") is True and
++              previous.get("owner_restored") is True and previous["owner_reference"].get("status") == "PASS" and
++              all(re.fullmatch(r"[0-9a-f]{64}", previous[k]) for k in ("app_sha256", "elf_sha256")))
++        evidence = previous["activation_evidence"]
++        check(all(evidence.get(k) == "PASS" for k in ("offline", "network", "native", "touch_loop")))
++        events = previous["events"]
++        actual = [(e["step"], e["status"], e["value"]) for e in events if e["boot"] == "nativeapply" and
++                  e["step"] in ("identity", "native-activate")]
++        check(actual == [("identity", "PASS", previous["elf_sha256"]),
++                         ("native-activate", "READY", "-"), ("native-activate", "PASS", "-")])
++        boots = previous["owner_reference"]["boots"]
++        check([b["boot"] for b in boots[-2:]] == ["nativeapply", "owner"] and
++              all(b.get("context_matches") is True and b.get("dispatcher") in ("library", "book") for b in boots))
++        receipt = evidence["node_revocation"]
++        for key in ("core_run", "node_run"):
++            check(re.fullmatch(r"[0-9a-f]{24}", receipt[key]) and receipt[key] != run)
++        from node_qualification import paired
++        verified = paired(source.parent / (receipt["core_run"] + ".json"), source.parent / (receipt["node_run"] + ".json"),
++                          receipt["node_report_sha256"], previous, runner)
++        check(verified == receipt and evidence["native_run"] == verified["core_run"] and
++              re.fullmatch(r"(?!0{16}$)[0-9a-f]{16}", verified["primary_node"]))
++        result = dict(activation_run=run, activation_sha256=digest, app_sha256=previous["app_sha256"],
++                      elf_sha256=previous["elf_sha256"], node=verified["primary_node"])
++        from node_qualification import verified_file
++        core = verified_file(source.parent / (verified["core_run"] + ".json"), verified["core_sha256"], require)
++        from online_measurements import resource_interval
++        # Exclude the fault/credential and duplicate exercises in cycle 1 and the
++        # forced-relay cycle 2. These eight cycles used the ordinary reader path.
++        clean = [resource_interval(core, "native", n) for n in range(3, 11)]
++        if all(clean):
++            result["prior_regular_cycles"] = clean
++            result["prior_core_run"] = core["run"]
++        return result
++    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
++        check(False)
++
++
++def send_binding(link):
++    prior = link.report.get("native_owner_reference")
++    if prior and link.stage in ("native", "nativeauto", "nativederp", "nativenode", "nativesleep"):
++        link.send("NP2 " + prior["node"])
++
++
++def check_binding(link, node, require):
++    prior = link.report.get("native_owner_reference", {})
++    require(link.matched_elf == link.report.get("elf_sha256") and node == prior.get("node") and
++            link.run == link.fixture_nonce and link.stage in ("native", "nativeauto", "nativederp", "nativenode", "nativesleep"),
++            "native-owner-reference", "matched fixture did not verify the existing owner identity and catalog peer")
++    bindings = link.report.setdefault("native_owner_boots", {})
++    require(link.stage not in bindings, "native-owner-reference", "duplicate owner identity binding on one fixture boot")
++    bindings[link.stage] = dict(node=node, run=link.run, elf_sha256=link.matched_elf)
++
++
++def verify_bindings(report, stages, require):
++    prior = report.get("native_owner_reference")
++    if prior is None:
++        return
++    node = prior["node"]
++    require(re.fullmatch(r"(?!0{16}$)[0-9a-f]{16}", node) and re.fullmatch(r"[0-9a-f]{64}", prior["activation_sha256"]),
++            "native-owner-reference", "missing prior activation identity")
++    expected = {stage: dict(node=node, run=report["run"], elf_sha256=report["elf_sha256"]) for stage in stages}
++    require(report.get("native_owner_boots") == expected, "native-owner-reference", "missing independent boot binding")
++    for stage in stages:
++        events = [e for e in report["events"] if e["boot"] == stage]
++        ids = [i for i, e in enumerate(events) if e["step"] == "identity" and e["status"] == "PASS" and e["value"] == report["elf_sha256"]]
++        bound = [i for i, e in enumerate(events) if e["step"] == "native-owner-bound" and e["status"] == "OBSERVED" and e["value"] == node]
++        names = {"native": "native-node", "nativenode": "node-primary", "nativesleep": "native-sleep-live"}
++        observations = [(i, e["value"]) for i, e in enumerate(events) if e["step"] == names.get(stage, "native-node") and e["status"] == "PASS"]
++        require(len(ids) == len(bound) == 1 and ids[0] < bound[0] and observations and
++                all(bound[0] < i and value == node for i, value in observations), "native-owner-reference",
++                "accepted reader node did not match live peer traffic after the verified fixture boot")
++        if stage == "native":
++            maps = [e["value"] for e in events if e["step"] == "native-map-node" and e["status"] == "OBSERVED"]
++            require(len(maps) >= 10 and all(value == node for value in maps), "native-owner-reference",
++                    "primary control-map identity changed during upgrade qualification")
+diff --git a/tools/online_measurements.py b/tools/online_measurements.py
+new file mode 100644
+index 0000000..fe26242
+--- /dev/null
++++ b/tools/online_measurements.py
+@@ -0,0 +1,272 @@
++"""Measure the catalog journey from real hit targets, visible states and original-panel waveform completions."""
++import json
++import re
++
++SCOPES = {"lan", "native", "cancel", "short"}
++PROGRESS = {"prepare", "connect", "resolve", "tls", "shelf", "transfer", "check", "index", "approval", "close"}
++LABELS = {
++    "begin": SCOPES, "end": SCOPES, "pause": {"checks"}, "resume": {"checks"},
++    "tap": {"online", "library", "book", "edition", "page", "back", "download", "options", "catalog-sections", "cancel", "retry"},
++    "view": {"libraries", "shelf", "editions", "details", "saved", "options", "sections", "empty", "error"},
++    "work": PROGRESS, "paint": PROGRESS, "auto": {"catalog-libraries", "sole-folder", "sole-edition"},
++}
++
++
++def read_lan_observations(report, stats_path, require):
++    """Keep only fixed counters from the HTTPS fixture for this reader's nonce."""
++    run = report["run"]
++    try:
++        values = json.loads(stats_path.read_text())["ui_runs"][run]
++    except (OSError, ValueError, TypeError, KeyError):
++        require(False, "online-fixture", "missing current-run HTTPS server observations")
++    counters = ("ui_root", "ui_libraries", "ui_other", "ui_retry_required", "ui_pond", "ui_editions", "ui_recent",
++                "ui_quiet", "ui_slow_body", "body_delay_ms")
++    require(isinstance(values, dict) and all(type(values.get(k, 0)) is int for k in counters),
++            "online-fixture", "invalid current-run HTTPS server observations")
++    report["online_lan_fixture"] = dict(run=run, **{key: values.get(key, 0) for key in counters})
++
++
++def verify_lan_observations(report, first_shelf_ms, require):
++    from lan_catalog import SLOW_SHELF_SECONDS
++    observed = report.get("online_lan_fixture", {})
++    positive = ("ui_root", "ui_libraries", "ui_pond", "ui_editions")
++    require(re.fullmatch(r"[0-9a-f]{24}", str(report.get("run"))) and observed.get("run") == report["run"] and
++            all(type(observed.get(k)) is int and observed[k] > 0 for k in positive) and
++            observed.get("ui_other") == 2 and observed.get("ui_retry_required") == 1 and
++            observed.get("ui_quiet") == 0 and observed.get("ui_recent") == 0 and observed.get("ui_slow_body") == 1 and
++            type(observed.get("body_delay_ms")) is int and SLOW_SHELF_SECONDS * 1000 <= observed["body_delay_ms"] and
++            observed["body_delay_ms"] <= first_shelf_ms,
++            "online-fixture", "slow first bookshelf, selected branches or real 503 retry not observed for this run")
++
++
++def stamp(value, require):
++    match = re.fullmatch(r"([a-z]+),([a-z-]+),([0-9]{1,12})", value)
++    require(match and match[1] in LABELS and match[2] in LABELS[match[1]], "online-journey", "invalid catalog measurement")
++    return match[1], match[2], int(match[3])
++
++
++def receive(link, value, require):
++    kind, label, ms = stamp(value, require)
++    current = getattr(link, "online_journey", None)
++    if kind == "begin":
++        allowed = label == "lan" if link.stage in ("network", "netstress") else (
++            link.stage in ("native", "nativeauto", "nativederp") and label != "lan")
++        require(current is None and allowed, "online-journey", "unexpected or overlapping catalog measurement")
++        cycle = getattr(link, "native_cycle", 0) if label == "native" else 0
++        current = dict(boot=link.stage, scope=label, cycle=cycle, start_ms=ms,
++                       events=[], waves=[])
++        link.report.setdefault("online_journeys", []).append(current)
++        link.online_journey = current
++        return
++    require(current and len(current["events"]) < 256 and ms >= current["start_ms"] and
++            (not current["events"] or current["events"][-1]["ms"] <= ms),
++            "online-journey", "missing or out-of-order catalog measurement")
++    if kind == "end":
++        require(label == current["scope"], "online-journey", "catalog measurement scope changed")
++        current["end_ms"] = ms
++        link.online_journey = None
++    else:
++        current["events"].append(dict(kind=kind, label=label, ms=ms))
++
++
++def record_wave(link, raw, require):
++    current = getattr(link, "online_journey", None)
++    if current is None:
++        return
++    match = re.fullmatch(rb"RRTRACE app ([0-9]{1,12}),7,([0-9]{1,2}),(-[12]|[0-9]{1,8})", raw.strip())
++    if match:
++        require(len(current["waves"]) < 256, "online-journey", "catalog waveform observation limit exceeded")
++        ms, mode, detail = map(int, match.groups())
++        current["waves"].append(dict(ms=ms, mode=mode, detail=detail))
++
++
++def ordered(events, wanted, require):
++    start = 0
++    for kind, label in wanted:
++        rest = events[start:]
++        found = next((i for i, row in enumerate(rest) if (row["kind"], row["label"]) == (kind, label)), None)
++        require(found is not None, "online-journey", "expected visible navigation or hit target missing")
++        start += found + 1
++
++
++def analyze(journey, require):
++    events = journey["events"]
++    scope = journey["scope"]
++    require(scope in SCOPES and events and "end_ms" in journey and len(events) <= 256 and
++            all(row["kind"] in LABELS and row["label"] in LABELS[row["kind"]] and
++                type(row["ms"]) is int for row in events), "online-journey", "incomplete visible catalog measurement")
++    times = [journey["start_ms"], *(row["ms"] for row in events), journey["end_ms"]]
++    require(times == sorted(times), "online-journey", "catalog activity is out of chronological order")
++    waves = journey["waves"]
++    require(waves and len(waves) <= 256 and len(waves) % 2 == 0, "online-waves", "missing catalog refresh completion")
++    completed = []
++    for begin, end in zip(waves[::2], waves[1::2], strict=True):
++        require(begin["detail"] == -1 and end["detail"] >= 0 and begin["mode"] == end["mode"] and
++                journey["start_ms"] <= begin["ms"] <= end["ms"] <= journey["end_ms"] and
++                (not completed or completed[-1]["ms"] <= begin["ms"]),
++                "online-waves", "panel reported a failed or interleaved catalog waveform")
++        completed.append(end)
++    actions = [row for row in events if row["kind"] == "tap"]
++    views = [row for row in events if row["kind"] == "view"]
++    require(actions and actions[0]["label"] == "online" and views and views[0]["label"] == "libraries" and
++            [r["label"] for r in actions if r["ms"] <= views[0]["ms"]] == ["online"],
++            "online-entry", "saved Online tap must show the real library choices directly")
++    # Each physical display claim consumes an actual completed waveform. Work
++    # and paint may finish on different cores while the panel is scanning out.
++    previous_presentation = journey["start_ms"]
++    wave_cursor = 0
++    work = set()
++    work_history = []
++    paints_for_action = {}
++    paused_at = None
++    pauses = []
++    paints = []
++    superseded = []
++    for row in events:
++        kind, label, ms = row["kind"], row["label"], row["ms"]
++        if kind == "pause":
++            require(paused_at is None, "online-journey", "nested diagnostic timing exclusion")
++            paused_at = ms
++        elif kind == "resume":
++            require(paused_at is not None, "online-journey", "unmatched diagnostic timing exclusion")
++            pauses.append((paused_at, ms))
++            paused_at = None
++        elif kind == "tap":
++            work.clear()
++            work_history.clear()
++            paints_for_action.clear()
++        elif kind == "work":
++            work.add(label)
++            work_history.append(row)
++        if kind in ("paint", "view"):
++            while wave_cursor < len(completed) and completed[wave_cursor]["ms"] < previous_presentation:
++                wave_cursor += 1
++            require(wave_cursor < len(completed) and completed[wave_cursor]["ms"] <= ms,
++                    "online-waves", "displayed catalog state has no completed physical waveform")
++            scan_started = waves[wave_cursor * 2]["ms"]
++            wave_cursor += 1
++            previous_presentation = ms
++        if kind == "paint":
++            require(label in work, "online-progress", "loading screen does not correspond to a measured operation")
++            at_scan = next((r for r in reversed(work_history) if r["ms"] <= scan_started), None)
++            if at_scan and at_scan["label"] != label:
++                superseded.append(dict(shown=label, current=at_scan["label"]))
++            # Opening and then receiving the small fixture can each change the
++            # text once. Joining, validating and indexing have one useful state
++            # apiece; this measured EPUB is below the 64 KiB progress increment.
++            paints_for_action[label] = paints_for_action.get(label, 0) + 1
++            limit = 2 if label in ("shelf", "transfer") else 1
++            require(paints_for_action[label] <= limit, "online-progress", "repeated loading screens for the same reader action")
++            paints.append(label)
++            work.discard(label)
++    require(paused_at is None and paints, "online-progress", "catalog progress or timing coverage is incomplete")
++    if scope == "lan":
++        ordered(events, [("view", "libraries"), ("tap", "library"), ("view", "error"), ("tap", "retry"),
++                         ("view", "empty"), ("tap", "back"), ("view", "libraries"), ("tap", "library"),
++                         ("view", "shelf"), ("tap", "book"), ("view", "editions"), ("tap", "back"),
++                         ("view", "shelf"), ("tap", "book"), ("view", "editions"), ("tap", "edition"),
++                         ("view", "details"), ("tap", "download"), ("view", "saved")], require)
++        ordered(events, [("auto", "catalog-libraries"), ("paint", "shelf"), ("view", "libraries")], require)
++    else:
++        ordered(events, [("auto", "catalog-libraries"), ("view", "libraries"), ("tap", "library"),
++                         ("auto", "sole-edition"), ("view", "details"), ("tap", "download")], require)
++    if scope == "cancel":
++        ordered(events, [("tap", "download"), ("tap", "cancel"), ("view", "error")], require)
++    elif scope == "short":
++        ordered(events, [("tap", "download"), ("view", "error")], require)
++    if scope in ("cancel", "short"):
++        require(all(row["label"] != "saved" for row in views), "online-journey", "failed transfer showed a saved receipt")
++        target = views[-1]
++    else:
++        ordered(events, [("view", "details"), ("tap", "download"), ("view", "saved")], require)
++        target = next(row for row in views if row["label"] == "saved")
++        ordered(events, [("tap", "download"), ("work", "transfer"), ("paint", "transfer"),
++                         ("work", "index"), ("view", "saved")], require)
++    first = views[0]["ms"]
++    first_title = next(row["ms"] for row in views if row["label"] in ("shelf", "editions", "details"))
++    start = actions[0]["ms"]
++    finish = target["ms"]
++    def through(rows, time):
++        return sum(start <= row["ms"] <= time for row in rows)
++    excluded = sum(max(0, min(finish, b) - max(start, a)) for a, b in pauses)
++    summary = dict(first_shelf_ms=first-start, actions_to_first_shelf=through(actions, first),
++                   views_to_first_shelf=through(views, first), refreshes_to_first_shelf=through(completed, first),
++                   loading_screens_to_first_shelf=through([e for e in events if e["kind"] == "paint"], first),
++                   first_title_ms=first_title-start, actions_to_first_title=through(actions, first_title),
++                   views_to_first_title=through(views, first_title), refreshes_to_first_title=through(completed, first_title),
++                   actions_to_result=through(actions, finish), views_to_result=through(views, finish),
++                   refreshes_to_result=through(completed, finish), progress_paints=paints, bench_excluded_ms=excluded,
++                   loading_screens_to_result=through([e for e in events if e["kind"] == "paint"], finish),
++                   superseded_at_scanout=superseded, elapsed_ms=finish-start-excluded, wall_ms=finish-start)
++    if scope == "native":
++        # The accepted C9 fixture entered Online, Private, Native, Verify, Browse,
++        # All Libraries, fixture library, series, edition and Download (10 taps).
++        require(summary["actions_to_result"] < 10 and all(r["label"] != "options" for r in views),
++                "online-entry", "fresh book path retained the former setup/menu steps")
++    return summary
++
++
++def verify_suite(report, suite, require, archived=False):
++    """Recompute every journey, including the forced relay, from the exact physical suite's recorded events."""
++    journeys = [j for j in report.get("online_journeys", []) if (j["scope"] == "lan") == (suite == "lan")]
++    expected = [("lan", 0)] if suite == "lan" else [("cancel", 0), ("short", 0)] + [("native", i) for i in range(1, 11)]
++    if suite == "probe":
++        requested = report["native_route_probe"]["requested"]
++        require(requested in ("automatic", "derp"), "online-journey", "unexpected single-acquisition probe")
++        expected = [("native", 2 if requested == "derp" else 1)]
++    require([(j["scope"], j["cycle"]) for j in journeys] == expected,
++            "online-journey", "missing or duplicate measured catalog journeys")
++    wire = []
++    for j in journeys:
++        valid_boots = {"lan": ("network", "netstress"), "native": ("native",), "probe": ("nativeauto", "nativederp")}
++        require(j["boot"] in valid_boots[suite],
++                "online-journey", "catalog measurement came from the wrong boot")
++        markers = [("begin", j["scope"], j["start_ms"]), *((e["kind"], e["label"], e["ms"]) for e in j["events"]),
++                   ("end", j["scope"], j["end_ms"])]
++        wire.extend((j["boot"], f"{kind},{label},{ms}") for kind, label, ms in markers)
++    actual = [(e["boot"], e["value"]) for e in report["events"] if e["step"] == "online-journey" and
++              e["boot"] in {j["boot"] for j in journeys} and e["status"] == "OBSERVED"]
++    require(wire == actual, "online-journey", "stored catalog observations differ from run-bound serial records")
++    summary = [dict(scope=j["scope"], cycle=j["cycle"], **analyze(j, require)) for j in journeys]
++    if suite == "lan":
++        verify_lan_observations(report, summary[0]["first_shelf_ms"], require)
++    for j, row in zip(journeys, summary, strict=True):
++        if j["scope"] != "native":
++            continue
++        pauses = [e["ms"] for e in j["events"] if e["kind"] == "pause"]
++        resumes = [e["ms"] for e in j["events"] if e["kind"] == "resume"]
++        excluded = list(zip(pauses, resumes, strict=True))
++        measured = resource_interval(report, j["boot"], j["cycle"], j["start_ms"], j["end_ms"], excluded)
++        require(measured is not None, "online-journey", "fresh reader connection, HTTPS or index timing missing")
++        row.update(measured)
++        prior = report.get("native_owner_reference", {}).get("prior_regular_cycles", [])
++        if prior and j["cycle"] >= 3:
++            source = next((p for p in prior if p["cycle"] == j["cycle"]), None)
++            require(source, "online-journey", "missing accepted regular-cycle comparison")
++            row["prior_https_requests"] = source["https_requests"]
++            row["prior_station_to_index_ms"] = source["station_to_index_ms"]
++    if archived:
++        require(report.get("online_measurements", {}).get(suite) == summary, "online-journey",
++                "archived catalog measurements differ from on-reader actions, display and timing")
++    else:
++        report.setdefault("online_measurements", {})[suite] = summary
++    return summary
++
++
++def resource_interval(report, boot, cycle, begin=0, end=2**63, excluded=()):
++    resources = [s for s in report.get("resources", []) if s.get("boot") == boot and s.get("native_cycle") == cycle and
++                 begin <= s.get("boot_ms", -1) <= end]
++    def stamps(label):
++        return [s["boot_ms"] for s in resources if s["sample"] == label]
++    station, index = stamps("native-station"), stamps("native-index")
++    if len(station) != 1 or len(index) != 1 or not station[0] < index[0]:
++        return None
++    mapped = [t for t in stamps("native-map") if station[0] <= t <= index[0]]
++    # The native-tls observation follows successful opening and sending of the
++    # HTTP request. Earlier http-ready only certifies local client allocation.
++    requests = [t for t in stamps("native-tls") if station[0] <= t <= index[0] and
++                not any(a <= t <= b for a, b in excluded)]
++    if len(mapped) != 1 or not requests:
++        return None
++    bench = sum(max(0, min(index[0], b) - max(station[0], a)) for a, b in excluded)
++    return dict(cycle=cycle, https_requests=len(requests), station_to_index_ms=index[0]-station[0]-bench)

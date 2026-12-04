@@ -1,0 +1,15 @@
+{
+  "version": "3.2.1-rrp2-I6P-20261204-1740Z",
+  "target": "esp32",
+  "board": "I6P",
+  "app_sha256": "09de15ebdd3514ba77ecba5c47ec1474d817e5fc1db80057be66ace735c31533",
+  "elf_sha256": "e040ece7d11034229d5addf7d361f0df4e2b1a41d6796ca422188599e8fb2fac",
+  "app_bytes": 3010976,
+  "slot_bytes": 4128768,
+  "firmware_revision": "313d97ea84c016481c03b6aef8f9f49a47595fd7",
+  "driver_revision": "7eed5055b6d1cf1a09d98431665865e51240910e",
+  "microlink_revision": "ebfd26ac770422f84492756efc298a11363d0f30",
+  "source_patch_sha256": "6ef9f12152028f9312b4510170dd1d03039f642eb1e1319d8b4c489b6f32541e",
+  "idf": "5.5.4",
+  "container": "espressif/idf@sha256:116f0526dfc87e764785370e59b88822e02cf4f9e1edd953cad5ed2d02672023"
+}

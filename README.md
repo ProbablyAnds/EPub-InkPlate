@@ -2,7 +2,7 @@
 
 ## RibbitReader on the original Inkplate 6PLUS
 
-The `ribbitreader/catalog` branch contains RibbitReader firmware for the original blue 4 MiB board. The registered reader uses its existing microSD card and an app-only update. With a saved private catalog, tap **Online**, choose a library, then choose a book or edition where there are several. Tap **Download** to save the EPUB for offline reading. **Options** opens the other catalog sections, connection settings and transfers. [Native catalog and rollback](docs/qualification/2026-12-04-native-catalog/README.md) · [Frontlight repair](docs/qualification/2026-12-04-frontlight/README.md) · [Touch and Resume](docs/qualification/2026-12-03-reader-feedback/README.md)
+The `ribbitreader/catalog` branch contains RibbitReader firmware for the original blue 4 MiB board. The registered reader uses its existing microSD card and an app-only update. With a saved private catalog, tap **Online**, choose a library, then choose a book or edition where there are several. Tap **Download** to save the EPUB for offline reading. **Options** opens the other catalog sections, connection settings and transfers. [Online browsing and device measurements](docs/qualification/2026-12-04-online-ux/README.md) · [Native catalog and rollback](docs/qualification/2026-12-04-native-catalog/README.md) · [Frontlight repair](docs/qualification/2026-12-04-frontlight/README.md) · [Touch and Resume](docs/qualification/2026-12-03-reader-feedback/README.md)
 
 ## Last news
 

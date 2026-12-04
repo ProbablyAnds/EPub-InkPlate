@@ -1,0 +1,2517 @@
+{
+  "run": "d59bea30857e495e3b44d9a5",
+  "operation": "verify-installed",
+  "offline": "NOT RUN",
+  "network": "PASS",
+  "native": "NOT RUN",
+  "owner_restored": true,
+  "events": [
+    {
+      "boot": "owner",
+      "step": "identity",
+      "status": "PASS",
+      "value": "a21b5a1e69fe3138308ba66f0f14b140bf5fcd5cd38ba31d0efd27fa75fccebf"
+    },
+    {
+      "boot": "owner",
+      "step": "card-fonts",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "ready-resources",
+      "status": "METRIC",
+      "value": "165775,159775,63488,3395656,3340224,3342336,20888,6787"
+    },
+    {
+      "boot": "owner",
+      "step": "app-ready",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "owner-context",
+      "status": "PASS",
+      "value": "1a383da8"
+    },
+    {
+      "boot": "start",
+      "step": "identity",
+      "status": "PASS",
+      "value": "a21b5a1e69fe3138308ba66f0f14b140bf5fcd5cd38ba31d0efd27fa75fccebf"
+    },
+    {
+      "boot": "start",
+      "step": "card-fonts",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "start",
+      "step": "ready-resources",
+      "status": "METRIC",
+      "value": "165863,159999,63488,3348112,3303276,3276800,19672,7806"
+    },
+    {
+      "boot": "start",
+      "step": "app-ready",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "start",
+      "step": "fixture-count",
+      "status": "PASS",
+      "value": "2"
+    },
+    {
+      "boot": "start",
+      "step": "search-title",
+      "status": "PASS",
+      "value": "rr-b"
+    },
+    {
+      "boot": "start",
+      "step": "first-page",
+      "status": "PASS",
+      "value": "0,0,1c28f03a"
+    },
+    {
+      "boot": "start",
+      "step": "render-resources",
+      "status": "METRIC",
+      "value": "164027,121427,63488,3119088,3020680,2949120,19016,17194"
+    },
+    {
+      "boot": "start",
+      "step": "forward-page",
+      "status": "PASS",
+      "value": "1,0,9f9fdd6f"
+    },
+    {
+      "boot": "start",
+      "step": "back-page",
+      "status": "PASS",
+      "value": "0,0,1c28f03a"
+    },
+    {
+      "boot": "start",
+      "step": "back-results",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "start",
+      "step": "search-author",
+      "status": "PASS",
+      "value": "rr-b"
+    },
+    {
+      "boot": "start",
+      "step": "save",
+      "status": "PASS",
+      "value": "1,0,9f9fdd6f"
+    },
+    {
+      "boot": "start",
+      "step": "reset-ready",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "network",
+      "step": "identity",
+      "status": "PASS",
+      "value": "a21b5a1e69fe3138308ba66f0f14b140bf5fcd5cd38ba31d0efd27fa75fccebf"
+    },
+    {
+      "boot": "network",
+      "step": "card-fonts",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "network",
+      "step": "ready-resources",
+      "status": "METRIC",
+      "value": "164615,157911,63488,3128096,3126168,3080192,19864,4706"
+    },
+    {
+      "boot": "network",
+      "step": "app-ready",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "network",
+      "step": "network-params",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "network",
+      "step": "catalog-stage",
+      "status": "OBSERVED",
+      "value": "params-accepted"
+    },
+    {
+      "boot": "network",
+      "step": "catalog-stage",
+      "status": "OBSERVED",
+      "value": "shelf-ready"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "begin,lan,7156"
+    },
+    {
+      "boot": "network",
+      "step": "catalog-stage",
+      "status": "OBSERVED",
+      "value": "profile-validated"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "tap,online,7193"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,connect,7198"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "paint,connect,8055"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,resolve,10158"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,tls,10165"
+    },
+    {
+      "boot": "network",
+      "step": "catalog-stage",
+      "status": "OBSERVED",
+      "value": "tls-start"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "paint,tls,11766"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,shelf,23893"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "auto,catalog-libraries,23915"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,shelf,23916"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,resolve,23921"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,tls,23926"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,shelf,24815"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "paint,shelf,27906"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "view,libraries,29137"
+    },
+    {
+      "boot": "network",
+      "step": "catalog-stage",
+      "status": "OBSERVED",
+      "value": "root-feed"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "tap,library,29142"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,shelf,29150"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,resolve,29158"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,tls,29163"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "view,error,31076"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "tap,retry,31078"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,connect,31083"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "paint,connect,31765"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,resolve,33778"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,tls,33785"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "paint,tls,35357"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,shelf,47552"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "view,empty,49017"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "tap,back,49018"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "view,libraries,49714"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "tap,library,49716"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,shelf,49722"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,resolve,49730"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,tls,49735"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,shelf,50729"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "view,shelf,51426"
+    },
+    {
+      "boot": "network",
+      "step": "catalog-stage",
+      "status": "OBSERVED",
+      "value": "collection-feed"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "tap,book,51432"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,shelf,51439"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,resolve,51447"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,tls,51451"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,shelf,52362"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "view,editions,53084"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "tap,back,53086"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "view,shelf,53774"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "tap,book,53776"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,shelf,53781"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,resolve,53789"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,tls,53794"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,shelf,54830"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "view,editions,55505"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "tap,edition,55507"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "view,details,56485"
+    },
+    {
+      "boot": "network",
+      "step": "catalog-stage",
+      "status": "OBSERVED",
+      "value": "publication"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "ui-title"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "pause,checks,56493"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "isolation"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "root"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "redirect"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "redirect-origin"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "untrusted-ca"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "collection"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "pagination"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "interrupted"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "denied"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "damaged"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "storage"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "cancel"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "resume,checks,66428"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "tap,download,66431"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,transfer,66528"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "paint,transfer,67254"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,resolve,67324"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,tls,67325"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,transfer,68335"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,check,68381"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "work,index,68693"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "paint,index,69345"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "view,saved,70615"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "ui-import"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "duplicate"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "digest"
+    },
+    {
+      "boot": "network",
+      "step": "network-check",
+      "status": "OBSERVED",
+      "value": "index"
+    },
+    {
+      "boot": "network",
+      "step": "online-journey",
+      "status": "OBSERVED",
+      "value": "end,lan,71624"
+    },
+    {
+      "boot": "network",
+      "step": "connect-retries",
+      "status": "OBSERVED",
+      "value": "2,2,0"
+    },
+    {
+      "boot": "network",
+      "step": "connect-reasons",
+      "status": "OBSERVED",
+      "value": "2,0,0"
+    },
+    {
+      "boot": "network",
+      "step": "catalog-lan-only-joins",
+      "status": "OBSERVED",
+      "value": "2"
+    },
+    {
+      "boot": "network",
+      "step": "catalog-resources",
+      "status": "METRIC",
+      "value": "151311,23579,61440,3342044,3013200,3014656,17160,71642"
+    },
+    {
+      "boot": "network",
+      "step": "catalog",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "network",
+      "step": "download-sha256",
+      "status": "OBSERVED",
+      "value": "53d90e6f403e34d398d2b2f1358282c4ae01abc3b08e3564ec4132674e3ec527"
+    },
+    {
+      "boot": "network",
+      "step": "download-open",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "network",
+      "step": "upload-lan-only",
+      "status": "OBSERVED",
+      "value": "1"
+    },
+    {
+      "boot": "network",
+      "step": "upload",
+      "status": "READY",
+      "value": "local endpoint"
+    },
+    {
+      "boot": "network",
+      "step": "upload",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "network",
+      "step": "temporary-ap-expiry",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "network",
+      "step": "download-save",
+      "status": "PASS",
+      "value": "1,0,fd78ab3b"
+    },
+    {
+      "boot": "network",
+      "step": "reset-ready",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "downloaded",
+      "step": "identity",
+      "status": "PASS",
+      "value": "a21b5a1e69fe3138308ba66f0f14b140bf5fcd5cd38ba31d0efd27fa75fccebf"
+    },
+    {
+      "boot": "downloaded",
+      "step": "card-fonts",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "downloaded",
+      "step": "ready-resources",
+      "status": "METRIC",
+      "value": "164163,157507,63488,3016780,3014852,3014656,20056,4832"
+    },
+    {
+      "boot": "downloaded",
+      "step": "app-ready",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "downloaded",
+      "step": "download-resume-sha256",
+      "status": "OBSERVED",
+      "value": "53d90e6f403e34d398d2b2f1358282c4ae01abc3b08e3564ec4132674e3ec527"
+    },
+    {
+      "boot": "downloaded",
+      "step": "download-resume",
+      "status": "PASS",
+      "value": "1,0,fd78ab3b"
+    },
+    {
+      "boot": "downloaded",
+      "step": "reset-ready",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "cleanup",
+      "step": "identity",
+      "status": "PASS",
+      "value": "a21b5a1e69fe3138308ba66f0f14b140bf5fcd5cd38ba31d0efd27fa75fccebf"
+    },
+    {
+      "boot": "cleanup",
+      "step": "cleanup",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "cleanup",
+      "step": "reset-ready",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "identity",
+      "status": "PASS",
+      "value": "a21b5a1e69fe3138308ba66f0f14b140bf5fcd5cd38ba31d0efd27fa75fccebf"
+    },
+    {
+      "boot": "owner",
+      "step": "card-fonts",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "ready-resources",
+      "status": "METRIC",
+      "value": "165775,159775,63488,3395656,3340224,3342336,20904,6787"
+    },
+    {
+      "boot": "owner",
+      "step": "app-ready",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "owner-context",
+      "status": "PASS",
+      "value": "1a383da8"
+    }
+  ],
+  "build": "3.2.1-rrp2-I6P-20261204-1749Z",
+  "app_sha256": "cb92434b57a2be11ad1d98d9560e34731eceb464de5b952bf7f1bb1f41a13d54",
+  "elf_sha256": "a21b5a1e69fe3138308ba66f0f14b140bf5fcd5cd38ba31d0efd27fa75fccebf",
+  "app_bytes": 3040256,
+  "factory_slot_bytes": 4128768,
+  "factory_free_bytes": 1088512,
+  "flash_verified": true,
+  "owner_reference": {
+    "status": "PASS",
+    "reference_build": "3.2.0-rrp2-I6P-20261204-1513Z",
+    "reference_run": "d4c374d2f5b43708189a7bcd",
+    "expected_context": "1a383da8",
+    "boots": [
+      {
+        "boot": "owner",
+        "context_matches": true,
+        "observed_context": "1a383da8",
+        "dispatcher": "library",
+        "boot_ms": 6797
+      },
+      {
+        "boot": "owner",
+        "context_matches": true,
+        "observed_context": "1a383da8",
+        "dispatcher": "library",
+        "boot_ms": 6797
+      }
+    ]
+  },
+  "diagnostics": [
+    {
+      "boot": "owner",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "owner",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "owner",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "start",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "start",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "start",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 261,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 2,
+        "mcp_status": 261,
+        "rtc_status": 0,
+        "elapsed_ms": 144
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 3,
+        "mcp_status": 261,
+        "rtc_status": 0,
+        "elapsed_ms": 294
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 4,
+        "mcp_status": 261,
+        "rtc_status": 0,
+        "elapsed_ms": 444
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 5,
+        "mcp_status": 261,
+        "rtc_status": 0,
+        "elapsed_ms": 594
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 6,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 744
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 7,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 894
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "park",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "park",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "touch-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "light-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "card-idle",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "display-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "display-off",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "network",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "network",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "network",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "network",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "network",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "network",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "network",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "network",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "network",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "network",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "network",
+      "tls_handshake_code": "-0x3000"
+    },
+    {
+      "boot": "network",
+      "i2c": {
+        "stage": "park",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "network",
+      "i2c_ack": {
+        "stage": "park",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "network",
+      "i2c": {
+        "stage": "touch-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "network",
+      "i2c": {
+        "stage": "light-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "network",
+      "i2c": {
+        "stage": "card-idle",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "network",
+      "i2c": {
+        "stage": "display-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "network",
+      "i2c_ack": {
+        "stage": "display-off",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "downloaded",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "downloaded",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "downloaded",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c": {
+        "stage": "park",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c_ack": {
+        "stage": "park",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c": {
+        "stage": "touch-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c": {
+        "stage": "light-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c": {
+        "stage": "card-idle",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c": {
+        "stage": "display-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "downloaded",
+      "i2c_ack": {
+        "stage": "display-off",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "cleanup",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "cleanup",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "park",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "park",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "touch-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "light-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "card-idle",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "display-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "display-off",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "owner",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "owner",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    }
+  ],
+  "owner_light_boots": [
+    {
+      "boot": "owner",
+      "saved_flag": 1,
+      "card_level": 47,
+      "rtc_before_setup": 47,
+      "selected": 47
+    },
+    {
+      "boot": "owner",
+      "saved_flag": 1,
+      "card_level": 47,
+      "rtc_before_setup": 47,
+      "selected": 47
+    }
+  ],
+  "resources": [
+    {
+      "boot": "owner",
+      "sample": "ready-resources",
+      "internal_free": 165775,
+      "internal_low_water": 159775,
+      "internal_largest": 63488,
+      "psram_free": 3395656,
+      "psram_low_water": 3340224,
+      "psram_largest": 3342336,
+      "stack_low_water": 20888,
+      "boot_ms": 6787
+    },
+    {
+      "boot": "start",
+      "sample": "ready-resources",
+      "internal_free": 165863,
+      "internal_low_water": 159999,
+      "internal_largest": 63488,
+      "psram_free": 3348112,
+      "psram_low_water": 3303276,
+      "psram_largest": 3276800,
+      "stack_low_water": 19672,
+      "boot_ms": 7806
+    },
+    {
+      "boot": "start",
+      "sample": "render-resources",
+      "internal_free": 164027,
+      "internal_low_water": 121427,
+      "internal_largest": 63488,
+      "psram_free": 3119088,
+      "psram_low_water": 3020680,
+      "psram_largest": 2949120,
+      "stack_low_water": 19016,
+      "boot_ms": 17194
+    },
+    {
+      "boot": "network",
+      "sample": "ready-resources",
+      "internal_free": 164615,
+      "internal_low_water": 157911,
+      "internal_largest": 63488,
+      "psram_free": 3128096,
+      "psram_low_water": 3126168,
+      "psram_largest": 3080192,
+      "stack_low_water": 19864,
+      "boot_ms": 4706
+    },
+    {
+      "boot": "network",
+      "sample": "catalog-resources",
+      "internal_free": 151311,
+      "internal_low_water": 23579,
+      "internal_largest": 61440,
+      "psram_free": 3342044,
+      "psram_low_water": 3013200,
+      "psram_largest": 3014656,
+      "stack_low_water": 17160,
+      "boot_ms": 71642
+    },
+    {
+      "boot": "downloaded",
+      "sample": "ready-resources",
+      "internal_free": 164163,
+      "internal_low_water": 157507,
+      "internal_largest": 63488,
+      "psram_free": 3016780,
+      "psram_low_water": 3014852,
+      "psram_largest": 3014656,
+      "stack_low_water": 20056,
+      "boot_ms": 4832
+    },
+    {
+      "boot": "owner",
+      "sample": "ready-resources",
+      "internal_free": 165775,
+      "internal_low_water": 159775,
+      "internal_largest": 63488,
+      "psram_free": 3395656,
+      "psram_low_water": 3340224,
+      "psram_largest": 3342336,
+      "stack_low_water": 20904,
+      "boot_ms": 6787
+    }
+  ],
+  "dispatcher_ready": [
+    {
+      "boot": "owner",
+      "boot_ms": 6797,
+      "controller": "library"
+    },
+    {
+      "boot": "owner",
+      "boot_ms": 6797,
+      "controller": "library"
+    }
+  ],
+  "download_verification": {
+    "fixture_sha256": "53d90e6f403e34d398d2b2f1358282c4ae01abc3b08e3564ec4132674e3ec527",
+    "card_before_reset_sha256": "53d90e6f403e34d398d2b2f1358282c4ae01abc3b08e3564ec4132674e3ec527",
+    "passage_frames": {
+      "download-source": {
+        "fnv1a": "fd78ab3b",
+        "sha256": "7349c4843a867e6aac8e8b84cc0975c5139958708a9085dd1d35ca6428b11d25",
+        "page": "1,0,fd78ab3b"
+      },
+      "download-restored": {
+        "fnv1a": "fd78ab3b",
+        "sha256": "7349c4843a867e6aac8e8b84cc0975c5139958708a9085dd1d35ca6428b11d25",
+        "page": "1,0,fd78ab3b"
+      }
+    },
+    "card_after_reset_sha256": "53d90e6f403e34d398d2b2f1358282c4ae01abc3b08e3564ec4132674e3ec527"
+  },
+  "online_journeys": [
+    {
+      "boot": "network",
+      "scope": "lan",
+      "cycle": 0,
+      "start_ms": 7156,
+      "events": [
+        {
+          "kind": "tap",
+          "label": "online",
+          "ms": 7193
+        },
+        {
+          "kind": "work",
+          "label": "connect",
+          "ms": 7198
+        },
+        {
+          "kind": "paint",
+          "label": "connect",
+          "ms": 8055
+        },
+        {
+          "kind": "work",
+          "label": "resolve",
+          "ms": 10158
+        },
+        {
+          "kind": "work",
+          "label": "tls",
+          "ms": 10165
+        },
+        {
+          "kind": "paint",
+          "label": "tls",
+          "ms": 11766
+        },
+        {
+          "kind": "work",
+          "label": "shelf",
+          "ms": 23893
+        },
+        {
+          "kind": "auto",
+          "label": "catalog-libraries",
+          "ms": 23915
+        },
+        {
+          "kind": "work",
+          "label": "shelf",
+          "ms": 23916
+        },
+        {
+          "kind": "work",
+          "label": "resolve",
+          "ms": 23921
+        },
+        {
+          "kind": "work",
+          "label": "tls",
+          "ms": 23926
+        },
+        {
+          "kind": "work",
+          "label": "shelf",
+          "ms": 24815
+        },
+        {
+          "kind": "paint",
+          "label": "shelf",
+          "ms": 27906
+        },
+        {
+          "kind": "view",
+          "label": "libraries",
+          "ms": 29137
+        },
+        {
+          "kind": "tap",
+          "label": "library",
+          "ms": 29142
+        },
+        {
+          "kind": "work",
+          "label": "shelf",
+          "ms": 29150
+        },
+        {
+          "kind": "work",
+          "label": "resolve",
+          "ms": 29158
+        },
+        {
+          "kind": "work",
+          "label": "tls",
+          "ms": 29163
+        },
+        {
+          "kind": "view",
+          "label": "error",
+          "ms": 31076
+        },
+        {
+          "kind": "tap",
+          "label": "retry",
+          "ms": 31078
+        },
+        {
+          "kind": "work",
+          "label": "connect",
+          "ms": 31083
+        },
+        {
+          "kind": "paint",
+          "label": "connect",
+          "ms": 31765
+        },
+        {
+          "kind": "work",
+          "label": "resolve",
+          "ms": 33778
+        },
+        {
+          "kind": "work",
+          "label": "tls",
+          "ms": 33785
+        },
+        {
+          "kind": "paint",
+          "label": "tls",
+          "ms": 35357
+        },
+        {
+          "kind": "work",
+          "label": "shelf",
+          "ms": 47552
+        },
+        {
+          "kind": "view",
+          "label": "empty",
+          "ms": 49017
+        },
+        {
+          "kind": "tap",
+          "label": "back",
+          "ms": 49018
+        },
+        {
+          "kind": "view",
+          "label": "libraries",
+          "ms": 49714
+        },
+        {
+          "kind": "tap",
+          "label": "library",
+          "ms": 49716
+        },
+        {
+          "kind": "work",
+          "label": "shelf",
+          "ms": 49722
+        },
+        {
+          "kind": "work",
+          "label": "resolve",
+          "ms": 49730
+        },
+        {
+          "kind": "work",
+          "label": "tls",
+          "ms": 49735
+        },
+        {
+          "kind": "work",
+          "label": "shelf",
+          "ms": 50729
+        },
+        {
+          "kind": "view",
+          "label": "shelf",
+          "ms": 51426
+        },
+        {
+          "kind": "tap",
+          "label": "book",
+          "ms": 51432
+        },
+        {
+          "kind": "work",
+          "label": "shelf",
+          "ms": 51439
+        },
+        {
+          "kind": "work",
+          "label": "resolve",
+          "ms": 51447
+        },
+        {
+          "kind": "work",
+          "label": "tls",
+          "ms": 51451
+        },
+        {
+          "kind": "work",
+          "label": "shelf",
+          "ms": 52362
+        },
+        {
+          "kind": "view",
+          "label": "editions",
+          "ms": 53084
+        },
+        {
+          "kind": "tap",
+          "label": "back",
+          "ms": 53086
+        },
+        {
+          "kind": "view",
+          "label": "shelf",
+          "ms": 53774
+        },
+        {
+          "kind": "tap",
+          "label": "book",
+          "ms": 53776
+        },
+        {
+          "kind": "work",
+          "label": "shelf",
+          "ms": 53781
+        },
+        {
+          "kind": "work",
+          "label": "resolve",
+          "ms": 53789
+        },
+        {
+          "kind": "work",
+          "label": "tls",
+          "ms": 53794
+        },
+        {
+          "kind": "work",
+          "label": "shelf",
+          "ms": 54830
+        },
+        {
+          "kind": "view",
+          "label": "editions",
+          "ms": 55505
+        },
+        {
+          "kind": "tap",
+          "label": "edition",
+          "ms": 55507
+        },
+        {
+          "kind": "view",
+          "label": "details",
+          "ms": 56485
+        },
+        {
+          "kind": "pause",
+          "label": "checks",
+          "ms": 56493
+        },
+        {
+          "kind": "resume",
+          "label": "checks",
+          "ms": 66428
+        },
+        {
+          "kind": "tap",
+          "label": "download",
+          "ms": 66431
+        },
+        {
+          "kind": "work",
+          "label": "transfer",
+          "ms": 66528
+        },
+        {
+          "kind": "paint",
+          "label": "transfer",
+          "ms": 67254
+        },
+        {
+          "kind": "work",
+          "label": "resolve",
+          "ms": 67324
+        },
+        {
+          "kind": "work",
+          "label": "tls",
+          "ms": 67325
+        },
+        {
+          "kind": "work",
+          "label": "transfer",
+          "ms": 68335
+        },
+        {
+          "kind": "work",
+          "label": "check",
+          "ms": 68381
+        },
+        {
+          "kind": "work",
+          "label": "index",
+          "ms": 68693
+        },
+        {
+          "kind": "paint",
+          "label": "index",
+          "ms": 69345
+        },
+        {
+          "kind": "view",
+          "label": "saved",
+          "ms": 70615
+        }
+      ],
+      "waves": [
+        {
+          "ms": 7456,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 8054,
+          "mode": 1,
+          "detail": 598
+        },
+        {
+          "ms": 11165,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 11765,
+          "mode": 1,
+          "detail": 600
+        },
+        {
+          "ms": 27310,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 27905,
+          "mode": 1,
+          "detail": 595
+        },
+        {
+          "ms": 28538,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 29136,
+          "mode": 1,
+          "detail": 597
+        },
+        {
+          "ms": 30483,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 31075,
+          "mode": 1,
+          "detail": 592
+        },
+        {
+          "ms": 31123,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 31764,
+          "mode": 1,
+          "detail": 641
+        },
+        {
+          "ms": 34758,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 35356,
+          "mode": 1,
+          "detail": 597
+        },
+        {
+          "ms": 47669,
+          "mode": 0,
+          "detail": -1
+        },
+        {
+          "ms": 49016,
+          "mode": 0,
+          "detail": 1346
+        },
+        {
+          "ms": 49069,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 49713,
+          "mode": 1,
+          "detail": 644
+        },
+        {
+          "ms": 50825,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 51425,
+          "mode": 1,
+          "detail": 599
+        },
+        {
+          "ms": 52492,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 53083,
+          "mode": 1,
+          "detail": 591
+        },
+        {
+          "ms": 53137,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 53773,
+          "mode": 1,
+          "detail": 636
+        },
+        {
+          "ms": 54913,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 55504,
+          "mode": 1,
+          "detail": 591
+        },
+        {
+          "ms": 55892,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 56484,
+          "mode": 1,
+          "detail": 591
+        },
+        {
+          "ms": 66644,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 67253,
+          "mode": 1,
+          "detail": 608
+        },
+        {
+          "ms": 68750,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 69344,
+          "mode": 1,
+          "detail": 594
+        },
+        {
+          "ms": 70015,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 70614,
+          "mode": 1,
+          "detail": 599
+        },
+        {
+          "ms": 70881,
+          "mode": 1,
+          "detail": -1
+        },
+        {
+          "ms": 71475,
+          "mode": 1,
+          "detail": 593
+        }
+      ],
+      "end_ms": 71624
+    }
+  ],
+  "catalog_assertions": {
+    "ui-title": "PASS",
+    "isolation": "PASS",
+    "root": "PASS",
+    "redirect": "PASS",
+    "redirect-origin": "PASS",
+    "untrusted-ca": "PASS",
+    "collection": "PASS",
+    "pagination": "PASS",
+    "interrupted": "PASS",
+    "denied": "PASS",
+    "damaged": "PASS",
+    "storage": "PASS",
+    "cancel": "PASS",
+    "ui-import": "PASS",
+    "duplicate": "PASS",
+    "digest": "PASS",
+    "index": "PASS"
+  },
+  "tls_connect_retries": {
+    "attempted": 2,
+    "recovered": 2,
+    "exhausted": 0
+  },
+  "tls_retry_reasons": {
+    "initial_timeout": 2,
+    "peer_reset": 0,
+    "peer_eof": 0
+  },
+  "online_lan_fixture": {
+    "run": "d59bea30857e495e3b44d9a5",
+    "ui_root": 1,
+    "ui_libraries": 1,
+    "ui_other": 2,
+    "ui_retry_required": 1,
+    "ui_pond": 1,
+    "ui_editions": 2,
+    "ui_recent": 0,
+    "ui_quiet": 0,
+    "ui_slow_body": 1,
+    "body_delay_ms": 3500
+  },
+  "online_measurements": {
+    "lan": [
+      {
+        "scope": "lan",
+        "cycle": 0,
+        "first_shelf_ms": 21944,
+        "actions_to_first_shelf": 1,
+        "views_to_first_shelf": 1,
+        "refreshes_to_first_shelf": 4,
+        "loading_screens_to_first_shelf": 3,
+        "first_title_ms": 44233,
+        "actions_to_first_title": 5,
+        "views_to_first_title": 5,
+        "refreshes_to_first_title": 10,
+        "actions_to_result": 10,
+        "views_to_result": 10,
+        "refreshes_to_result": 17,
+        "progress_paints": [
+          "connect",
+          "tls",
+          "shelf",
+          "connect",
+          "tls",
+          "transfer",
+          "index"
+        ],
+        "bench_excluded_ms": 9935,
+        "loading_screens_to_result": 7,
+        "superseded_at_scanout": [],
+        "elapsed_ms": 53487,
+        "wall_ms": 63422
+      }
+    ]
+  },
+  "browser_upload_checks": [
+    {
+      "route": 1,
+      "stage": "landing",
+      "status": 200
+    },
+    {
+      "route": 1,
+      "stage": "unpaired-book",
+      "status": 404
+    },
+    {
+      "route": 1,
+      "stage": "unpaired-upload",
+      "status": 404
+    },
+    {
+      "route": 1,
+      "stage": "unpaired-status",
+      "status": 403
+    },
+    {
+      "route": 1,
+      "stage": "pair",
+      "phase": "connect",
+      "result": "ready"
+    },
+    {
+      "route": 1,
+      "stage": "pair",
+      "status": 200
+    },
+    {
+      "route": 1,
+      "stage": "initial-receipt",
+      "status": 404
+    },
+    {
+      "route": 1,
+      "stage": "intake",
+      "status": 200
+    },
+    {
+      "route": 1,
+      "stage": "verify-receipt",
+      "status": 200
+    },
+    {
+      "route": 1,
+      "stage": "repeat-receipt",
+      "status": 200
+    }
+  ],
+  "browser_upload_route": {
+    "configured_index": 1,
+    "preflight_count": 1,
+    "state": "added",
+    "sha256": "9464e7b95022d2a9b1c676aa310fb1a95af7defc8ca0b4f2b78b0ac9372a8c98"
+  },
+  "temporary_ap": "WPA2 session start, accelerated expiry and radio teardown passed",
+  "lan_fixture_counts": {
+    "tcp": 21,
+    "tls": 18,
+    "tls_failed": 3,
+    "get": 18,
+    "read_client_hello": 21,
+    "write_server_hello": 21,
+    "read_client_key_exchange": 18,
+    "read_finished": 18,
+    "write_finished": 18,
+    "ui_root": 1,
+    "ui_libraries": 1,
+    "ui_other": 2,
+    "ui_retry_required": 1,
+    "ui_pond": 1,
+    "ui_editions": 2
+  },
+  "cleanup": "PASS",
+  "status": "PASS"
+}

@@ -1,0 +1,417 @@
+--- a/tools/flash_and_test.py
++++ b/tools/flash_and_test.py
+@@ -23,6 +23,9 @@
+ from collections import deque
+ from types import SimpleNamespace
+ from urllib.parse import urlsplit
++
++import lan_catalog
++import online_measurements
+ 
+ FACTORY = 0x10000
+ SLOT = 0x3F0000
+@@ -387,8 +390,7 @@
+ 
+     def diagnostic(self, raw, stage=None, step=None):
+         if self.online_journey is not None:
+-            from online_measurements import record_wave
+-            record_wave(self, raw, require)
++            online_measurements.record_wave(self, raw, require)
+         if self.observing_fallback:
+             self.software_fallback.observe(raw)
+         if self.native_cold is not None:
+@@ -666,9 +668,8 @@
+                     step, "malformed serial test event")
+             name, outcome, value = fields
+             if name == "online-journey":
+-                from online_measurements import receive
+                 require(outcome == "OBSERVED", "online-journey", "invalid measurement status")
+-                receive(self, value, require)
++                online_measurements.receive(self, value, require)
+                 self.trace.append(dict(boot=self.stage, step=name, status=outcome, value=value))
+                 continue
+             if name == "native-login":
+@@ -1412,7 +1413,6 @@
+         if args.lan_profile:
+             fixture = load_fixture(args.lan_profile)
+         elif args.lan_bind:
+-            import lan_catalog
+             tmp = stack.enter_context(tempfile.TemporaryDirectory())
+             try:
+                 fixture = stack.enter_context(lan_catalog.serve(args.lan_bind, Path(tmp), getattr(args,"lan_interface",None)))
+@@ -1432,10 +1432,9 @@
+         network_params(link, fixture, station)
+         link.wait("catalog", timeout=540 if stress else 240)
+         if getattr(args, "online_ux_checks", False) or link.report.get("online_journeys"):
+-            from online_measurements import read_lan_observations, verify_suite
+             fixture_stats = args.lan_profile.parent if args.lan_profile else Path(tmp)
+-            read_lan_observations(link.report, fixture_stats / "stats.json", require)
+-            verify_suite(link.report, "lan", require)
++            online_measurements.read_lan_observations(link.report, fixture_stats / "stats.json", require)
++            online_measurements.verify_suite(link.report, "lan", require)
+         if stress:
+             snapshots = {r["sample"] for r in link.report.get("resources", []) if r["boot"] == "netstress"}
+             require({"first-join", "first-get", "reconnect-1", "reconnect-10"} <= snapshots, "reconnect-10", "missing reconnect resource samples")
+--- a/tools/online_measurements.py
++++ b/tools/online_measurements.py
+@@ -29,6 +29,8 @@
+ def verify_lan_observations(report, first_shelf_ms, require):
+     from lan_catalog import SLOW_SHELF_SECONDS
+     observed = report.get("online_lan_fixture", {})
++    require(isinstance(observed, dict) and "body_delay_ms" in observed, "online-fixture",
++            "missing nonce-bound observation of the first libraries body from the server")
+     positive = ("ui_root", "ui_libraries", "ui_pond", "ui_editions")
+     require(re.fullmatch(r"[0-9a-f]{24}", str(report.get("run"))) and observed.get("run") == report["run"] and
+             all(type(observed.get(k)) is int and observed[k] > 0 for k in positive) and
+@@ -166,7 +168,17 @@
+                          ("view", "shelf"), ("tap", "book"), ("view", "editions"), ("tap", "back"),
+                          ("view", "shelf"), ("tap", "book"), ("view", "editions"), ("tap", "edition"),
+                          ("view", "details"), ("tap", "download"), ("view", "saved")], require)
+-        ordered(events, [("auto", "catalog-libraries"), ("paint", "shelf"), ("view", "libraries")], require)
++        arrival = events[:events.index(views[0])]
++        ordered(arrival, [("auto", "catalog-libraries"), ("work", "tls"), ("work", "shelf")], require)
++        # The read-phase observation follows verified response headers. An
++        # existing appropriate screen can explain the wait without re-painting.
++        tls = max(i for i, row in enumerate(arrival) if row["kind"] == "work" and row["label"] == "tls")
++        read = next((i for i in range(tls + 1, len(arrival))
++                     if arrival[i]["kind"] == "work" and arrival[i]["label"] == "shelf"), None)
++        require(read is not None, "online-progress", "final libraries response body is unobserved")
++        prior_screen = next((row["label"] for row in reversed(arrival[:read]) if row["kind"] in ("view", "paint")), None)
++        require(prior_screen == "shelf" or any(row["kind"] == "paint" and row["label"] == "shelf" for row in arrival[read:]),
++                "online-progress", "slow first libraries body never had a visible bookshelf explanation")
+     else:
+         ordered(events, [("auto", "catalog-libraries"), ("view", "libraries"), ("tap", "library"),
+                          ("auto", "sole-edition"), ("view", "details"), ("tap", "download")], require)
+--- a/tools/test_catalog_host.py
++++ b/tools/test_catalog_host.py
+@@ -2,6 +2,7 @@
+ """Compile and test the catalog model and import transaction against temporary HTTPS."""
+ from pathlib import Path
+ import json
++import shlex
+ import subprocess
+ import tempfile
+ 
+@@ -15,6 +16,9 @@
+     run("c++", "-O1", "-std=c++23", "-pthread", "-DRIBBIT_CATALOG_TEST", "-Isrc",
+         "test/catalog_worker_host.cpp", "-o", out/"catalog_worker_test")
+     run(out/"catalog_worker_test")
++    freetype=shlex.split(subprocess.check_output(["pkg-config","--cflags","--libs","freetype2"], text=True))
++    run("c++","-O1","-std=c++23","-Isrc","test/catalog_status_host.cpp",*freetype,"-o",out/"catalog_status_test")
++    run(out/"catalog_status_test")
+     run("cc", "-O1", "-c", "components/zip/src/miniz.c", "-o", out/"miniz.o")
+     run("c++", "-O1", "-std=c++23", "-DRIBBIT_CATALOG_TEST", "-Isrc", "-Icomponents/zip/src",
+         "-Icomponents/pugixml/src", "test/catalog_host.cpp", "src/models/opds.cpp",
+--- /dev/null
++++ b/test/catalog_status_host.cpp
+@@ -0,0 +1,175 @@
++// Exercise the actual Online layout with the Inkplate 6PLUS system face and 212 dpi.
++#include "viewers/catalog_status_layout.hpp"
++#include "viewers/reader_icons.hpp"
++#include <ft2build.h>
++#include FT_FREETYPE_H
++#include <array>
++#include <cassert>
++#include <filesystem>
++#include <fstream>
++#include <iostream>
++#include <string>
++#include <vector>
++
++namespace {
++struct Face {
++  FT_Library library{};
++  FT_Face face{};
++  int size = 0;
++  Face() {
++    assert(!FT_Init_FreeType(&library));
++    assert(!FT_New_Face(library,"SDCard/fonts/FiraSans-Regular.otf",0,&face));
++  }
++  ~Face() { FT_Done_Face(face); FT_Done_FreeType(library); }
++  void select(int pt) {
++    if (pt == size) return;
++    assert(!FT_Set_Char_Size(face,0,pt*64,212,212));
++    size = pt;
++  }
++  FT_GlyphSlot glyph(char c,int pt) {
++    select(pt);
++    assert(!FT_Load_Char(face,static_cast<unsigned char>(c),FT_LOAD_DEFAULT));
++    return face->glyph;
++  }
++  int advance(char c,int pt) { return glyph(c,pt)->advance.x >> 6; }
++  int lineHeight(int pt) { select(pt); return face->size->metrics.height >> 6; }
++  int descent(int pt) { select(pt); return -(face->size->metrics.descender >> 6); }
++};
++struct Frame {
++  Face &font;
++  int width,height;
++  std::vector<unsigned char> pixels;
++  std::string recovered;
++  int bottom = 0,lines = 0;
++  bool wordSpacing = true;
++  Frame(Face &face,int w,int h): font(face),width(w),height(h),pixels(w*h,255) {}
++  void clearText(bool words=true) { recovered.clear(); wordSpacing=words;lines=0; }
++  void pixel(int x,int y) {
++    assert(x>=0 && x<width && y>=0 && y<height);
++    pixels[y*width+x]=0;
++  }
++  void rectangle(int x,int y,int w,int h,bool border=false) {
++    for (int i=0;i<w;++i) for (int j=0;j<h;++j)
++      if (!border || !i || !j || i==w-1 || j==h-1) pixel(x+i,y+j);
++  }
++  auto draw(int left,int right,int limit) {
++    return [=,this](std::string_view line,int x,int baseline,int pt) {
++      if (wordSpacing && !recovered.empty()) recovered+=' ';
++      recovered+=line;
++      ++lines;
++      int top=height,last=0;
++      for (char c:line) {
++        auto slot=font.glyph(c,pt);
++        assert(!FT_Render_Glyph(slot,FT_RENDER_MODE_MONO));
++        const auto &bmp=slot->bitmap;
++        for (unsigned row=0;row<bmp.rows;++row) for (unsigned col=0;col<bmp.width;++col) {
++          if (!(bmp.buffer[row*bmp.pitch+col/8] & (0x80>>(col%8)))) continue;
++          const int px=x+slot->bitmap_left+int(col),py=baseline-slot->bitmap_top+int(row);
++          assert(px>=left && px<right && py>=0 && py<limit);
++          pixel(px,py);
++          top=std::min(top,py);
++          last=std::max(last,py+1);
++        }
++        x+=slot->advance.x >> 6;
++      }
++      assert(top>=bottom);
++      bottom=last;
++    };
++  }
++  void write(const std::filesystem::path &path) const {
++    std::ofstream stream(path,std::ios::binary);
++    stream<<"P5\n"<<width<<' '<<height<<"\n255\n";
++    stream.write(reinterpret_cast<const char *>(pixels.data()),pixels.size());
++    assert(stream.good());
++  }
++};
++void status(Frame &f,bool connected) {
++  auto x=[&](int n){return n*f.width/758;};
++  auto y=[&](int n){return n*f.height/1024;};
++  // ReaderShell::status with the optional clock and battery indicators hidden.
++  f.rectangle(x(24),y(44),x(710),1);
++  if (connected) {
++    const auto &icon=ReaderIcons::wifi;
++    for (int j=0;j<icon.height;++j) for(int i=0;i<icon.width;++i)
++      if (icon.rows[j*((icon.width+7)/8)+i/8] & (0x80>>(i%8)))
++        f.pixel(x(708)-icon.width/2+i,y(21)-icon.height/2+j);
++  }
++  f.bottom=y(44)+1;
++}
++void cancelControl(Frame &f) {
++  auto x=[&](int n){return n*f.width/758;};
++  auto y=[&](int n){return n*f.height/1024;};
++  const int left=x(24),top=y(931),w=x(734)-left,h=y(995)-top;
++  assert(f.bottom<top);
++  f.rectangle(left,top,w,h,true);
++  f.clearText();
++  int advance=0;
++  for (char c:std::string_view("Cancel")) advance+=f.font.advance(c,11);
++  assert(advance<w-8);
++  f.bottom=top+1;
++  f.draw(left+1,left+w-1,top+h-1)("Cancel",left+(w-advance)/2,top+h/2+11,11);
++  assert(f.recovered=="Cancel");
++}
++void busy(Face &face,int width,int height,Catalog::Phase phase,bool priv,bool cancelled,
++          const char *title,const char *byteRow,const std::filesystem::path &output={}) {
++  Frame f(face,width,height);
++  status(f,phase!=Catalog::Phase::Joining);
++  const CatalogStatus::Bounds bounds(width,height);
++  auto draw=f.draw(bounds.left-2,bounds.left+bounds.width+2,bounds.footer-bounds.gap);
++  const int titleEnd=CatalogStatus::heading(bounds,title,face,draw);
++  assert(f.recovered==title && f.bottom<=titleEnd);
++  const int divider=titleEnd+bounds.gap/2;
++  f.rectangle(bounds.left,divider,bounds.width,2);
++  f.bottom=divider+2;
++  f.clearText();
++  const char *description=CatalogStatus::reason(phase,priv,cancelled);
++  const int bodyEnd=CatalogStatus::body(bounds,titleEnd,description,face,draw);
++  assert(f.recovered==description && f.bottom<=bodyEnd);
++  if (byteRow) {
++    f.clearText();
++    CatalogStatus::paragraph(byteRow,bounds.left,bodyEnd+bounds.gap,bounds.width,12,true,face,draw);
++    assert(f.recovered==byteRow);
++  }
++  if (!cancelled) cancelControl(f);
++  if (!output.empty()) f.write(output);
++}
++void approval(Face &face,int width,int height,const std::string &url) {
++  Frame f(face,width,height);
++  status(f,true);
++  const CatalogStatus::Bounds b(width,height);
++  auto draw=f.draw(b.left-2,b.left+b.width+2,b.footer-b.gap);
++  const int titleEnd=CatalogStatus::heading(b,CatalogStatus::approvalTitle,face,draw);
++  assert(f.recovered==CatalogStatus::approvalTitle);
++  f.clearText();
++  const int bodyEnd=CatalogStatus::body(b,titleEnd,CatalogStatus::approvalReason,face,draw);
++  assert(f.recovered==CatalogStatus::approvalReason);
++  f.clearText(false);
++  const int urlEnd=CatalogStatus::loginLink(b,bodyEnd,url,face,draw);
++  assert(f.recovered==url && urlEnd<=b.footer-b.gap);
++  cancelControl(f);
++}
++}
++int main(int argc,char **argv) {
++  using enum Catalog::Phase;
++  Face face;
++  constexpr auto phases=std::array{Preparing,Joining,Tunnel,Resolving,TLS,OpeningShelf,
++                                   RequestingBook,Reading,Receiving,Checking,Indexing};
++  const std::string prefix="https://login.tailscale.com/a/";
++  for (auto [w,h]:std::array{std::pair{758,1024},std::pair{1024,758}}) {
++    for (auto phase:phases) {
++      for (bool priv:{false,true}) {
++        busy(face,w,h,phase,priv,false,"Scanning for compatible Wi-Fi",
++             phase==Receiving ? "32768 KiB / 32768 KiB" : nullptr);
++        busy(face,w,h,phase,priv,true,"Battery critically low. Stopping transfer",nullptr);
++      }
++    }
++    approval(face,w,h,prefix+"test_123-A");
++    approval(face,w,h,prefix+std::string(320-prefix.size(),'W'));
++    std::cout<<"PASS "<<w<<"x"<<h<<" real 212-dpi glyph bounds, complete descriptions, byte rows, cancel and 320-character approval\n";
++  }
++  if (argc==2) {
++    const std::filesystem::path dir=argv[1];
++    busy(face,758,1024,Joining,true,false,"Opening bookshelf",nullptr,dir/"online-private-connect.pgm");
++    busy(face,758,1024,Receiving,true,false,"Saving EPUB","384 KiB / 1856 KiB",dir/"online-download.pgm");
++  }
++}
+--- a/test/catalog_worker_host.cpp
++++ b/test/catalog_worker_host.cpp
+@@ -80,47 +80,86 @@
+   ProgressPaint progress;
+   int frames = 0;
+   auto count = [&](Phase, size_t) { ++frames; };
++  int64_t time = 0;
+   progress.beginRequest();
+   for (Phase stage : {Phase::Preparing, Phase::Joining, Phase::Tunnel, Phase::Resolving,
+                       Phase::TLS, Phase::OpeningShelf, Phase::RequestingBook, Phase::Indexing}) {
+     phase(stage);
+-    progress.received(100);
+-    assert(!progress.update(true, count));
++    assert(!progress.update(true,false,time,-1,count));
++    time += 5000;
++    assert(!progress.update(true,false,time,-1,count));
+   }
+   assert(frames == 0);
+-  progress.beginRequest();
+-  assert(!progress.update(false, count));
++  ProgressPaint warm;
++  warm.beginRequest(Phase::OpeningShelf);
+   phase(Phase::TLS);
+-  assert(progress.update(false, count));
++  assert(!warm.update(false,true,0,-1,count));
++  assert(!warm.update(false,true,2399,-1,count));
++  assert(warm.update(false,true,2400,-1,count));
++  warm.beginRequest();
+   phase(Phase::Reading);
+-  assert(progress.update(true,count) && !progress.update(true,count));
++  assert(!warm.update(true,false,3000,612,count));
++  warm.received(612);
++  assert(!warm.update(true,false,8000,612,count));
++  warm.beginRequest();
++  phase(Phase::Reading);
++  warm.received(24);
++  assert(!warm.update(true,false,8000,612,count));
++  assert(!warm.update(true,false,10399,612,count));
++  assert(warm.update(true,false,10400,612,count));
++  assert(!warm.update(true,false,13000,612,count));
+   phase(Phase::Checking);
+-  assert(progress.update(true,count) && !progress.update(true,count));
++  assert(!warm.update(true,false,13100,-1,count));
++  assert(warm.update(true,false,14000,-1,count));
++  assert(!warm.update(true,false,16000,-1,count));
++  std::cout << "PASS native radio stays quiet and only a genuinely slow shelf or check earns progress feedback\n";
++
++  ProgressPaint book;
++  book.presented(Phase::RequestingBook,0);
++  book.beginRequest(Phase::RequestingBook);
+   phase(Phase::Receiving);
+-  assert(progress.update(true, count) && !progress.update(true,count));
+-  progress.received(4096);
+-  assert(progress.update(true, count) && !progress.update(true, count));
+-  progress.received(8192);
+-  assert(!progress.update(true,count));
+-  std::cout << "PASS protected radio setup, truthful shelf and validation, and bounded EPUB progress refreshes\n";
++  assert(!book.update(true,false,1000,2614,count));
++  book.received(2614);
++  assert(!book.update(true,false,5000,2614,count));
++  book.beginRequest(Phase::RequestingBook);
++  phase(Phase::Receiving);
++  book.received(32);
++  assert(!book.update(true,false,5000,2614,count));
++  assert(!book.update(true,false,7999,2614,count));
++  assert(book.update(true,false,8000,2614,count));
++  assert(!book.update(true,false,12000,2614,count));
++  std::cout << "PASS completed small EPUB suppresses its extra body frame while a stalled small EPUB reports bytes\n";
++
++  ProgressPaint large;
++  large.beginRequest();
++  phase(Phase::Receiving);
++  large.received(8192);
++  assert(!large.update(true,false,0,-1,count));
++  assert(large.update(true,false,900,-1,count));
++  large.received(12288);
++  assert(!large.update(true,false,3800,-1,count));
++  large.received(81920);
++  assert(large.update(true,false,3800,-1,count));
++  large.received(163840);
++  assert(!large.update(true,false,5000,-1,count));
++  std::cout << "PASS unknown-length EPUB reports meaningful byte increments with a minimum panel interval\n";
+ 
+   std::binary_semaphore painted(0), releasePanel(0), begin(0), joined(0);
+-  progress.received(131072);
+   std::thread painter([&] {
+-    assert(progress.update(true, [&](Phase, size_t) {
++    assert(large.update(true,false,5800,-1,[&](Phase, size_t) {
+       painted.release();
+       releasePanel.acquire();
+       assert(phase() == Phase::Receiving);
+     }));
+   });
+   painted.acquire();
+-  std::thread request([&] { begin.release(); progress.beginRequest(); joined.release(); });
++  std::thread request([&] { begin.release(); large.beginRequest(); joined.release(); });
+   begin.acquire();
+   assert(!joined.try_acquire_for(std::chrono::milliseconds(10)));
+   releasePanel.release();
+   request.join();
+   painter.join();
+-  assert(phase() == Phase::Joining && !progress.update(true, count));
++  assert(phase() == Phase::Joining && !large.update(true,false,8500,-1,count));
+   std::cout << "PASS following catalog request cannot start the radio while an EPUB progress frame is painting\n";
+ }
+ 
+--- a/test/test_online_journey.py
++++ b/test/test_online_journey.py
+@@ -37,6 +37,8 @@
+     add("tap", "online")
+     work("connect")
+     add("auto", "catalog-libraries")
++    if scope == "lan":
++        add("work", "tls")
+     work("shelf")
+     display("libraries")
+     add("tap", "library")
+@@ -142,6 +144,8 @@
+ 
+     def test_slow_feedback_is_bound_to_the_actual_first_chooser_and_current_server_run(self):
+         original = measure("lan", 0)
++        self.assertIs(runner.online_measurements, ux)
++        self.assertIs(runner.lan_catalog, lan_catalog)
+         for key, altered in (("run", "9" * 24), ("body_delay_ms", 1490), ("ui_other", 1), ("ui_quiet", 1)):
+             report = copy.deepcopy(original)
+             report["online_lan_fixture"][key] = altered
+@@ -153,6 +157,8 @@
+         journey["events"].remove(first_slow)
+         with self.assertRaises(runner.Failure):
+             ux.analyze(journey, runner.require)
++        with self.assertRaisesRegex(runner.Failure, "missing nonce-bound"):
++            ux.verify_lan_observations({"run": original["run"]}, 10000, runner.require)
+ 
+     def test_quick_index_can_complete_without_a_progress_refresh_and_stale_work_is_measurable(self):
+         journey = measure()["online_journeys"][0]

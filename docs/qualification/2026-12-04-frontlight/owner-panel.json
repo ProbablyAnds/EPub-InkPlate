@@ -1,0 +1,375 @@
+{
+  "raw_directory": "reports/ui-v1-frontlight/device",
+  "before": {
+    "raw_report": "owner-panel-3461ac48fa8d7168c9d990f6.json",
+    "report_sha256": "8825a8799711c9ef00672b83617cb7c39702a48f0e3dce3d76b5105f284100a2",
+    "app_sha256": "c650f482f07a06284255dd535884f47a54f0711cd738544ea078804ea5c9ca3e",
+    "qualification": {
+      "status": "PASS",
+      "cycles": [
+        {
+          "setting": "saved",
+          "start": "cold",
+          "light": 46,
+          "idle_ms": 10009,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 17
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 17
+          },
+          "full": 1,
+          "partial": 0,
+          "waveform_ms": 3099,
+          "power_good_verified": true
+        },
+        {
+          "setting": "saved",
+          "start": "warm",
+          "light": 46,
+          "idle_ms": 1,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 17
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 17
+          },
+          "full": 0,
+          "partial": 1,
+          "waveform_ms": 2345,
+          "power_good_verified": true
+        },
+        {
+          "setting": "review",
+          "start": "cold",
+          "light": 55,
+          "idle_ms": 10004,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 8
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 8
+          },
+          "full": 1,
+          "partial": 0,
+          "waveform_ms": 3130,
+          "power_good_verified": true
+        },
+        {
+          "setting": "review",
+          "start": "warm",
+          "light": 55,
+          "idle_ms": 1,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 8
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 8
+          },
+          "full": 0,
+          "partial": 1,
+          "waveform_ms": 2375,
+          "power_good_verified": true
+        },
+        {
+          "setting": "max",
+          "start": "cold",
+          "light": 63,
+          "idle_ms": 10004,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 0
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 0
+          },
+          "full": 1,
+          "partial": 0,
+          "waveform_ms": 3160,
+          "power_good_verified": true
+        },
+        {
+          "setting": "max",
+          "start": "warm",
+          "light": 63,
+          "idle_ms": 1,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 0
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 0
+          },
+          "full": 0,
+          "partial": 1,
+          "waveform_ms": 2406,
+          "power_good_verified": true
+        }
+      ],
+      "saved_flag": 1,
+      "card_level": 46,
+      "saved_light": 46,
+      "pixel_bits": 1,
+      "restored_lamp": {
+        "enabled": true,
+        "dac_raw": 17
+      },
+      "restored_light": 46,
+      "caller": "library",
+      "preference_verified": true,
+      "position_verified": true,
+      "warm_waveform": "partial"
+    }
+  },
+  "after": {
+    "raw_report": "owner-panel-973de995837a691aae20ed88.json",
+    "report_sha256": "9426e4331ab003bd334a934d5c3313ba63b10e00748789dc7b737ec6f117a787",
+    "app_sha256": "7e4aaf2b593d11a26b7af63f192dee899a164903b6fce0503dfeef694e9ff086",
+    "qualification": {
+      "status": "PASS",
+      "cycles": [
+        {
+          "setting": "saved",
+          "start": "cold",
+          "light": 46,
+          "idle_ms": 10006,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 17
+          },
+          "lamp_during": {
+            "status": "PASS",
+            "requested": 46,
+            "target": 46,
+            "first": 46,
+            "last": 46,
+            "min": 46,
+            "max": 46,
+            "reads": 138,
+            "powered_reads": 107,
+            "rail_windows": 1,
+            "shortest_window_reads": 107,
+            "max_gap_us": 13093,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "full": 1,
+            "partial": 0
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 17
+          },
+          "full": 1,
+          "partial": 0,
+          "waveform_ms": 1358,
+          "power_good_verified": true
+        },
+        {
+          "setting": "saved",
+          "start": "warm",
+          "light": 46,
+          "idle_ms": 17,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 17
+          },
+          "lamp_during": {
+            "status": "PASS",
+            "requested": 46,
+            "target": 46,
+            "first": 46,
+            "last": 46,
+            "min": 46,
+            "max": 46,
+            "reads": 69,
+            "powered_reads": 30,
+            "rail_windows": 1,
+            "shortest_window_reads": 30,
+            "max_gap_us": 12981,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "full": 0,
+            "partial": 1
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 17
+          },
+          "full": 0,
+          "partial": 1,
+          "waveform_ms": 665,
+          "power_good_verified": true
+        },
+        {
+          "setting": "review",
+          "start": "cold",
+          "light": 55,
+          "idle_ms": 10001,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 8
+          },
+          "lamp_during": {
+            "status": "PASS",
+            "requested": 55,
+            "target": 55,
+            "first": 55,
+            "last": 55,
+            "min": 55,
+            "max": 55,
+            "reads": 138,
+            "powered_reads": 107,
+            "rail_windows": 1,
+            "shortest_window_reads": 107,
+            "max_gap_us": 12980,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "full": 1,
+            "partial": 0
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 8
+          },
+          "full": 1,
+          "partial": 0,
+          "waveform_ms": 1359,
+          "power_good_verified": true
+        },
+        {
+          "setting": "review",
+          "start": "warm",
+          "light": 55,
+          "idle_ms": 16,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 8
+          },
+          "lamp_during": {
+            "status": "PASS",
+            "requested": 55,
+            "target": 55,
+            "first": 55,
+            "last": 55,
+            "min": 55,
+            "max": 55,
+            "reads": 69,
+            "powered_reads": 30,
+            "rail_windows": 1,
+            "shortest_window_reads": 30,
+            "max_gap_us": 12984,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "full": 0,
+            "partial": 1
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 8
+          },
+          "full": 0,
+          "partial": 1,
+          "waveform_ms": 666,
+          "power_good_verified": true
+        },
+        {
+          "setting": "max",
+          "start": "cold",
+          "light": 63,
+          "idle_ms": 60001,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 0
+          },
+          "lamp_during": {
+            "status": "PASS",
+            "requested": 63,
+            "target": 63,
+            "first": 63,
+            "last": 63,
+            "min": 63,
+            "max": 63,
+            "reads": 138,
+            "powered_reads": 107,
+            "rail_windows": 1,
+            "shortest_window_reads": 107,
+            "max_gap_us": 12980,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "full": 1,
+            "partial": 0
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 0
+          },
+          "full": 1,
+          "partial": 0,
+          "waveform_ms": 1359,
+          "power_good_verified": true
+        },
+        {
+          "setting": "max",
+          "start": "warm",
+          "light": 63,
+          "idle_ms": 16,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 0
+          },
+          "lamp_during": {
+            "status": "PASS",
+            "requested": 63,
+            "target": 63,
+            "first": 63,
+            "last": 63,
+            "min": 63,
+            "max": 63,
+            "reads": 69,
+            "powered_reads": 30,
+            "rail_windows": 1,
+            "shortest_window_reads": 30,
+            "max_gap_us": 12984,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "full": 0,
+            "partial": 1
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 0
+          },
+          "full": 0,
+          "partial": 1,
+          "waveform_ms": 666,
+          "power_good_verified": true
+        }
+      ],
+      "saved_flag": 1,
+      "card_level": 46,
+      "saved_light": 46,
+      "pixel_bits": 1,
+      "restored_lamp": {
+        "enabled": true,
+        "dac_raw": 17
+      },
+      "restored_light": 46,
+      "caller": "library",
+      "preference_verified": true,
+      "position_verified": true,
+      "warm_waveform": "partial"
+    }
+  },
+  "total_sample_count": 621,
+  "largest_gap_us": 13093
+}

@@ -437,6 +437,25 @@ void receiveNetwork(bool demo, std::string &url, std::string &digest, std::strin
   } else if (!station.empty() && !wifi.setTestStation(station, password)) bootFailure("network-params");
 }
 
+void emitDownloadedPage(const char *step,const char *label,const std::string &registeredDigest) {
+  const auto book=bookController.activeBook();
+  if (!fixtureProfile() || !ownsDirectory() || (mode!=Mode::Network && mode!=Mode::Downloaded) ||
+      !book || book->getEditionDigest()!=registeredDigest || !bookController.hasRenderedPassage())
+    bootFailure("download-frame-scope");
+  const auto *pixels=screen.fixturePortraitPixels();
+  if (!pixels) bootFailure("download-frame-buffer");
+  const size_t bytes=size_t(Screen::getWidth())*(Screen::getHeight()/8);
+  auto *snapshot=static_cast<uint8_t *>(heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+  if (!snapshot) bootFailure("download-frame-buffer");
+  // Keep the original displayed page. Sending serial chunks can take seconds.
+  const auto id=bookController.getCurrentPageId();
+  const auto fingerprint=screen.pageFingerprint();
+  memcpy(snapshot,pixels,bytes);
+  ReaderTrace::captureFixtureScreen(label,snapshot);
+  heap_caps_free(snapshot);
+  emitPage(step,id,fingerprint);
+}
+
 void network() {
   std::string url, digest, pem, name;
   receiveNetwork(false, url, digest, pem);
@@ -489,7 +508,7 @@ void network() {
     bootFailure("download-open");
   auto filename = path(("books/" + name).c_str());
   const auto cardDigest = Opds::fileDigest(filename);
-  if (cardDigest.size() != 64) bootFailure("download-sha256");
+  if (!EditionState::validDigest(digest) || cardDigest!=digest) bootFailure("download-sha256");
   event("download-sha256", "OBSERVED", cardDigest.c_str());
   if (!booksDirController.openShelfBook(name.c_str())) bootFailure("download-open");
   appController.finishTransitions();
@@ -547,7 +566,8 @@ void network() {
   if (!radioOff() || UploadSession::status().active) bootFailure("temporary-ap-expiry");
   stopWebServer();
   event("temporary-ap-expiry","PASS");
-  if (!radioOff() || !writeNew("download.rr", name.data(), name.size()) ||
+  const auto registered=name+'\n'+digest;
+  if (!radioOff() || !writeNew("download.rr", registered.data(), registered.size()) ||
       !booksDirController.openShelfBook(name.c_str())) bootFailure("download-save");
   appController.finishTransitions();
   if (!waitPages() || appController.current()!=AppController::Ctrl::BOOK ||
@@ -558,27 +578,33 @@ void network() {
   if (bookController.logicalAnchor()==firstDownloaded || !bookController.checkpoint())
     bootFailure("download-passage-save");
   booksDirController.saveLastBook(bookController.getCurrentPageId(), true);
-  emitPage("download-save", bookController.getCurrentPageId(), screen.pageFingerprint());
+  emitDownloadedPage("download-save","download-source",digest);
   returnToOwner();
 }
 
 void downloaded() {
   FILE *f = fopen(path("download.rr").c_str(), "rb");
   if (!f) bootFailure("download-resume");
-  char name[129]{};
-  size_t n = fread(name, 1, sizeof(name) - 1, f);
-  bool ok = !ferror(f) && n > 0 && n < sizeof(name) - 1;
+  char marker[194]{}; // Up to 128 basename bytes, newline, 64 hex digits, terminator.
+  const size_t n=fread(marker,1,sizeof(marker),f);
+  const bool ok=!ferror(f) && n<sizeof(marker);
   fclose(f);
   if (!ok) bootFailure("download-resume-marker");
+  const std::string registered(marker,n);
+  const auto split=registered.find('\n');
+  if (!split || split==std::string::npos || split>128) bootFailure("download-resume-marker");
+  const auto name=registered.substr(0,split), expected=registered.substr(split+1);
+  if (name=="." || name==".." || name.find_first_of("/\\")!=name.npos || name.find('\0')!=name.npos ||
+      !EditionState::validDigest(expected)) bootFailure("download-resume-marker");
   if (!radioOff()) bootFailure("download-resume-radio");
   if (appController.current() != AppController::Ctrl::BOOK) bootFailure("download-resume-controller");
-  if (path(("books/" + std::string(name)).c_str()) != bookController.currentFilename())
+  if (path(("books/" + name).c_str()) != bookController.currentFilename())
     bootFailure("download-resume-edition");
   if (!waitPages()) bootFailure("download-resume-layout");
   const auto cardDigest = Opds::fileDigest(bookController.currentFilename());
-  if (cardDigest.size() != 64) bootFailure("download-resume-sha256");
+  if (cardDigest!=expected) bootFailure("download-resume-sha256");
   event("download-resume-sha256", "OBSERVED", cardDigest.c_str());
-  emitPage("download-resume", bookController.getCurrentPageId(), screen.pageFingerprint());
+  emitDownloadedPage("download-resume","download-restored",expected);
   returnToOwner();
 }
 

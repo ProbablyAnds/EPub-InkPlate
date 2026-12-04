@@ -2,6 +2,7 @@
 """Listen to an already-connected reader. Emit only allowlisted diagnostic fields."""
 import argparse
 import errno
+import hashlib
 import json
 import os
 import re
@@ -19,14 +20,17 @@ class FixtureFrames:
     """Decode only disposable, run-bound portrait scenes exported by the I6P."""
 
     width, height = 758, 1024
-    labels = frozenset(("book", "book-menu", "shelf", "find", "results", "busy-wait"))
+    passage_labels = frozenset(("download-source", "download-restored"))
+    labels = frozenset(("book", "book-menu", "shelf", "find", "results", "busy-wait")) | passage_labels
 
-    def __init__(self, output_dir, run_id):
+    def __init__(self, output_dir, run_id, allowed_labels=None):
         if not re.fullmatch(r"[0-9a-f]{24}", run_id):
             raise ValueError("invalid fixture run ID")
         self.prefix = f"RRFRAME {run_id} ".encode()
         self.dest = Path(output_dir)
+        self.allowed = self.labels if allowed_labels is None else self.labels.intersection(allowed_labels)
         self.saved = set()
+        self.passage_bodies = {}
         self.label = None
         self.data = bytearray()
         self.sequence = 0
@@ -38,7 +42,7 @@ class FixtureFrames:
         fields = raw[len(self.prefix):].split()
         if len(fields) == 4 and fields[0] == b"BEGIN":
             label = fields[1].decode("ascii")
-            if label not in self.labels or fields[2:] != [b"758", b"1024"] or self.label or label in self.saved:
+            if label not in self.allowed or fields[2:] != [b"758", b"1024"] or self.label or label in self.saved:
                 raise ValueError("unexpected fixture frame header")
             self.label, self.sequence, self.data = label, 0, bytearray()
         elif len(fields) == 3 and fields[0] == b"DATA" and self.label:
@@ -57,6 +61,14 @@ class FixtureFrames:
             png = self._portrait_png()
             with (self.dest / f"{self.label}.png").open("xb") as output:
                 output.write(png)
+            if self.label in self.passage_labels:
+                # Same native column order and 64-pixel end exclusions as Screen::pageFingerprint().
+                stride = self.height // 8
+                body = b"".join(self.data[i+8:i+stride-8] for i in range(0, len(self.data), stride))
+                fnv = 2166136261
+                for value in body:
+                    fnv = ((fnv ^ value) * 16777619) & 0xffffffff
+                self.passage_bodies[self.label] = {"fnv1a": f"{fnv:08x}", "sha256": hashlib.sha256(body).hexdigest()}
             self.saved.add(self.label)
             self.label, self.data = None, bytearray()
         else:

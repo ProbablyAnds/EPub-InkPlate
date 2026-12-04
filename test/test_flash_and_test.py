@@ -1,10 +1,12 @@
 """Runner protocol regression tests, including controlled loss of USB and incorrect observed state."""
 import collections
 import io
+import itertools
 import json
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, call, Mock
@@ -185,6 +187,92 @@ class SimulatedSerial:
 
 
 class PostFlashProtocol(unittest.TestCase):
+    def run_download_captures(self, directory, captures, pages=None, labels=None, bad_crc=False):
+        pages = pages or {}
+        labels = labels or {}
+        class CapturedSerial(SimulatedSerial):
+            def offer(self, *events):
+                for event in events:
+                    step = event.split(" ", 1)[0]
+                    if step in ("download-save", "download-resume"):
+                        event = f"{step} PASS {pages.get(step, '1,0,1862a91d')}"
+                        if step in captures:
+                            default = "download-source" if step == "download-save" else "download-restored"
+                            tag = labels.get(step, default)
+                            prefix = f"RRFRAME {RUN} "
+                            native = captures[step]
+                            self.lines.append(f"{prefix}BEGIN {tag} 758 1024\n".encode())
+                            pairs = bytearray()
+                            for value, group in itertools.groupby(native):
+                                remaining = sum(1 for _ in group)
+                                while remaining:
+                                    count = min(remaining, 255)
+                                    pairs.extend((count, value))
+                                    remaining -= count
+                            for i in range(0, len(pairs), 208):
+                                self.lines.append(f"{prefix}DATA {i//208} {pairs[i:i+208].hex()}\n".encode())
+                            crc = zlib.crc32(native) ^ int(bad_crc)
+                            self.lines.append(f"{prefix}END {crc:08x}\n".encode())
+                    super().offer(event)
+
+        self.report = {"events": []}
+        link = runner.Link(CapturedSerial(), RUN, self.report, frame_dir=directory)
+        args = SimpleNamespace(lan_profile=Path(directory) / "profile", extended=False, reconnects=False)
+        fixture = SimpleNamespace(url="https://192.168.1.1:111", sha256=ELF, ca_pem="fixture")
+        with (patch.object(runner.time,"sleep"), patch.object(runner,"load_fixture",return_value=fixture),
+              patch.object(runner,"upload",return_value={"sha256": ELF})):
+            runner.qualify_network(link,ELF,args,{})
+
+    def test_acquired_page_captures_both_sides_and_ignores_status_rows(self):
+        first = bytearray(758 * 128)
+        first[-12:-8] = bytes.fromhex("f048d1e3")
+        after = first.copy()
+        after[-1] = 255
+        with tempfile.TemporaryDirectory() as tmp:
+            self.run_download_captures(tmp, {"download-save": first, "download-resume": after})
+            proofs = self.report["download_verification"]["passage_frames"]
+            self.assertEqual(proofs["download-source"], proofs["download-restored"])
+            self.assertEqual(proofs["download-source"]["fnv1a"], "1862a91d")
+            self.assertNotEqual((Path(tmp)/"download-source.png").read_bytes(),(Path(tmp)/"download-restored.png").read_bytes())
+
+    def test_acquired_page_rejects_distinct_bodies_even_with_the_same_fnv(self):
+        first = bytearray(758 * 128)
+        first[-12:-8] = bytes.fromhex("f048d1e3")
+        after = first.copy()
+        after[-12:-8] = bytes.fromhex("d4092ffc")  # An actual collision of the cropped body's FNV-1a.
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(runner.Failure) as error:
+                self.run_download_captures(tmp, {"download-save": first, "download-resume": after})
+            self.assertEqual(error.exception.step, "download-frames")
+            self.assertIn("pixels changed",error.exception.reason)
+            self.assertEqual({f.name for f in Path(tmp).glob("*.png")},{"download-source.png","download-restored.png"})
+
+    def test_acquired_page_requires_a_pair_but_allows_archived_firmware_without_captures(self):
+        for step in ("download-save", "download-resume"):
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(runner.Failure) as error:
+                    self.run_download_captures(tmp, {step: bytes(758 * 128)})
+                self.assertEqual(error.exception.step, "download-frames")
+                self.assertIn("missing",error.exception.reason)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.run_download_captures(tmp, {}, {"download-save": FIRST, "download-resume": FIRST})
+            self.assertEqual(self.report["network"],"PASS")
+            self.assertNotIn("passage_frames",self.report["download_verification"])
+
+    def test_acquired_page_checks_emitted_fingerprint_locators_boot_scope_and_crc(self):
+        captures = {step: bytes(758 * 128) for step in ("download-save", "download-resume")}
+        cases = [({"pages": {"download-save":"1,0,00000000"}}, "download-resume"),
+                 ({"pages": {"download-save":"1,0,d688ba45", "download-resume":"1,0,11111111"}}, "download-frames"),
+                 ({"pages": {"download-save":"1,0,d688ba45", "download-resume":"2,0,d688ba45"}}, "download-resume"),
+                 ({"pages": {"download-save":"0,0,d688ba45", "download-resume":"0,0,d688ba45"}}, "download-frames"),
+                 ({"labels": {"download-save": "download-restored"}}, "download-frames"),
+                 ({"bad_crc": True}, "download-frames")]
+        for options, step in cases:
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(runner.Failure) as error:
+                    self.run_download_captures(tmp,captures,**options)
+                self.assertEqual(error.exception.step,step)
+
     def exercise(self, inject=None, network=True, upload_error=None, extended=True, reconnects=False, serial=None, idle_timers=False,
                  publisher_font=False, idle_sample=False, offline_only=False, network_only=False, interaction_checks=False):
         self.report = {"events": [], "offline": "NOT RUN", "network": "NOT RUN"}

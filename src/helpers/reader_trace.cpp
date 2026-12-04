@@ -49,7 +49,7 @@ void mark(Point point, int value, int detail) {
 void captureFixtureScreen(const char *label, const uint8_t *snapshot) {
   if (!ReaderPaths::fixtureProfile || !label) return;
   bool allowed = false;
-  for (const char *name : {"book", "book-menu", "shelf", "find", "results", "busy-wait"})
+  for (const char *name : {"book", "book-menu", "shelf", "find", "results", "busy-wait", "download-source", "download-restored"})
     if (std::strcmp(label, name) == 0) allowed = true;
   if (!allowed) return;
   const char *dir = std::strrchr(ReaderPaths::root(), '/');

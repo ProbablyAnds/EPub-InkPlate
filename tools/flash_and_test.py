@@ -30,6 +30,9 @@ NETWORK_CHECKS = {"ui-title", "isolation", "root", "redirect", "redirect-origin"
                   "collection", "pagination", "interrupted", "denied", "damaged", "storage", "cancel",
                   "ui-import", "duplicate", "digest", "index"}
 FIXTURE = Path(__file__).resolve().parents[1] / "src/embed/rr-a.epub"
+TOUCH_FRAMES = {"book", "book-menu", "shelf", "find", "results"}
+FRAME_LABELS = {"touchloop": TOUCH_FRAMES, "feedback": {"busy-wait"}, "network": {"download-source"},
+                "netstress": {"download-source"}, "downloaded": {"download-restored"}}
 
 
 class Failure(Exception):
@@ -166,9 +169,9 @@ class Link:
         self.pending_reboot = False
         self.stage = stage
         self.recent_fixture_events.clear()
-        if stage in ("touchloop", "feedback") and self.frame_dir is not None:
+        if stage in FRAME_LABELS and self.frame_dir is not None:
             from reader_trace import FixtureFrames
-            self.frames = FixtureFrames(self.frame_dir, self.run)
+            self.frames = FixtureFrames(self.frame_dir, self.run, FRAME_LABELS[stage])
         if reset:
             if self.live:
                 print(f"{stage}: reset", flush=True)
@@ -303,6 +306,7 @@ class Link:
 
     def wait(self, step, *, wait_window=False, status="PASS", timeout=95, parked_from=None):
         deadline = min(time.monotonic() + timeout, self.overall)
+        frame_step = "download-frames" if self.stage in ("network", "netstress", "downloaded") else "touch-frames"
         while time.monotonic() < deadline:
             try:
                 raw = self.s.read_until(b"\n", 2048)
@@ -316,14 +320,16 @@ class Link:
                 self.capture_panic(raw)
                 raise Failure(step, "reader panic, brownout or watchdog")
             line = raw.strip()
-            if self.stage in ("touchloop", "feedback") and self.frames is not None:
+            if self.stage in FRAME_LABELS and self.frames is not None:
                 try:
                     if self.frames.feed(raw):
                         continue
                 except (ValueError, OSError):
-                    raise Failure("touch-frames", "invalid, incomplete or unwritable fixture framebuffer") from None
+                    raise Failure(frame_step, "invalid, incomplete or unwritable fixture framebuffer") from None
                 if getattr(self.frames, "label", None) and line.startswith(f"RR1 {self.run} ".encode()):
-                    raise Failure("touch-frames", "fixture framebuffer interrupted before its verified end")
+                    raise Failure(frame_step, "fixture framebuffer interrupted before its verified end")
+            elif self.stage in FRAME_LABELS and line.startswith(f"RRFRAME {self.run} ".encode()):
+                raise Failure(frame_step, "fixture framebuffer destination unavailable")
             self.diagnostic(raw, parked_from)
             if step == "dispatcher" and (mark := re.fullmatch(rb"RRTRACE app ([0-9]{1,12}),10,([13]),0", line)):
                 self.report.setdefault("dispatcher_ready", []).append({"boot": self.stage, "boot_ms": int(mark[1]),
@@ -445,8 +451,8 @@ class Link:
                 require(any(m["boot"] == self.stage and m["sample"] == required
                             for m in self.report.get("resources", [])), required, "device resource sample missing")
             return value
-        if self.stage in ("touchloop", "feedback") and getattr(self.frames, "label", None):
-            raise Failure("touch-frames", "fixture framebuffer timed out before its verified end")
+        if self.stage in FRAME_LABELS and getattr(self.frames, "label", None):
+            raise Failure(frame_step, "fixture framebuffer timed out before its verified end")
         raise Failure(step, "serial deadline expired")
 
     def ready(self):
@@ -670,7 +676,6 @@ def offline(link):
 
 
 TOUCH_STEPS = ("book", "previous", "forward", "menu", "caller", "shelf", "find", "letter", "results", "details", "reopen")
-TOUCH_FRAMES = {"book", "book-menu", "shelf", "find", "results"}
 
 
 def touch_loop(link, elf):
@@ -1007,6 +1012,29 @@ def record_lan_fixture(report, stats_path):
     report["lan_fixture_counts"] = {key: stats[key] for key in counters if type(stats.get(key)) is int}
 
 
+def record_download_frame(link, label, page):
+    body = getattr(link.frames, "passage_bodies", {}).get(label)
+    if body is not None:
+        link.report["download_verification"].setdefault("passage_frames", {})[label] = {**body, "page": page}
+
+
+def verify_download_frames(link, saved, restored):
+    captures = link.report["download_verification"].get("passage_frames", {})
+    if captures:
+        require(captures.keys() == {"download-source", "download-restored"}, "download-frames",
+                "one acquired-passage capture is missing")
+    for label, page in (("download-source", saved), ("download-restored", restored)):
+        match = re.fullmatch(r"(\d{1,5}),(\d{1,10}),((?!00000000)[0-9a-f]{8})", page)
+        require(match, "download-resume", "invalid acquired-passage locator or framebuffer fingerprint")
+        if captures:
+            require((int(match[1]) or int(match[2])) and captures[label]["fnv1a"] == match[3], "download-frames",
+                    "captured body differs from the reported advanced passage or fingerprint")
+    require(restored == saved, "download-resume", "offline downloaded title did not render the saved passage after reset")
+    if captures:
+        require(captures["download-source"]["sha256"] == captures["download-restored"]["sha256"], "download-frames",
+                "acquired-passage pixels changed across reset")
+
+
 def qualify_network(link, elf, args, station):
     with contextlib.ExitStack() as stack:
         if args.lan_profile:
@@ -1058,10 +1086,12 @@ def qualify_network(link, elf, args, station):
         link.wait("temporary-ap-expiry")
         link.report["temporary_ap"]="WPA2 session start, accelerated expiry and radio teardown passed"
         downloaded = link.wait("download-save")
+        record_download_frame(link,"download-source",downloaded)
         link.boot("downloaded", elf)
         link.ready()
-        require(link.wait("download-resume") == downloaded, "download-resume",
-                "offline downloaded title did not render the saved passage after reset")
+        restored = link.wait("download-resume")
+        record_download_frame(link,"download-restored",restored)
+        verify_download_frames(link,downloaded,restored)
         hashes = link.report["download_verification"]
         require(hashes.get("card_after_reset_sha256") == hashes.get("card_before_reset_sha256") == fixture.sha256,
                 "download-sha256", "missing independent card verification")

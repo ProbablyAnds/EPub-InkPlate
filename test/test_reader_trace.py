@@ -11,6 +11,31 @@ from reader_trace import FixtureFrames, diagnostic
 
 
 class PhysicalDiagnostics(unittest.TestCase):
+    def test_passage_proof_uses_the_exact_native_body_and_its_boot_label(self):
+        run = "abcd" * 6
+        prefix = f"RRFRAME {run} ".encode()
+        native = bytearray(758 * 128)
+        native[0], native[7], native[-8], native[-1] = 255, 8, 64, 3  # outside the crop
+        native[8], native[-9] = 0xa5, 0x5a  # first and last included native bytes
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = FixtureFrames(tmp, run, {"download-source"})
+            with self.assertRaises(ValueError):
+                frames.feed(prefix + b"BEGIN download-restored 758 1024")
+            frames.feed(prefix + b"BEGIN download-source 758 1024")
+            pairs = bytearray()
+            for value, group in itertools.groupby(native):
+                remaining = sum(1 for _ in group)
+                while remaining:
+                    count = min(remaining, 255)
+                    pairs.extend((count, value))
+                    remaining -= count
+            for i in range(0, len(pairs), 208):
+                frames.feed(prefix + f"DATA {i//208} {pairs[i:i+208].hex()}".encode())
+            frames.feed(prefix + f"END {zlib.crc32(native):08x}".encode())
+            self.assertEqual(frames.passage_bodies["download-source"], {
+                "fnv1a": "a5109b0e", "sha256": "f70c67e51d65cabac4342bd7baa41ac864a4906ed8d3bc113debab7db40d144c"})
+            self.assertTrue((Path(tmp) / "download-source.png").exists())
+
     def test_panic_task_and_sensitive_output(self):
         self.assertEqual(diagnostic(b"***ERROR*** A stack overflow in task GetEvent has been detected."),
                          {"event": "stack-overflow", "task": "GetEvent"})

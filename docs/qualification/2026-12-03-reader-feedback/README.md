@@ -2,6 +2,30 @@
 
 The owner’s original blue Inkplate 6PLUS appeared to return to Library on Resume. The lamp cycled and brightness drags repeatedly refreshed the panel.
 
+## Installed image and device result
+
+The original blue Inkplate 6PLUS is running `3.1.1-rrui-I6P-20261203-2346Z`. The USB bench verified the installed application, completed the offline and private qualification, restored the owner's Library and reading context, then observed its input dispatcher for 60 seconds. The saved brightness at the beginning and end was 0. [Device results and source hashes](qualification.json) · [Wait window captured on the device](busy-wait.png)
+
+| Trace this build | Value |
+| --- | --- |
+| Firmware source checkout | `a36db25f127d068652822e4c030a2e97afd72ee6` |
+| Private USB runner and expected missing-receipt response | `b262a45` |
+| Installed app SHA-256 | `c650f482f07a06284255dd535884f47a54f0711cd738544ea078804ea5c9ca3e` |
+| Exact ELF SHA-256 | `49d580df5eb5945bf314caef4e5c93f8e2460cfd237a5fd73c1d2548798c737b` |
+| Extended offline USB run | `d056fe10e7ede1d110ac70a7` |
+| Private acquisition USB run | `e4fb37296e3e4cfc75b21577` |
+| Archived release within the outer workspace | `firmware/candidates/ui-v1/3.1.1-rrui-I6P-20261203-2346Z/` |
+
+This build used ESP-IDF 5.5.4, target `INKPLATE_6PLUS`, application version prefix `3.1.1-rrui` and the stock factory app slot at `0x10000`. The exact app, ELF, sdkconfig, partition table, source archive and tool-generated build descriptors are in the outer workspace at `firmware/.phase1/images/c650f482f07a0628/`. The source manifest records the pinned driver and hashes. A fresh build has its own timestamp.
+
+The installed image was first flashed and verified during the integrated attempt. The release measurements then came from two `--test-only` runs on those bytes. The offline run selected `--offline-only --extended --interaction-checks --idle-sample --publisher-font --idle-timers`. The final private run selected `--reconnects --interaction-checks --review-log` and verified the ordinary owner dispatcher before opening the passive USB listener. The extended and private verdicts each have their own report and checksum.
+
+The hardware dropped all 18 injected input reports during each of Full Refresh, switch to grayscale and switch to mono. Cold Resume kept the seventh spine item at offset 3819. Only the initiating tap and the deliberate tap after the burst took effect. All three light sliders made zero display updates while dragging and one after release. On transitions from 55 to 32 and 63 to 20 the lamp stayed at level 12 for 1605 ms and 1601 ms respectively, then returned to the new selection.
+
+After a deliberate grayscale allocation failure, the reader kept the previous mode and completed four successive mode changes. In the extended offline run, six panel power-ups reported a latched VCOM fault. Each time the firmware confirmed all panel rails were healthy before drawing. The eleven tested books retained their second-page positions. The bench also verified publisher-font recovery, a 600-second inactivity timeout, and cold and warm updates of the owner's Library at brightness 0, 55 and 63.
+
+Private qualification passed 17 catalog checks and ten Wi-Fi reconnects. The reader reopened its downloaded EPUB at the saved passage after a reset. On the first configured interface, the browser paired once, added a separate test EPUB and retrieved its saved receipt twice. The preceding integrated attempt had timed out during the browser exchange after five successful panel recoveries. Both verdicts are included in the device results.
+
 ## What changed and why
 
 | Symptom and recorded evidence | Firmware change | Regression evidence |
@@ -13,7 +37,7 @@ The owner’s original blue Inkplate 6PLUS appeared to return to Library on Resu
 
 Touch and waiting live in `src/controllers/original_touch.cpp` and `src/helpers/reader_busy.cpp`. Resume lives in `src/controllers/book_controller.cpp` and `src/viewers/book_viewer.cpp`. Light sequencing lives in `components/inkplate_screen/src/panel_frontlight.hpp`. The outer workspace contains `reports/ui-v1-implementation/hands-on-trace.jsonl` and `reports/ui-v1-repair/repair-report.md`.
 
-The first real Library tests used the owner's then-saved level 55. A later read found the card flag set to 1, the card value at 0 and the RTC at 0. The records do not establish why the preference changed between captures. The owner-panel test now qualifies the actual saved setting, the originally reported level 55 and maximum 63. It compares the saved preference across the run and restores the current selection.
+The first real Library tests used the owner's then-saved level 55. A later read found the card flag set to 1, the card value at 0 and the RTC at 0. The cause of the intervening preference change is unknown. The owner-panel test now qualifies the actual saved setting, the originally reported level 55 and maximum 63. It compares the saved preference across the run and restores the current selection.
 
 Two subsequent landscape tests reproduced a panel power-up failure. The recorded tap selected grayscale, but the mono wait notice and the following gray waveform both timed out at 266 ms. The panel driver now allows time for the negative boost to discharge. After a failed power-up it checks shutdown and both fault registers before permitting one recovery attempt. Display keeps its current framebuffer if PSRAM growth fails and saves the new rendering mode only after its full waveform succeeds. The eleven-edition stress test later caught a latched VCOM fault with all panel rails off. Reading the status cleared the alarm and the following frame succeeded. Recovery now allows the fault time to reassert with the rails down, then requires power-good 0xfa and clear shutdown flags with the rails on. A thermal flag, recurring fault or incomplete startup rejects the frame and preserves the saved passage. [TPS65186, pages 17 and 21](https://www.ti.com/lit/ds/symlink/tps65186.pdf#page=17)
 
@@ -43,6 +67,7 @@ These firmware commits form a direct parent chain on `ribbitreader/catalog`.
 | Freeze the firmware handoff and its evidence trail | `a36db25` |
 | Test 18 regulator scenarios, including 16 that must reject the frame | `ac318b3` |
 | Verify a usable private route before pairing and use the durable receipt to resolve a lost reply | `54ef603`, `b262a45` |
+| Record the independent extended offline result | `6c30fcb` |
 
 ## Repeat the GTK checks
 

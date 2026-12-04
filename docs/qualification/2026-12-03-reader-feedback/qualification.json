@@ -1,21 +1,246 @@
 {
-  "firmware_source": "a36db25f127d068652822e4c030a2e97afd72ee6",
-  "extended_offline_run": {
-    "run": "d056fe10e7ede1d110ac70a7",
+  "hardware": "Original blue e-radionica Inkplate 6PLUS, 4 MiB of flash, USB powered on this bench",
+  "source": {
+    "head": "a36db25f127d068652822e4c030a2e97afd72ee6",
+    "driver_revision": "7eed5055b6d1cf1a09d98431665865e51240910e",
+    "working_source_aggregate": "afbfe4bc18b519320ae02549f307930cc4cb410c6fad4d57ffb8621a281427a7",
+    "source_archive_sha256": "e52359a35b7b092d89f35870a415e162c797fc5c4853f2f03c31c5a57b8f6dc8"
+  },
+  "initial_hands_on_trace": {
+    "events": 692,
+    "elapsed_s": 1003.48,
+    "resume_attempt_seconds": [
+      625.262,
+      630.07,
+      635.666
+    ],
+    "resume_outcome": "queued tap returned Book to Library about half a second later on each attempt",
+    "slider_drags": 4,
+    "slider_move_events": 14,
+    "rom_poweron_resets": 17,
+    "poweron_within_approximately_50ms_of_full_refresh": 14
+  },
+  "device": {
+    "status": "PASS",
     "build": "3.1.1-rrui-I6P-20261203-2346Z",
-    "app_bytes": 2849104,
     "app_sha256": "c650f482f07a06284255dd535884f47a54f0711cd738544ea078804ea5c9ca3e",
     "elf_sha256": "49d580df5eb5945bf314caef4e5c93f8e2460cfd237a5fd73c1d2548798c737b",
-    "qualification_scope": "offline-only",
-    "status": "PASS",
+    "app_bytes": 2849104,
+    "flash_verified": true,
     "offline": "PASS",
-    "network": "NOT RUN",
-    "capacity": "PASS",
-    "storage": "PASS",
     "sleep_and_controls": "PASS",
-    "display_mode_cycles": {
-      "recovered_allocation_failure": true,
-      "completed_mode_changes": 4
+    "storage": "PASS",
+    "capacity": "PASS",
+    "legacy_inventory": {
+      "exact_matches": 2,
+      "backed_up": 2
+    },
+    "touch_sensor": {
+      "verified_resolution_axes_mask": 3,
+      "observed_irq_axes_mask": 3,
+      "worker_stack_low_water_bytes": 4352
+    },
+    "interaction_checks": {
+      "status": "PASS",
+      "results": {
+        "slider-drawer": "20,24,24,0,1",
+        "refresh-input": "18,0,1",
+        "grayscale-input": "18,0,1",
+        "slider-display": "24,55,24,0,1",
+        "slider-gray-drop": "55,32,24,0,1",
+        "guard-gray-drop": "55,32,12,1605,1,0,1",
+        "slider-peak": "32,63,24,0,1",
+        "mono-input": "18,0,1",
+        "slider-reader": "63,20,24,0,1",
+        "guard-mono-drop": "63,20,12,1601,0,1,1",
+        "feedback-fresh-back": "3"
+      },
+      "wait_frame": "busy-wait",
+      "dedicated_resume": "18,2,1,eb133497"
+    },
+    "owner_display_check": {
+      "status": "PASS",
+      "cycles": [
+        {
+          "setting": "saved",
+          "start": "cold",
+          "light": 0,
+          "idle_ms": 10009,
+          "lamp_before": {
+            "enabled": false,
+            "dac_raw": null
+          },
+          "lamp_after": {
+            "enabled": false,
+            "dac_raw": null
+          },
+          "full": 1,
+          "partial": 0,
+          "waveform_ms": 1245,
+          "power_good_verified": true
+        },
+        {
+          "setting": "saved",
+          "start": "warm",
+          "light": 0,
+          "idle_ms": 1,
+          "lamp_before": {
+            "enabled": false,
+            "dac_raw": null
+          },
+          "lamp_after": {
+            "enabled": false,
+            "dac_raw": null
+          },
+          "full": 0,
+          "partial": 1,
+          "waveform_ms": 593,
+          "power_good_verified": true
+        },
+        {
+          "setting": "review",
+          "start": "cold",
+          "light": 55,
+          "idle_ms": 10008,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 8
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 8
+          },
+          "full": 1,
+          "partial": 0,
+          "waveform_ms": 3130,
+          "power_good_verified": true
+        },
+        {
+          "setting": "review",
+          "start": "warm",
+          "light": 55,
+          "idle_ms": 1,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 8
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 8
+          },
+          "full": 0,
+          "partial": 1,
+          "waveform_ms": 2375,
+          "power_good_verified": true
+        },
+        {
+          "setting": "max",
+          "start": "cold",
+          "light": 63,
+          "idle_ms": 10004,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 0
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 0
+          },
+          "full": 1,
+          "partial": 0,
+          "waveform_ms": 3160,
+          "power_good_verified": true
+        },
+        {
+          "setting": "max",
+          "start": "warm",
+          "light": 63,
+          "idle_ms": 1,
+          "lamp_before": {
+            "enabled": true,
+            "dac_raw": 0
+          },
+          "lamp_after": {
+            "enabled": true,
+            "dac_raw": 0
+          },
+          "full": 0,
+          "partial": 1,
+          "waveform_ms": 2406,
+          "power_good_verified": true
+        }
+      ],
+      "saved_flag": 1,
+      "card_level": 0,
+      "saved_light": 0,
+      "pixel_bits": 1,
+      "restored_lamp": {
+        "enabled": false,
+        "dac_raw": null
+      },
+      "restored_light": 0,
+      "caller": "library",
+      "preference_verified": true,
+      "position_verified": true,
+      "warm_waveform": "partial"
+    },
+    "owner_light_boots": [
+      {
+        "boot": "owner",
+        "saved_flag": 1,
+        "card_level": 0,
+        "rtc_before_setup": 0,
+        "selected": 0
+      },
+      {
+        "boot": "ownerpanel",
+        "saved_flag": 1,
+        "card_level": 0,
+        "rtc_before_setup": 0,
+        "selected": 0
+      },
+      {
+        "boot": "owner",
+        "saved_flag": 1,
+        "card_level": 0,
+        "rtc_before_setup": 0,
+        "selected": 0
+      }
+    ],
+    "owner_restored": true,
+    "owner_stability_seconds": 60,
+    "cleanup": "PASS",
+    "network": "PASS",
+    "network_reconnects": 10,
+    "lan_fixture_counts": {
+      "tcp": 31,
+      "tls": 23,
+      "tls_failed": 8,
+      "get": 23,
+      "read_client_hello": 31,
+      "write_server_hello": 31,
+      "read_client_key_exchange": 23,
+      "read_finished": 23,
+      "write_finished": 23
+    },
+    "catalog_assertions": {
+      "ui-title": "PASS",
+      "isolation": "PASS",
+      "root": "PASS",
+      "redirect": "PASS",
+      "redirect-origin": "PASS",
+      "untrusted-ca": "PASS",
+      "collection": "PASS",
+      "pagination": "PASS",
+      "interrupted": "PASS",
+      "denied": "PASS",
+      "damaged": "PASS",
+      "storage": "PASS",
+      "cancel": "PASS",
+      "ui-import": "PASS",
+      "duplicate": "PASS",
+      "digest": "PASS",
+      "index": "PASS"
     },
     "idle_timers": {
       "ten_minute_elapsed_ms": 600000,
@@ -28,21 +253,473 @@
       "never_wake_source": "uart0",
       "never_usb_wake_ms": 12048
     },
-    "owner_stability_seconds": 60,
-    "owner_restored": true,
-    "source_report": "d056fe10e7ede1d110ac70a7.json",
-    "source_sha256": "616fe0550d8def0d9b3560880ce0d1d5c522bfe407736bb70fff92bc55b35098",
-    "saved_light": 0,
-    "cold_warm_waveforms": 6,
-    "dedicated_resume": "18,2,1,eb133497",
-    "recovered_regulator_faults": 6
+    "card_benchmarks": [
+      {
+        "books": 199,
+        "index_refresh_ms": 41900
+      },
+      {
+        "books": 200,
+        "index_refresh_ms": 13445
+      },
+      {
+        "books": 200,
+        "search_submit_to_results_ms": 1917,
+        "open_keyboard_type_and_submit_ms": 6677
+      },
+      {
+        "books": 201,
+        "index_refresh_ms": 13521
+      }
+    ],
+    "review_listener": "STARTED",
+    "display_mode_cycles": {
+      "recovered_allocation_failure": true,
+      "completed_mode_changes": 4
+    },
+    "display_diagnostics": [
+      {
+        "boot": "extstart",
+        "event": "panel-recheck",
+        "rails_enabled": 1,
+        "int1": 0,
+        "int2": 0,
+        "pg": 250
+      },
+      {
+        "boot": "extstart",
+        "event": "panel-recovery",
+        "int1": 0,
+        "int2": 4,
+        "pg_after_shutdown": 0,
+        "recovered": 1
+      },
+      {
+        "boot": "storage",
+        "event": "panel-recheck",
+        "rails_enabled": 1,
+        "int1": 0,
+        "int2": 0,
+        "pg": 250
+      },
+      {
+        "boot": "storage",
+        "event": "panel-recovery",
+        "int1": 0,
+        "int2": 4,
+        "pg_after_shutdown": 0,
+        "recovered": 1
+      },
+      {
+        "boot": "storage",
+        "event": "panel-recheck",
+        "rails_enabled": 1,
+        "int1": 0,
+        "int2": 0,
+        "pg": 250
+      },
+      {
+        "boot": "storage",
+        "event": "panel-recovery",
+        "int1": 0,
+        "int2": 4,
+        "pg_after_shutdown": 0,
+        "recovered": 1
+      },
+      {
+        "boot": "storage",
+        "event": "display-buffer",
+        "requested": 1,
+        "active": 0,
+        "bytes": 388096,
+        "error": 12
+      },
+      {
+        "boot": "storage",
+        "event": "display-quality",
+        "requested": 1,
+        "active": 0,
+        "phase": 1,
+        "detail": 12
+      },
+      {
+        "boot": "storage",
+        "event": "display-quality",
+        "requested": 1,
+        "active": 1,
+        "phase": 0,
+        "detail": 0
+      },
+      {
+        "boot": "storage",
+        "event": "display-quality",
+        "requested": 0,
+        "active": 0,
+        "phase": 0,
+        "detail": 0
+      },
+      {
+        "boot": "storage",
+        "event": "display-quality",
+        "requested": 1,
+        "active": 1,
+        "phase": 0,
+        "detail": 0
+      },
+      {
+        "boot": "storage",
+        "event": "display-quality",
+        "requested": 0,
+        "active": 0,
+        "phase": 0,
+        "detail": 0
+      },
+      {
+        "boot": "feedback",
+        "event": "display-quality",
+        "requested": 1,
+        "active": 1,
+        "phase": 0,
+        "detail": 0
+      },
+      {
+        "boot": "feedback",
+        "event": "display-quality",
+        "requested": 0,
+        "active": 0,
+        "phase": 0,
+        "detail": 0
+      },
+      {
+        "boot": "capacity",
+        "event": "panel-recheck",
+        "rails_enabled": 1,
+        "int1": 0,
+        "int2": 0,
+        "pg": 250
+      },
+      {
+        "boot": "capacity",
+        "event": "panel-recovery",
+        "int1": 0,
+        "int2": 4,
+        "pg_after_shutdown": 0,
+        "recovered": 1
+      },
+      {
+        "boot": "capacity",
+        "event": "panel-recheck",
+        "rails_enabled": 1,
+        "int1": 0,
+        "int2": 0,
+        "pg": 250
+      },
+      {
+        "boot": "capacity",
+        "event": "panel-recovery",
+        "int1": 0,
+        "int2": 4,
+        "pg_after_shutdown": 0,
+        "recovered": 1
+      },
+      {
+        "boot": "publisher",
+        "event": "panel-recheck",
+        "rails_enabled": 1,
+        "int1": 0,
+        "int2": 0,
+        "pg": 250
+      },
+      {
+        "boot": "publisher",
+        "event": "panel-recovery",
+        "int1": 0,
+        "int2": 4,
+        "pg_after_shutdown": 0,
+        "recovered": 1
+      }
+    ],
+    "final_dispatcher": {
+      "boot": "owner",
+      "boot_ms": 8072,
+      "controller": "library"
+    },
+    "publisher_font": "PASS",
+    "downloaded_epub_matched_after_reset": true,
+    "paired_browser_upload": "added",
+    "private_browser_checks": [
+      {
+        "route": 1,
+        "stage": "landing",
+        "status": 200
+      },
+      {
+        "route": 1,
+        "stage": "unpaired-book",
+        "status": 404
+      },
+      {
+        "route": 1,
+        "stage": "unpaired-upload",
+        "status": 404
+      },
+      {
+        "route": 1,
+        "stage": "unpaired-status",
+        "status": 403
+      },
+      {
+        "route": 1,
+        "stage": "pair",
+        "phase": "connect",
+        "result": "ready"
+      },
+      {
+        "route": 1,
+        "stage": "pair",
+        "status": 200
+      },
+      {
+        "route": 1,
+        "stage": "initial-receipt",
+        "status": 404
+      },
+      {
+        "route": 1,
+        "stage": "intake",
+        "status": 200
+      },
+      {
+        "route": 1,
+        "stage": "verify-receipt",
+        "status": 200
+      },
+      {
+        "route": 1,
+        "stage": "repeat-receipt",
+        "status": 200
+      }
+    ],
+    "resume_fixture": {
+      "spine_item_count": 67,
+      "saved_spine_index": 6,
+      "saved_source_offset": 3819,
+      "radio": "off"
+    },
+    "measurements_from": "Offline, controls, capacity, publisher and timers come from the extended session. The private session supplies catalog, upload, download, reconnect and passive review."
   },
-  "earlier_private_attempt": {
-    "run": "841409c9df32701e3b52b4d9",
-    "status": "FAIL",
-    "first_failing_step": "upload",
-    "private_catalog_checks": 17,
-    "reconnects": 10,
-    "source_sha256": "25b011d26c7def6503a8d88d0c0e19aa65a173b890531bb46c291d562483d6da"
-  }
+  "wait_frame_sha256": "24bb757934ce495e216001e5b5fa326d66ea21c0fca05a51d3617c337758792a",
+  "host": {
+    "gtk": {
+      "processes_per_run": 12,
+      "checks_per_run": 294,
+      "previous_checks_per_run": 292,
+      "ordered_checks_sha256": "60741d80e358ba81c7bc09e6492db2ff39eb5b7a70bfe1fc3e4901cda263a41c",
+      "normal": true,
+      "asan_memory_access": true,
+      "asan_leak_detection": false,
+      "matching_pngs": 25,
+      "portrait": 24,
+      "landscape": 1,
+      "independent_repeat": true,
+      "frame_manifest_sha256": "0b711fbff64055b82daed773179f05b35f071804c7b10ad6b13c947d9da3eefd"
+    },
+    "reader_model_assertions": 57,
+    "offline_regression_assertions": 2576,
+    "configuration_assertions": 65,
+    "private_catalog_intake_assertions": 81,
+    "usb_protocol_assertions": 45,
+    "serial_decoder_tests": 3,
+    "browser": {
+      "widths_px": [
+        360,
+        960
+      ],
+      "actual_file_input": true,
+      "receipt_and_session_end": true,
+      "private_route_failure_scenarios": 6
+    },
+    "panel_startup_host": {
+      "scenarios": 18,
+      "admitted_waveform": 2,
+      "rejected_waveform": 16,
+      "removed_guard_controls_detected": 6
+    },
+    "private_catalog_intake_includes_production_pairing_checks": 15
+  },
+  "prior_attempts": [
+    {
+      "run": "2a09e2c03b9a6575acb5ad7d",
+      "result": "failed",
+      "stage": "original touch startup",
+      "report_file": "2a09e2c03b9a6575acb5ad7d.json",
+      "report_sha256": "0fe3380ace3c00be14544a4c11b5e95b9a8a8c0d537168854c37c9a89534835e",
+      "first_failed_check": {
+        "boot": "start",
+        "step": "touch-driver",
+        "value": "-"
+      }
+    },
+    {
+      "run": "92b4113b546c31555cbfe4f9",
+      "result": "failed",
+      "stage": "I2C acknowledgement during a subsequent boot after the seven feedback interactions passed",
+      "report_file": "interaction-92b4113b546c31555cbfe4f9.json",
+      "report_sha256": "5d11d338670be02ce991c16a6612f74bc53958b64150a416e950eabfb4fda148",
+      "first_failed_check": {
+        "boot": "resumeui",
+        "step": "i2c-after-display",
+        "value": "-"
+      }
+    },
+    {
+      "run": "5573da114bc38e74a2a4e4e7",
+      "result": "failed",
+      "stage": "old off-slider pinch expectation",
+      "report_file": "5573da114bc38e74a2a4e4e7.json",
+      "report_sha256": "f52a327c21215002777a789264c689672edeae3ee8c8b3e4418d184210df4857",
+      "first_failed_check": {
+        "boot": "sleep",
+        "step": "frontlight-increase",
+        "value": "-"
+      }
+    },
+    {
+      "run": "a35b607571113e9f5a6f6c85",
+      "result": "failed",
+      "stage": "private catalog collection connection timed out after the root was read",
+      "report_file": "a35b607571113e9f5a6f6c85.json",
+      "report_sha256": "83cbf0c1acabe24dec6ab0be2e0a858b6bde1b0951a647ab98dcd5a0e1cee5e0",
+      "first_failed_check": {
+        "boot": "netstress",
+        "step": "catalog",
+        "value": "network.ui_shelf.timeout.h0.e8006.t0.f0.s0"
+      }
+    },
+    {
+      "run": "1c9423bfe16654bfeccac46a",
+      "result": "failed",
+      "stage": "combined eleven-edition page turn assertion",
+      "report_file": "1c9423bfe16654bfeccac46a.json",
+      "report_sha256": "f9c25d9c887128d6ae7d14ed82b04ea74cd15a979e8a73f6e2ba3016dc09b479",
+      "first_failed_check": {
+        "boot": "capacity",
+        "step": "recent-11",
+        "value": "history-turn-save"
+      }
+    },
+    {
+      "run": "3dc125ba083212d1c9d2c94a",
+      "result": "failed",
+      "stage": "combined save assertion after reopening an author result",
+      "report_file": "3dc125ba083212d1c9d2c94a.json",
+      "report_sha256": "956bf7040938caba91980938741a91b9c45f4821c1dd0643ff028c3730cb245f",
+      "first_failed_check": {
+        "boot": "start",
+        "step": "save",
+        "value": "-"
+      }
+    },
+    {
+      "run": "abe121dbc5edb4f33f499732",
+      "result": "failed",
+      "stage": "combined grayscale setting and full-wave assertion in landscape",
+      "report_file": "abe121dbc5edb4f33f499732.json",
+      "report_sha256": "fc71158c35cbf0326c491f45f0ff0e3b14cd192aa7985c7baee96d6290e9603a",
+      "first_failed_check": {
+        "boot": "storage",
+        "step": "grayscale-refresh",
+        "value": "-"
+      }
+    },
+    {
+      "run": "c3ac3110599a2b26023a861a",
+      "result": "failed",
+      "stage": "physical mono partial and subsequent gray full waveform rejected after 266 ms each",
+      "report_file": "c3ac3110599a2b26023a861a.json",
+      "report_sha256": "01272771f9ab31195a9841b60fb37579b5eb4880f86a624c0c0159169c397b64",
+      "first_failed_check": {
+        "boot": "storage",
+        "step": "grayscale-refresh",
+        "value": "-"
+      }
+    },
+    {
+      "run": "83f951deec995c61bfffe368",
+      "result": "failed",
+      "stage": "author reopen during four consecutive rejected panel updates",
+      "report_file": "83f951deec995c61bfffe368.json",
+      "report_sha256": "509ae0b79baccd1d3d19b8d6a6627a45d3b2c7d497de91102538ab7f03428d78",
+      "first_failed_check": {
+        "boot": "start",
+        "step": "author-open-passage",
+        "value": "-"
+      }
+    },
+    {
+      "run": "7153515fc2f1dce6bdada569",
+      "result": "failed",
+      "stage": "latched VCOM fault, INT2=4 and PG=0 after shutdown, during eleven-edition history stress",
+      "report_file": "7153515fc2f1dce6bdada569.json",
+      "report_sha256": "ba05f489203170fc2149d58e3c9747d652c1c9c71fc61d579ee83a575e9839c1",
+      "first_failed_check": {
+        "boot": "capacity",
+        "step": "recent-11",
+        "value": "history-turn-panel,8,3"
+      }
+    },
+    {
+      "run": "841409c9df32701e3b52b4d9",
+      "result": "failed",
+      "stage": "paired browser route timed out after 17 catalog checks and ten reconnects; five VCOM alarms cleared and all five active PG reads were 0xfa",
+      "report_file": "841409c9df32701e3b52b4d9.json",
+      "report_sha256": "25b011d26c7def6503a8d88d0c0e19aa65a173b890531bb46c291d562483d6da"
+    },
+    {
+      "run": "725480f09a0716f337a9adf3",
+      "result": "passed",
+      "stage": "isolated rich EPUB resume with a burst at the saved passage",
+      "report_file": "resume-725480f09a0716f337a9adf3.json",
+      "report_sha256": "fbf8a399bbbc19730962c18945ed622bbf5d46efb73f1096e6c0a776951226b2"
+    },
+    {
+      "run": "f2253d37e7e473d978d0b4c5",
+      "result": "passed",
+      "stage": "saved off / maximum 63, cold and warm on the real Library; 60 s observer",
+      "report_file": "owner-panel-f2253d37e7e473d978d0b4c5.json",
+      "report_sha256": "f958b467b45eaf963680177617cdb324765833cb9e963848e5288739c0c06719"
+    }
+  ],
+  "hardware_sessions": [
+    {
+      "role": "extended-offline",
+      "run": "d056fe10e7ede1d110ac70a7",
+      "operation": "verify-installed",
+      "app_sha256": "c650f482f07a06284255dd535884f47a54f0711cd738544ea078804ea5c9ca3e",
+      "elf_sha256": "49d580df5eb5945bf314caef4e5c93f8e2460cfd237a5fd73c1d2548798c737b",
+      "source_report": "d056fe10e7ede1d110ac70a7.json",
+      "source_sha256": "616fe0550d8def0d9b3560880ce0d1d5c522bfe407736bb70fff92bc55b35098",
+      "status": "PASS",
+      "offline": "PASS",
+      "network": "NOT RUN",
+      "owner_restored": true,
+      "owner_stability_seconds": 60,
+      "saved_light": 0
+    },
+    {
+      "role": "private-acquisition",
+      "run": "e4fb37296e3e4cfc75b21577",
+      "operation": "verify-installed",
+      "app_sha256": "c650f482f07a06284255dd535884f47a54f0711cd738544ea078804ea5c9ca3e",
+      "elf_sha256": "49d580df5eb5945bf314caef4e5c93f8e2460cfd237a5fd73c1d2548798c737b",
+      "source_report": "e4fb37296e3e4cfc75b21577.json",
+      "source_sha256": "7ed59bfdbb1c6e8ea35b5b2cb8802d9b15849b0082b2693ddea39d0bb4728692",
+      "status": "PASS",
+      "offline": "PASS",
+      "network": "PASS",
+      "owner_restored": true,
+      "owner_stability_seconds": 60,
+      "saved_light": 0
+    }
+  ]
 }

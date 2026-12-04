@@ -698,10 +698,14 @@ class PostFlashProtocol(unittest.TestCase):
                 with runner.zipfile.ZipFile(runner.io.BytesIO(book)) as epub:
                     self.assertIn("META-INF/container.xml",epub.namelist())
                 receipt.update(state="added",digest=runner.sha(book))
-                body=runner.json.dumps(receipt).encode()
+                body=runner.json.dumps(receipt or {"error":"No completed receipt."}).encode()
             elif path == "/status" and optional[-1].get("Authorization"):
                 self.assertEqual(optional[-1]["X-Request-ID"],request_id)
+                if not receipt:
+                    res.status=404
                 body=runner.json.dumps(receipt).encode()
+            elif path == "/status":
+                res.status=403; body=b""
             else:
                 res.status=404; body=b""
             res.read.return_value=body
@@ -712,11 +716,92 @@ class PostFlashProtocol(unittest.TestCase):
               patch.object(runner.secrets,"token_hex",return_value=request_id),
               patch.object(runner,"InterfaceHTTPConnection",side_effect=[refused,verified]) as connect):
             result=runner.upload("192.168.1.23:80,394817", SimpleNamespace())
-        self.assertEqual(connect.call_args_list,[call("192.168.1.23",80,nic,src,timeout=5) for nic,src in routes])
-        self.assertEqual(refused.request.call_args_list,[call("GET","/")])
+        self.assertEqual(connect.call_args_list,[call("192.168.1.23",80,nic,src,timeout=4) for nic,src in routes])
+        self.assertEqual(refused.request.call_args_list,[call("GET","/",None,{})])
         self.assertEqual(result["sha256"],receipt["digest"])
         self.assertEqual([c.args[1] for c in verified.request.call_args_list],
-                         ["/","/rr-a.epub","/upload/rr-upload.epub","/status","/pair","/intake","/status","/status"])
+                         ["/","/rr-a.epub","/upload/rr-upload.epub","/status","/pair","/status","/intake","/status","/status"])
+
+    def test_browser_route_fallback_one_use_pairing_and_lost_intake_receipts(self):
+        import lan_catalog
+        routes = [("eth-test", "192.168.1.3"), ("wifi-test", "192.168.1.4")]
+        fixture = SimpleNamespace(interfaces=["wifi-test", "eth-test"])
+        challenge, token, request_id = "394817", "a"*32, "b"*32
+        for scenario in ("unpaired-status", "pair-connect", "lost-pair", "lost-added", "lost-before-add", "refused-receipt", "unrelated-404"):
+            with self.subTest(scenario=scenario):
+                pairs, uploads, records, trace = [], [], {}, []
+                calls = []
+                def connect(host, port, nic, source, timeout):
+                    calls.append(nic)
+                    connection = Mock()
+                    if nic == "wifi-test" and scenario == "pair-connect":
+                        connection.connect.side_effect = TimeoutError()
+                    def response():
+                        method, path, body, headers = connection.request.call_args.args
+                        status, result = 200, b""
+                        if path == "/":
+                            result = b"<title>Local book transfer</title>"
+                        elif path == "/pair":
+                            pairs.append((nic, body))
+                            if scenario == "lost-pair":
+                                raise TimeoutError()
+                            result = json.dumps({"token": token}).encode()
+                        elif headers.get("Authorization"):
+                            self.assertEqual(headers["Origin"], "http://192.168.1.23")
+                            self.assertEqual(headers["Authorization"], "Bearer " + token)
+                            self.assertEqual(headers["X-Request-ID"], request_id)
+                            if path == "/intake":
+                                uploads.append((nic, body))
+                                if scenario in ("lost-before-add", "refused-receipt", "unrelated-404") and len(uploads) == 1:
+                                    raise TimeoutError()
+                                records[request_id] = {"state": "added", "digest": runner.sha(body)}
+                                if scenario == "lost-added" and len(uploads) == 1:
+                                    raise TimeoutError()
+                            if scenario == "refused-receipt" and uploads:
+                                status = 403
+                            elif request_id not in records:
+                                status = 404
+                            result = json.dumps(records.get(request_id, {"error": "No completed receipt."})).encode()
+                            if scenario == "unrelated-404" and uploads:
+                                result = b'{"error":"Unknown endpoint."}'
+                        elif path == "/status":
+                            self.assertEqual(headers["Origin"], "http://192.168.1.23")
+                            if scenario == "unpaired-status" and nic == "wifi-test":
+                                raise TimeoutError()
+                            status = 403
+                        else:
+                            self.assertEqual(headers["Origin"], "http://192.168.1.23")
+                            status = 404
+                        reply = Mock(status=status)
+                        reply.read.return_value = result
+                        return reply
+                    connection.getresponse.side_effect = response
+                    return connection
+
+                with (patch.object(lan_catalog, "upload_routes", return_value=routes),
+                      patch.object(runner.secrets, "token_hex", return_value=request_id),
+                      patch.object(runner, "InterfaceHTTPConnection", side_effect=connect)):
+                    if scenario in ("lost-pair", "refused-receipt", "unrelated-404"):
+                        with self.assertRaises(runner.Failure) as error:
+                            runner.upload("192.168.1.23:80,"+challenge, fixture, observations=trace)
+                        expected = {"lost-pair":"pair response timeout", "refused-receipt":"receipt unavailable",
+                                    "unrelated-404":"unrecognized missing receipt"}
+                        self.assertIn(expected[scenario], error.exception.reason)
+                    else:
+                        result = runner.upload("192.168.1.23:80,"+challenge, fixture, observations=trace)
+                        self.assertEqual(result["sha256"], records[request_id]["digest"])
+                        self.assertEqual(result["state"], "added")
+                        self.assertEqual(len(records), 1)
+                fallback = scenario in ("unpaired-status", "pair-connect")
+                self.assertEqual(calls, ["wifi-test", "eth-test"] if fallback else ["wifi-test"])
+                self.assertEqual(pairs, [("eth-test" if fallback else "wifi-test", challenge)])
+                self.assertEqual(len(uploads), 0 if scenario == "lost-pair" else 2 if scenario == "lost-before-add" else 1)
+                if len(uploads) == 2:
+                    self.assertEqual(uploads[0], uploads[1])
+                if fallback:
+                    self.assertTrue(any(s["route"] == 1 and s.get("error") == "timeout" for s in trace))
+                for sensitive in (challenge, token, request_id, "192.168", "wifi-test", "eth-test"):
+                    self.assertNotIn(sensitive, json.dumps(trace))
 
     def test_browser_checks_interface_source_and_subnet(self):
         import lan_catalog

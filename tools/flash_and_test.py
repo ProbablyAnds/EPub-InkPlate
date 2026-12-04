@@ -476,7 +476,11 @@ class InterfaceHTTPConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
-def upload(endpoint, fixture, state_dir=None):
+class BrowserTransportFailure(Failure):
+    """A private fixture socket failed before an HTTP result was available."""
+
+
+def upload(endpoint, fixture, state_dir=None, observations=None):
     address, separator, code = endpoint.partition(",")
     require(separator and re.fullmatch(r"[0-9]{6}", code), "upload", "missing physical session challenge")
     host, port = address.rsplit(":", 1)
@@ -496,73 +500,150 @@ def upload(endpoint, fixture, state_dir=None):
         routes = lan_catalog.upload_routes(fixture, ip, state_dir)
     except (OSError, KeyError, ValueError):
         raise Failure("upload-route", "no configured interface reaches the directly attached reader subnet") from None
-    # The reader starts a fresh station session for upload. A successful incoming
-    # GET on the previous session doesn't establish the host's outgoing route.
-    failures = []
+    configured = getattr(fixture, "interfaces", None) or [nic for nic, _ in routes]
+    # Upload starts a new station session. Prefer the operator's interface order
+    # for outgoing requests, independent of which NIC last received a catalog GET.
+    routes = sorted(routes, key=lambda route: configured.index(route[0]))
+    if observations is None:
+        observations = []
+    deadline = time.monotonic() + 95  # The reader allows 110 seconds for its USB acknowledgement.
+    stage = ""
+    phase = ""
     conn = None
-    for interface, source in routes:
-        candidate = InterfaceHTTPConnection(str(ip), int(port), interface, source, timeout=5)
-        try:
-            candidate.request("GET", "/")
-            probe = candidate.getresponse()
-            landing = probe.read(65537)
-            if probe.status != 200 or len(landing) > 65536 or b"<title>Local book transfer</title>" not in landing:
-                failures.append("fixture-mismatch")
-                continue
-            conn = candidate
-            break
-        except TimeoutError:
-            failures.append("timeout")
-        except OSError as exc:
-            failures.append(f"socket-{exc.errno}" if isinstance(exc.errno, int) else "socket")
-        except http.client.HTTPException:
-            failures.append("http")
-        finally:
-            if conn is not candidate:
-                candidate.close()
-    if conn is None:
-        raise Failure("upload-route", "read-only fixture probe failed on configured LAN routes (" + ", ".join(failures) + ")")
-    configured = getattr(fixture, "interfaces", None) or [route[0] for route in routes]
-    route_index = configured.index(interface) + 1
-    stage = "pair"
-    def request(method, path, payload=None, headers=None):
-        conn.request(method, path, payload, headers or {})
-        res = conn.getresponse()
-        data = res.read(8193)
-        require(len(data) <= 8192, "upload", "unexpected API reply size")
-        return res.status, data
-    try:
-        conn.timeout = 30
-        if conn.sock:
-            conn.sock.settimeout(conn.timeout)
-        for method, path in (("GET", "/rr-a.epub"), ("POST", "/upload/rr-upload.epub"), ("GET","/status")):
-            status, _ = request(method,path)
-            require(status in (400,401,403,404,405), "upload", "unexpected access to an unpaired route")
-        status, data = request("POST","/pair",code,{"Origin":origin,"Content-Type":"text/plain"})
-        require(status == 200,"upload","pairing failed")
-        token = json.loads(data).get("token")
-        require(isinstance(token,str) and re.fullmatch("[0-9a-f]{32}",token), "upload","invalid pairing response")
-        headers={"Origin":origin,"Authorization":"Bearer "+token,"X-Request-ID":secrets.token_hex(16)}
-        stage = "intake"
-        status, data = request("POST","/intake",body,{**headers,"Content-Type":"application/epub+zip"})
-        require(status in (200,201),"upload","intake failed")
-        receipt = json.loads(data)
-        require(receipt.get("state")=="added" and receipt.get("digest")==checksum,"upload","publication receipt differs")
-        stage = "status"
-        for _ in range(2):
-            status, data = request("GET","/status",headers=headers)
-            saved=json.loads(data)
-            require(status==200 and saved.get("state")==receipt["state"] and saved.get("digest")==checksum,
-                    "upload","durable receipt differs")
-        return {"configured_index":route_index,"preflight_count":len(failures)+1,"state":"added","sha256":checksum}
-    except (OSError, http.client.HTTPException) as exc:
+
+    def transport_failure(exc):
         if isinstance(exc, TimeoutError):
             reason = "timeout"
         elif isinstance(exc, http.client.HTTPException):
             reason = type(exc).__name__
         else:
             reason = f"socket-{exc.errno}" if isinstance(exc.errno, int) else "socket"
-        raise Failure("upload", f"route {route_index} {stage} {reason}") from None
+        observations.append({"route": route_index, "stage": stage, "phase": phase, "error": reason})
+        return BrowserTransportFailure("upload", f"route {route_index} {stage} {phase} {reason}")
+
+    def limit_timeout(cap):
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "upload", f"route {route_index} {stage} fixture deadline")
+        conn.timeout = min(cap, remaining)
+        if conn.sock:
+            conn.sock.settimeout(conn.timeout)
+
+    def request(label, method, path, payload=None, headers=None, *, limit=8192, seconds=6):
+        nonlocal stage, phase
+        stage, phase = label, "send"
+        try:
+            limit_timeout(seconds)
+            conn.request(method, path, payload, headers or {})
+            phase = "response"
+            limit_timeout(seconds)
+            reply = conn.getresponse()
+            data = reply.read(limit + 1)
+        except (OSError, http.client.HTTPException) as exc:
+            raise transport_failure(exc) from None
+        observations.append({"route": route_index, "stage": stage, "status": reply.status})
+        require(len(data) <= limit, "upload", f"route {route_index} {stage} reply too large")
+        return reply.status, data
+
+    def qualify_route():
+        nonlocal stage, phase
+        status, landing = request("landing", "GET", "/", limit=65536, seconds=4)
+        if status != 200 or b"<title>Local book transfer</title>" not in landing:
+            return False
+        for label, method, path in (("unpaired-book", "GET", "/rr-a.epub"),
+                                     ("unpaired-upload", "POST", "/upload/rr-upload.epub"),
+                                     ("unpaired-status", "GET", "/status")):
+            status, _ = request(label, method, path, headers={"Origin": origin}, seconds=4)
+            allowed = (401, 403) if label == "unpaired-status" else (400, 401, 403, 404, 405)
+            require(status in allowed, "upload", f"route {route_index} {label} unexpected HTTP status")
+        # Production closes every HTTP response. Open the pairing socket before
+        # sending the one-use code so a failed connect can safely try another route.
+        stage, phase = "pair", "connect"
+        conn.close()
+        try:
+            limit_timeout(4)
+            conn.connect()
+        except (OSError, http.client.HTTPException) as exc:
+            raise transport_failure(exc) from None
+        observations.append({"route": route_index, "stage": stage, "phase": phase, "result": "ready"})
+        return True
+
+    preflights = 0
+    last_failure = "fixture mismatch"
+    for interface, source in routes * 2:
+        route_index = configured.index(interface) + 1
+        conn = InterfaceHTTPConnection(str(ip), int(port), interface, source, timeout=4)
+        preflights += 1
+        try:
+            if qualify_route():
+                break
+            last_failure = f"route {route_index} landing mismatch"
+        except BrowserTransportFailure as exc:
+            last_failure = exc.reason
+        except Exception:
+            conn.close()
+            raise
+        conn.close()
+    else:
+        raise Failure("upload-route", "private browser preflight failed: " + last_failure)
+
+    def fields(data):
+        try:
+            value = json.loads(data)
+        except ValueError:
+            value = None
+        require(isinstance(value, dict), "upload", f"route {route_index} {stage} invalid JSON response")
+        return value
+
+    try:
+        # The reader consumes the challenge on success. A lost pair response
+        # cannot safely be replayed on this or any other interface.
+        status, data = request("pair", "POST", "/pair", code, {"Origin": origin, "Content-Type": "text/plain"}, seconds=10)
+        require(status == 200, "upload", f"route {route_index} pairing rejected")
+        token = fields(data).get("token")
+        require(isinstance(token, str) and re.fullmatch("[0-9a-f]{32}", token), "upload", "invalid pairing response")
+        headers = {"Origin": origin, "Authorization": "Bearer " + token, "X-Request-ID": secrets.token_hex(16)}
+
+        def validate(data):
+            saved = fields(data)
+            require(saved.get("state") == "added" and saved.get("digest") == checksum,
+                    "upload", f"route {route_index} {stage} publication receipt differs")
+
+        def receipt(label, allow_missing=False):
+            for attempt in range(2):
+                try:
+                    status, data = request(label, "GET", "/status", headers=headers)
+                except BrowserTransportFailure:
+                    conn.close()
+                    if not attempt:
+                        continue
+                    raise
+                if allow_missing and status == 404:
+                    require(fields(data).get("error") == "No completed receipt.", "upload",
+                            f"route {route_index} {label} unrecognized missing receipt")
+                    return False
+                require(status == 200, "upload", f"route {route_index} {label} receipt unavailable")
+                validate(data)
+                return True
+
+        require(not receipt("initial-receipt", allow_missing=True), "upload", "request ID already has a receipt")
+        for attempt in range(2):
+            try:
+                status, data = request("intake", "POST", "/intake", body,
+                                       {**headers, "Content-Type": "application/epub+zip"}, seconds=22)
+            except BrowserTransportFailure:
+                conn.close()
+                if receipt("recover-receipt", allow_missing=True):
+                    break
+                if attempt:
+                    raise
+                # Only an authenticated missing receipt allows one identical resend.
+                continue
+            require(status in (200, 201), "upload", f"route {route_index} intake rejected")
+            validate(data)
+            break
+        receipt("verify-receipt")
+        receipt("repeat-receipt")
+        return {"configured_index": route_index, "preflight_count": preflights, "state": "added", "sha256": checksum}
     finally:
         conn.close()
 
@@ -903,7 +984,9 @@ def qualify_network(link, elf, args, station):
         link.wait("download-open")
         endpoint = link.wait("upload", status="READY")
         try:
-            link.report["browser_upload_route"] = upload(endpoint, fixture, args.lan_profile.parent if args.lan_profile else None)
+            link.report["browser_upload_route"] = upload(
+                endpoint, fixture, args.lan_profile.parent if args.lan_profile else None,
+                link.report.setdefault("browser_upload_checks", []))
             link.send("UPLOADED " + link.run + " " + link.report["browser_upload_route"]["sha256"])
         except Exception:
             # A negative acknowledgement ends the reader's wait, stops its HTTP

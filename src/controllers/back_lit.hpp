@@ -28,12 +28,13 @@
       uint8_t currentLevel = 20;
       int16_t pinchDistance;
 
-      void applyLevel(uint8_t level) {
+      bool applyLevel(uint8_t level) {
         #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
-          PanelFrontlight::request(level);
+          return PanelFrontlight::request(level);
         #else
           if (level) front_light.set_level(level);
           else front_light.disable();
+          return true;
         #endif
       }
 
@@ -77,7 +78,7 @@
         if (saved==1 && stored>=0 && stored<=MAX_LIT_LEVEL) litLevel=stored;
         if (litLevel > MAX_LIT_LEVEL) { litLevel = DEFAULT_LIT_LEVEL; }
         #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
-          PanelFrontlight::initialLevel(litLevel);
+          const bool verified = applyLevel(litLevel);
           currentLevel = litLevel;
           pinchDistance = litLevel * 4;
           if (!ReaderPaths::fixtureProfile)
@@ -85,14 +86,14 @@
                         priorRtc == UINT8_MAX ? -1 : int(priorRtc), unsigned(litLevel));
           // Do not replace an unreadable legacy byte with a fallback. A committed card setting
           // may correct a different, readable RTC value.
-          if (saved == 1 && stored == litLevel && priorRtc != litLevel && priorRtc != UINT8_MAX)
+          if (verified && saved == 1 && stored == litLevel && priorRtc != litLevel && priorRtc != UINT8_MAX)
             saveLitLevel(litLevel);
+          return verified;
         #else
           setLevel(litLevel);
           saveLitLevel(litLevel);
+          return true;
         #endif
-
-        return true;
       }
 
       void setLevel(uint8_t level) {
@@ -103,6 +104,9 @@
       }
 
       bool commitLevel() {
+        #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+          if (!applyLevel(currentLevel)) return false;
+        #endif
         int8_t saved=0, old=0;
         config.get(Config::Ident::FRONT_LIGHT_SAVED,&saved);
         config.get(Config::Ident::FRONT_LIGHT,&old);
@@ -124,9 +128,12 @@
 
         uint8_t litLevel = (val > MAX_LIT_LEVEL) ? MAX_LIT_LEVEL : val;
 
-        applyLevel(litLevel);
-        currentLevel=litLevel;
-        saveLitLevel(litLevel);
+        if (applyLevel(litLevel)) {
+          currentLevel=litLevel;
+          saveLitLevel(litLevel);
+        } else {
+          setLevel(currentLevel);
+        }
 
         LOG_D("Adjust: {}, litLevel: {}", value, litLevel);
       }

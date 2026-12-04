@@ -619,40 +619,48 @@ void Screen::update(bool noFull) {
     std::printf("RRTRACE display-panel %d,%d\n", mode, int(updateFailure));
     return;
   }
-  bool blocking = !partial || PanelFrontlight::needsWindow();
-  if (blocking && blockingUpdateObserver) blockingUpdateObserver(true);
+  bool blocking = false;
+  auto blockInput = [&] {
+    if (!blocking) {
+      blocking = true;
+      if (blockingUpdateObserver) blockingUpdateObserver(true);
+    }
+  };
+  // Preserve queued-input suppression during long refreshes at high brightness.
+  if (!partial || PanelFrontlight::selected > 32) blockInput();
+  auto verifyLamp = [&] {
+    if (PanelFrontlight::matchesSelected()) return true;
+    blockInput();
+    return PanelFrontlight::writeSelected();
+  };
   ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, -1);
-  bool ready = PanelFrontlight::prepare();
-  updateFailure = ready ? UpdateFailure::None : UpdateFailure::LampGuard;
+  bool ready = verifyLamp();
+  updateFailure = ready ? UpdateFailure::None : UpdateFailure::LampBefore;
   if (ready) {
-    ready = OriginalPanelPower::start([&] {
-      if (!blocking) {
-        blocking = true;
-        if (blockingUpdateObserver) blockingUpdateObserver(true);
-      }
-    });
+    ready = OriginalPanelPower::start(blockInput);
     if (!ready) updateFailure = UpdateFailure::PowerGood;
+  }
+  if (ready) {
+    if (partial) e_ink.partial_update(*frameBuffer1Bit);
+    else if (mono) e_ink.update(*frameBuffer1Bit);
+    else e_ink.update(*frameBuffer3Bit);
+    OriginalPanelPower::finished();
+    ready = verifyLamp();
+    if (!ready) updateFailure = UpdateFailure::LampAfter;
   }
   if (!ready) {
     panelBaseline = false;
     partialCount = 0;
   } else if (partial) {
-    e_ink.partial_update(*frameBuffer1Bit);
-    OriginalPanelPower::finished();
     if (partialCount > 0) --partialCount;
     ++partialUpdates;
   } else {
-    if (mono) e_ink.update(*frameBuffer1Bit);
-    else e_ink.update(*frameBuffer3Bit);
-    OriginalPanelPower::finished();
     panelBaseline = mono;
     partialCount = PARTIAL_COUNT_ALLOWED;
     ++fullUpdates;
   }
+  lastWaveCompleted = ready;
   if (blocking && blockingUpdateObserver) blockingUpdateObserver(false);
-  const bool lampRestored = PanelFrontlight::restore();
-  if (ready && !lampRestored) updateFailure = UpdateFailure::LampRestore;
-  lastWaveCompleted = ready && lampRestored;
   if (!lastWaveCompleted) std::printf("RRTRACE display-panel %d,%d\n", mode, int(updateFailure));
   ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, lastWaveCompleted ? (esp_timer_get_time() - start) / 1000 : -2);
 }

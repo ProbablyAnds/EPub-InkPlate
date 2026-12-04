@@ -1,0 +1,45 @@
+--- eink.cpp
++++ eink.cpp
+@@ -76,9 +76,7 @@
+ void EInk::turn_off() {
+   if (get_panel_state() == PanelState::OFF) { return; }
+ 
+-  #if !INKPLATE_6PLUS
+-    vcom_clear();
+-  #endif
++  vcom_clear();
+ 
+   oe_clear();
+   gmod_clear();
+@@ -123,14 +121,12 @@
+ 
+   ESP::delay(5);
+ 
+-  // Enable all rails
+-  pwrmgr_device->cmd_write(0x01, 0b00100000);
+-
+-  // Modify power up sequence
+-  pwrmgr_device->cmd_write(0x09, 0b11100100);
+-
+-  // Modify power down sequence (VEE and VNEG are swapped)
+-  pwrmgr_device->cmd_write(0x0B, 0b00011011);
++  // Set the original 6PLUS panel logic supply before starting its HV rails.
++  // A byte is required: the (register, int) overload sends only the address.
++  if (!pwrmgr_device->cmd_write(0x01, uint8_t{0x20})) return false;
++  vTaskDelay(pdMS_TO_TICKS(100));
++  if (!pwrmgr_device->cmd_write(0x09, uint8_t{0xe4}) ||
++      !pwrmgr_device->cmd_write(0x0b, uint8_t{0x1b})) return false;
+ 
+   pins_as_outputs();
+ 
+@@ -159,9 +155,7 @@
+     return false;
+   }
+ 
+-  #if !INKPLATE_6PLUS
+-    vcom_set();
+-  #endif
++  vcom_set();
+ 
+   oe_set();
+ 

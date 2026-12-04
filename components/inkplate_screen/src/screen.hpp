@@ -63,7 +63,7 @@ class Screen : NonCopyable {
     }
 
     #if INKPLATE_6PLUS
-    enum class UpdateFailure : uint8_t { None, NoBuffer, LampGuard, PowerGood, LampRestore };
+    enum class UpdateFailure : uint8_t { None, NoBuffer, LampBefore, PowerGood, LampAfter };
     auto update(bool noFull = false) -> void;
     bool lastUpdateSucceeded() const { return lastWaveCompleted; }
     UpdateFailure lastUpdateFailure() const { return updateFailure; }

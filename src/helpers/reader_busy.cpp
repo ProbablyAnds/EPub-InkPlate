@@ -6,7 +6,6 @@
 #if INKPLATE_6PLUS
 #include "controllers/original_touch.hpp"
 #include "helpers/reader_selftest.hpp"
-#include "panel_frontlight.hpp"
 #endif
 
 namespace ReaderBusy {
@@ -76,12 +75,7 @@ uint32_t presentations() { return painted.load(); }
 
 void begin(Action operation) {
   const bool outer = enter(operation);
-  if (touchHolds++ == 0) {
-    sourceBarrier(true);
-#if INKPLATE_6PLUS
-    PanelFrontlight::beginGroup();
-#endif
-  }
+  if (touchHolds++ == 0) sourceBarrier(true);
   if (outer && operation != Action::Waveform && paintNotice()) {
     ++painted;
 #if INKPLATE_6PLUS
@@ -92,12 +86,7 @@ void begin(Action operation) {
 
 void end() {
   if (!touchHolds) return;
-  if (--touchHolds == 0) {
-#if INKPLATE_6PLUS
-    PanelFrontlight::endGroup();
-#endif
-    sourceBarrier(false);
-  }
+  if (--touchHolds == 0) sourceBarrier(false);
   leave();
 }
 

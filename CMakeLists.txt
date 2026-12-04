@@ -121,3 +121,27 @@ add_compile_definitions(
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(EPub-InkPlate)
+
+if(DEVICE STREQUAL "INKPLATE_6PLUS")
+    # Build the original-board power sequence against the pinned vendor source.
+    # Other boards continue to compile the upstream driver directly.
+    idf_component_get_property(inkplate_driver ESP-IDF-InkPlate COMPONENT_LIB)
+    idf_component_get_property(inkplate_dir ESP-IDF-InkPlate COMPONENT_DIR)
+    set(power_source "${inkplate_dir}/src/drivers/eink.cpp")
+    set(power_patch "${CMAKE_CURRENT_SOURCE_DIR}/patches/original-6plus-power.patch")
+    set(power_copy "${CMAKE_CURRENT_BINARY_DIR}/original-6plus/eink.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${power_source}" "${power_patch}")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/original-6plus")
+    find_program(PATCH_EXECUTABLE patch REQUIRED)
+    execute_process(COMMAND "${PATCH_EXECUTABLE}" -s -f -F 0 -o "${power_copy}" "${power_source}" "${power_patch}"
+                    RESULT_VARIABLE patch_status)
+    if(NOT patch_status EQUAL 0)
+        message(FATAL_ERROR "Could not apply the original 6PLUS power sequence to the pinned driver")
+    endif()
+    get_target_property(driver_sources ${inkplate_driver} SOURCES)
+    if(NOT power_source IN_LIST driver_sources)
+        message(FATAL_ERROR "Original 6PLUS panel driver was not found in the vendor component")
+    endif()
+    list(REMOVE_ITEM driver_sources "${power_source}")
+    set_property(TARGET ${inkplate_driver} PROPERTY SOURCES "${driver_sources};${power_copy}")
+endif()

@@ -63,7 +63,7 @@ bool start(BlockInput blockInput) {
   const bool observed = first.read();
   bool recovered = false;
   if (observed && first.pg == 0 && !first.hot() &&
-      e_ink.get_panel_state() == EInk::PanelState::OFF && PanelFrontlight::reduce() && PanelFrontlight::prepare()) {
+      e_ink.get_panel_state() == EInk::PanelState::OFF && PanelFrontlight::matchesSelected()) {
     // The interrupt latches record past events. A persistent fault reasserts after a read (8.3.9).
     // Confirm it is clear at rest and confirm power-good again with the rails actually enabled.
     vTaskDelay(1); // Longer than the PMIC's 32 µs fault reassertion interval.

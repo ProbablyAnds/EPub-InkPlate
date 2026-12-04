@@ -3,6 +3,7 @@
 #include <deque>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 
 // Each sample is one status read from the PMIC. A negative byte pair or PG
 // models an I2C read failure. The scripted rails state catches a supposed
@@ -14,6 +15,7 @@ struct Scenario {
   std::deque<Sample> samples;
   bool accepted;
   unsigned shutdowns;
+  bool lampMatches{true};
 };
 
 static Scenario *script;
@@ -21,6 +23,15 @@ static bool locked, readingInterrupts;
 static unsigned starts, stops, inputBlocks;
 static int64_t nowUs, lastStartUs, lastInterruptsUs;
 EInk e_ink;
+IOExpander io_expander_int;
+FrontLight front_light;
+
+struct Lamp {
+  bool enabled{}, vendorEnabled{}, readFault{};
+  uint8_t raw{63};
+  unsigned droppedWrites{}, enableRepairs{}, disableRepairs{};
+  std::vector<unsigned> writes;
+} lamp;
 
 static void require(bool ok, const char *message) {
   if (!ok) throw std::runtime_error(message);
@@ -30,8 +41,51 @@ int64_t esp_timer_get_time() { return nowUs; }
 void vTaskDelay(int64_t ticks) { nowUs += ticks * 1000; }
 void Wire::enter() { require(!locked,"unbalanced bus lock"); locked = true; }
 void Wire::leave() { require(locked,"unlock without bus lock"); locked = false; }
-bool PanelFrontlight::reduce() { return true; }
-bool PanelFrontlight::prepare() { return true; }
+int i2c_master_get_bus_handle(int index,i2c_master_bus_handle_t *bus) {
+  static int handle;
+  require(locked && index==I2C_NUM_1,"incorrect lamp bus");
+  *bus=&handle;
+  return ESP_OK;
+}
+int i2c_master_bus_add_device(i2c_master_bus_handle_t bus,const i2c_device_config_t *cfg,i2c_master_dev_handle_t *dev) {
+  static constexpr uint8_t mcp=0x20, dac=0x2e;
+  require(locked && bus && (cfg->device_address==mcp || cfg->device_address==dac),"incorrect lamp address");
+  *dev=cfg->device_address==mcp ? &mcp : &dac;
+  return ESP_OK;
+}
+int i2c_master_transmit_receive(i2c_master_dev_handle_t dev,const uint8_t *reg,size_t tx,uint8_t *out,size_t rx,int) {
+  require(locked && tx==1 && rx==1,"invalid lamp read");
+  if (lamp.readFault) return -1;
+  if (*dev==0x20 && *reg==0x13) *out=lamp.enabled ? 8 : 0;
+  else if (*dev==0x2e && *reg==0) {
+    require(lamp.enabled,"read disabled DAC");
+    *out=lamp.raw;
+  } else throw std::runtime_error("unexpected lamp register");
+  return ESP_OK;
+}
+void IOExpander::digital_write(Pin pin,SignalLevel state) {
+  require(locked && pin==Pin::IOPIN_11,"incorrect lamp repair");
+  lamp.enabled=state==SignalLevel::HIGH;
+  if (lamp.enabled) ++lamp.enableRepairs; else ++lamp.disableRepairs;
+}
+void FrontLight::set_level(uint8_t level) {
+  require(!locked && level && level<=63,"invalid vendor lamp request");
+  lamp.writes.push_back(level);
+  if (!lamp.vendorEnabled) lamp.enabled=lamp.vendorEnabled=true;
+  if (lamp.droppedWrites) --lamp.droppedWrites; else lamp.raw=63-level;
+}
+void FrontLight::disable() {
+  require(!locked,"lamp disable while bus locked");
+  lamp.writes.push_back(0);
+  if (lamp.vendorEnabled) lamp.enabled=lamp.vendorEnabled=false;
+}
+
+static void selectPhysical(unsigned level) {
+  lamp=Lamp{};
+  lamp.enabled=lamp.vendorEnabled=level!=0;
+  lamp.raw=63-level;
+  PanelFrontlight::selected=level;
+}
 
 bool EInk::turn_on() {
   require(locked && !script->powerGood.empty(),"unexpected panel startup");
@@ -81,6 +135,8 @@ static void exercise(Scenario &test) {
   starts = stops = inputBlocks = 0;
   locked = readingInterrupts = false;
   e_ink.state = EInk::PanelState::OFF;
+  selectPhysical(55);
+  if (!test.lampMatches) lamp.raw=9;
   OriginalPanelPower::lastShutdownUs = 0;
   const unsigned expectedBlocks = test.powerGood.front() ? 0 : 1;
   const bool readyForWaveform = OriginalPanelPower::start([] { ++inputBlocks; });
@@ -89,6 +145,47 @@ static void exercise(Scenario &test) {
   require(test.powerGood.empty() && test.samples.empty(),"required hardware confirmation was skipped");
   require(!locked && !readingInterrupts && stops == test.shutdowns && inputBlocks == expectedBlocks,
           "incorrect cleanup or input barrier");
+  require(lamp.writes.empty() && !lamp.enableRepairs && !lamp.disableRepairs,"PMIC recovery rewrote the selected lamp");
+}
+
+static void testLamp() {
+  auto check=[](bool ok,const char *name) { require(ok,name);std::cout<<"PASS "<<name<<'\n'; };
+  for (const unsigned selected : {0,1,32,46,55,63}) {
+    selectPhysical(selected);
+    const auto before=nowUs;
+    check(PanelFrontlight::request(selected) && PanelFrontlight::matchesSelected() && lamp.writes.empty() &&
+          !lamp.enableRepairs && !lamp.disableRepairs && nowUs==before,"matching selection verifies without a lamp write or delay");
+  }
+  selectPhysical(55);
+  check(PanelFrontlight::request(46) && lamp.enabled && lamp.raw==17 && lamp.writes==std::vector<unsigned>{46},
+        "user preview applies the exact new wiper directly");
+  check(PanelFrontlight::request(64)==false && PanelFrontlight::selected==46 && lamp.writes.size()==1,
+        "invalid input preserves the previous selection");
+  selectPhysical(46);
+  lamp.droppedWrites=1;
+  check(PanelFrontlight::request(63) && lamp.writes==std::vector<unsigned>{63,63} && lamp.raw==0,
+        "failed preview write retries only the selected level");
+  selectPhysical(55);
+  lamp.enabled=false;
+  check(PanelFrontlight::request(55) && lamp.enabled && lamp.enableRepairs==1 && lamp.writes==std::vector<unsigned>{55,55},
+        "stale enabled cache repairs the actual pin at the exact selected level");
+  selectPhysical(0);
+  lamp.enabled=true;
+  check(PanelFrontlight::request(0) && !lamp.enabled && lamp.disableRepairs==1 && !lamp.enableRepairs &&
+        lamp.writes==std::vector<unsigned>{0,0},"stale disabled cache repairs the pin without enabling the lamp");
+  selectPhysical(63);
+  lamp.readFault=true;
+  check(!PanelFrontlight::request(63) && lamp.writes==std::vector<unsigned>{63,63},
+        "persistent read failure cannot confirm a physically unchanged bright lamp");
+  lamp.readFault=false;
+  check(PanelFrontlight::request(63) && lamp.writes.size()==2,"recovered readback needs no further lamp write");
+  selectPhysical(32);
+  lamp.droppedWrites=2;
+  check(!PanelFrontlight::request(55) && lamp.raw==31 && lamp.writes==std::vector<unsigned>{55,55},
+        "unapplied new setting fails verification after one retry");
+  selectPhysical(46);
+  check(PanelFrontlight::request(0) && !lamp.enabled && lamp.writes==std::vector<unsigned>{0},
+        "explicit off request disables the selected lamp");
 }
 
 int main() {
@@ -112,6 +209,7 @@ int main() {
     {"standby interrupt bus read fails",{false},{vcom,{false,0,-1}},false,0},
     {"active PG bus read fails",{false,true},{vcom,clear,{true,-1,0}},false,1},
     {"active interrupt bus read fails",{false,true},{vcom,clear,{true,0xfa,-1}},false,1},
+    {"lamp no longer matches after PMIC fault",{false},{vcom},false,0,false},
   };
   for (auto &test : cases) {
     try { exercise(test); }
@@ -121,4 +219,5 @@ int main() {
     }
     std::cout << "PASS " << test.name << '\n';
   }
+  testLamp();
 }

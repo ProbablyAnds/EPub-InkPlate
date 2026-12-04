@@ -1,0 +1,155 @@
+{
+  "report_directory": "reports/ui-v1-frontlight in the outer workspace",
+  "trials": [
+    {
+      "report": "device/623a0d64a37e788fdd5352f4.json",
+      "sha256": "0c50cc21ef1a9d5ea51b25bc634325b98e55b80a1e85a684ce04bafbdbca9772",
+      "build": "3.1.2-rrui-I6P-20261204-0708Z",
+      "scope": "complete controls, feedback and ten reconnects",
+      "status": "FAIL",
+      "owner_restored": true,
+      "cleanup": "PASS",
+      "first_failure": "download-resume",
+      "passage": {
+        "download-save": "1,0,90074b8b",
+        "download-resume": "1,0,fd78ab3b"
+      },
+      "wifi_reconnects": 10
+    },
+    {
+      "report": "device/6af6980fa3125a2e011362c0.json",
+      "sha256": "a8dcf51cd88618053b929d3f27d389e47da72b1cd3946fb0e009b877ed69e90e",
+      "build": "3.1.2-rrui-I6P-20261204-0708Z",
+      "scope": "repeat of complete controls, feedback and ten reconnects",
+      "status": "FAIL",
+      "owner_restored": true,
+      "cleanup": "PASS",
+      "first_failure": "download-resume",
+      "passage": {
+        "download-save": "1,0,90074b8b",
+        "download-resume": "1,0,fd78ab3b"
+      },
+      "wifi_reconnects": 10
+    },
+    {
+      "report": "passage-device/f70b7c36b4aadbd9d1ba4286.json",
+      "sha256": "2ee56334298c5794f3688ae1da8dd4e9c7796c38007431ff60a87a1efafdd203",
+      "build": "3.1.2-passage-I6P-20261204-0755Z",
+      "scope": "diagnostic framebuffer build, feedback at 55",
+      "status": "FAIL",
+      "owner_restored": true,
+      "cleanup": "PASS",
+      "first_failure": "menu-light-gray-back",
+      "lamp": {
+        "selection": 55,
+        "lowest_valid": 55,
+        "highest_valid": 55,
+        "valid_reads": 447,
+        "disabled_reads": 0,
+        "invalid_reads": 1,
+        "longest_interval_us": 31719
+      }
+    },
+    {
+      "report": "passage-device/c5f7fd7137f41a7db68b48fe.json",
+      "sha256": "2a91803140aceea59ab797638622ecc2f809a817ffda86dd3a6be7e89f239299",
+      "build": "3.1.2-passage-I6P-20261204-0755Z",
+      "scope": "diagnostic framebuffer build, external owner reset",
+      "status": "FAIL",
+      "owner_restored": true,
+      "cleanup": "PASS",
+      "first_failure": "i2c-after-display",
+      "display_setup_ack": {
+        "attempts": 8,
+        "elapsed_ms": 696,
+        "mcp_status": [
+          261
+        ],
+        "rtc_status": [
+          0
+        ]
+      }
+    },
+    {
+      "report": "passage-device/a65b469b0295860627093d79.json",
+      "sha256": "72f2a591ec440c4d425ede35e8afab4386bf34f25ac9d568826c40ec050a49c0",
+      "build": "3.1.2-passage-I6P-20261204-0755Z",
+      "scope": "diagnostic acquisition, twelve extra return visits to Chapter Two",
+      "status": "PASS",
+      "owner_restored": true,
+      "cleanup": "PASS",
+      "passage": {
+        "download-save": "1,0,fd78ab3b",
+        "download-resume": "1,0,fd78ab3b"
+      },
+      "successive_chapter_two_repaints": [
+        "fd78ab3b",
+        "fd78ab3b",
+        "fd78ab3b",
+        "fd78ab3b",
+        "fd78ab3b",
+        "fd78ab3b",
+        "fd78ab3b",
+        "fd78ab3b",
+        "fd78ab3b",
+        "fd78ab3b",
+        "fd78ab3b",
+        "fd78ab3b"
+      ]
+    },
+    {
+      "report": "device/6237a067acc6106245b7a275.json",
+      "sha256": "3e5a2446d1debbadd7833c5d723552ac9a4ab51512bdaa652722ecf998d7acc5",
+      "build": "3.1.2-rrui-I6P-20261204-0810Z",
+      "scope": "capture-enabled complete suite, feedback at 63",
+      "status": "FAIL",
+      "owner_restored": true,
+      "cleanup": "PASS",
+      "first_failure": "menu-light-mono-drawer",
+      "lamp": {
+        "selection": 63,
+        "lowest_valid": 63,
+        "highest_valid": 63,
+        "valid_reads": 68,
+        "disabled_reads": 0,
+        "invalid_reads": 1,
+        "longest_interval_us": 43518
+      }
+    },
+    {
+      "report": "device/2f47ae1d9bbac45a23685c74.json",
+      "sha256": "292ec8b9d740791a53b811df3d52f8d119f6c93bde7b719738eb2613135b1476",
+      "build": "3.1.2-rrui-I6P-20261204-0810Z",
+      "scope": "acquisition with ten reconnects, after two-book setup",
+      "status": "PASS",
+      "owner_restored": true,
+      "cleanup": "PASS",
+      "passage": {
+        "download-save": "1,0,fd78ab3b",
+        "download-resume": "1,0,fd78ab3b"
+      },
+      "wifi_reconnects": 10,
+      "captured_body_sha256": {
+        "download-source": "7349c4843a867e6aac8e8b84cc0975c5139958708a9085dd1d35ca6428b11d25",
+        "download-restored": "7349c4843a867e6aac8e8b84cc0975c5139958708a9085dd1d35ca6428b11d25"
+      }
+    },
+    {
+      "report": "device/9edc3c40d8564f9788c300ad.json",
+      "sha256": "58b667798286637f58642d5d2789981e317439a7c95ef0596a47f23aad8bbc42",
+      "build": "3.1.2-rrui-I6P-20261204-0810Z",
+      "scope": "ordinary touch, storage, sleep and acquisition",
+      "status": "PASS",
+      "owner_restored": true,
+      "cleanup": "PASS",
+      "passage": {
+        "download-save": "1,0,fd78ab3b",
+        "download-resume": "1,0,fd78ab3b"
+      },
+      "captured_body_sha256": {
+        "download-source": "7349c4843a867e6aac8e8b84cc0975c5139958708a9085dd1d35ca6428b11d25",
+        "download-restored": "7349c4843a867e6aac8e8b84cc0975c5139958708a9085dd1d35ca6428b11d25"
+      }
+    }
+  ]
+}

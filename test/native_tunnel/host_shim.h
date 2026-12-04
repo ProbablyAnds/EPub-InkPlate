@@ -17,7 +17,8 @@
 #include <cjson/cJSON.h>
 
 typedef int esp_err_t;
-enum { ESP_OK, ESP_FAIL, ESP_ERR_NVS_NOT_FOUND, ESP_ERR_INVALID_VERSION, NVS_READONLY, NVS_READWRITE };
+enum { ESP_OK, ESP_FAIL, ESP_ERR_NVS_NOT_FOUND, ESP_ERR_INVALID_VERSION, ESP_ERR_INVALID_STATE,
+       NVS_READONLY, NVS_READWRITE };
 #include "microlink.h"
 #include "rr_microlink.h"
 struct netif { char name[2]; uint8_t num; };

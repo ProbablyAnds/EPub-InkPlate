@@ -19,12 +19,6 @@
 #include <cstring>
 
 namespace {
-bool refreshBook(std::string &name) {
-  if (booksDir.findByFilename(name.c_str()) >= 0)
-    return true;
-  int16_t index = -1;
-  return booksDir.refresh(name.data(), index) && booksDir.findByFilename(name.c_str()) >= 0;
-}
 void wipe(std::string &s) {
   std::fill(s.begin(), s.end(), 0);
   s.clear();
@@ -118,6 +112,8 @@ void CatalogController::verify(bool save) {
       return message("Verified, but the profile could not be saved.", View::PROFILE);
     profile = Catalog::selectedProfile();
   }
+  sections.reset();
+  quickSession = automaticDetail = false;
   verified = true;
   verifiedAccess = accessible;
   current = {base};
@@ -125,7 +121,8 @@ void CatalogController::verify(bool save) {
   feed = std::move(result);
   show(View::VERIFY);
 }
-void CatalogController::browse(Location next, bool back, bool reconnect) {
+void CatalogController::browse(Location next, bool back, bool reconnect, bool quick) {
+  automaticDetail = false;
   if (back && !history.empty() && next.url == history.back().url && next.offset == history.back().offset &&
       parentCached) {
     history.pop_back();
@@ -137,6 +134,7 @@ void CatalogController::browse(Location next, bool back, bool reconnect) {
   if (back && !wifi.connected() && !reconnect) {
     retryLocation = std::move(next);
     retryBack = true;
+    retryQuick = false;
     return message("Wi-Fi is off. Retry to load the parent page.", view, Action::Reload);
   }
   if (next.url.empty())
@@ -150,13 +148,50 @@ void CatalogController::browse(Location next, bool back, bool reconnect) {
     if (history.size() >= 12)
       return message("Navigation limit reached. Go back first.", view);
   }
+  const auto requestedPage = next;
   Opds::Feed result;
-  auto error = run("Loading catalog", [&](Opds::Transfer &get, const Opds::Cancel &) {
-    return Opds::fetchFeed(get, next.url, next.offset, result);
+  std::optional<Opds::Feed> rootSections;
+  bool singleEdition = false;
+  auto error = run("Opening bookshelf", [&](Opds::Transfer &get, const Opds::Cancel &cancel) -> const char * {
+    std::vector<std::string> visited;
+    for (;;) {
+      if (cancel()) return "Catalog loading cancelled.";
+      if (auto why = Opds::fetchFeed(get, next.url, next.offset, result)) return why;
+      if (!quick || back || next.search || next.offset != 0 || visited.size() >= 6 || next.route.size() >= 13)
+        return nullptr;
+      visited.push_back(next.url);
+      const bool atRoot = next.url == source() && next.route.empty();
+      const auto action = Opds::quickLink(result, atRoot);
+      if (action == Opds::Follow::None) return nullptr;
+      if (action == Opds::Follow::OnlyEdition) {
+        singleEdition = true;
+        ReaderSelfTest::onlineUx("auto","sole-edition");
+        return nullptr;
+      }
+      const bool all = action == Opds::Follow::Libraries;
+      const auto &target = all ? result.librariesLink : result.rows.front().navigation;
+      if (std::find(visited.begin(),visited.end(),target) != visited.end()) return nullptr;
+      if (std::any_of(history.begin(),history.end(),[&](const Location &p) { return p.url == target; })) return nullptr;
+      if (all) {
+        Opds::Entry libraries;
+        libraries.id = "allLibraries";
+        next.route.insert(next.route.end(),result.librariesOffset / Opds::PAGE_SIZE,"L");
+        next.route.push_back(CatalogQueue::folderStep(libraries));
+      } else {
+        next.route.push_back(CatalogQueue::folderStep(result.rows.front()));
+      }
+      next.url = target;
+      next.offset = 0;
+      if (all) rootSections = std::move(result);
+      result = {};
+      ReaderSelfTest::onlineUx("auto",all ? "catalog-libraries" : "sole-folder");
+    }
   });
+  if (rootSections) sections = std::move(rootSections);
   if (error) {
-    retryLocation = std::move(next);
+    retryLocation = requestedPage;
     retryBack = back;
+    retryQuick = quick;
     return message(error, view, Action::Reload);
   }
   if (back) {
@@ -177,6 +212,7 @@ void CatalogController::browse(Location next, bool back, bool reconnect) {
   feed = std::move(result);
   verified = true;
   verifiedAccess = !feed.rows.empty();
+  if (singleEdition) return openEntry(0, true);
   show(View::FEED);
 }
 void CatalogController::search() {
@@ -233,7 +269,7 @@ void CatalogController::download(bool checkEdition, bool refreshEntry) {
                              ReaderSelfTest::nativeResourceSample("validate");
 #endif
                          }, &savedChecksum);
-                   });
+                   }, true, checkEdition ? Catalog::Phase::Checking : Catalog::Phase::RequestingBook);
   if (CardWriter::powerPaused())
     return message("Battery critically low. Transfer interrupted.", View::DETAIL);
   if (error && !checkEdition) {
@@ -259,7 +295,7 @@ void CatalogController::download(bool checkEdition, bool refreshEntry) {
     return message(error, View::DETAIL, checkEdition ? Action::Check : Action::Download);
   }
   duplicate |= existing && checkEdition && saved == sessionKey;
-  lastIndexed = refreshBook(saved);
+  lastIndexed = indexDownloaded(saved);
 #if RR_HAS_MICROLINK
   if (!demo && profile.native && ReaderPaths::fixtureProfile)
     ReaderSelfTest::nativeResourceSample("index");
@@ -315,8 +351,8 @@ void CatalogController::resume(bool single) {
           if (auto err = CatalogQueue::resolve(get, cancel, source(), identity(), item, entry))
             return err;
           return Opds::importBook(storage, get, identity(), entry, filename, cancel, {}, false, &duplicate,
-                                  true);
-        });
+                                  true, [] { Catalog::phase(Catalog::Phase::Checking); });
+        }, true, Catalog::Phase::RequestingBook);
     if (CardWriter::powerPaused())
       return message("Battery critically low. Transfer interrupted.", View::QUEUE);
     if (error && Opds::findByIdentity(storage, item.publication, filename, sum, &duplicate))
@@ -324,7 +360,7 @@ void CatalogController::resume(bool single) {
     item.state =
         error ? (strstr(error, "cancel") || strstr(error, "interrupted") ? CatalogQueue::State::Interrupted
                                                                          : CatalogQueue::State::Failed)
-        : !refreshBook(filename) ? CatalogQueue::State::IndexPending
+        : !indexDownloaded(filename) ? CatalogQueue::State::IndexPending
         : duplicate              ? CatalogQueue::State::Duplicate
                                  : CatalogQueue::State::Added;
     if (!queue.save(ReaderPaths::root()))
@@ -366,6 +402,11 @@ void CatalogController::back() {
   case View::PRIVATE:
     return show(privateBack);
   case View::DETAIL:
+    if (automaticDetail) {
+      automaticDetail = false;
+      if (!history.empty()) return browse(history.back(),true);
+      if (sections) return press(Action::Sections);
+    }
   case View::SAVED:
     return show(View::FEED);
   case View::QUEUE:
@@ -381,6 +422,7 @@ void CatalogController::back() {
   case View::FEED:
     if (!history.empty())
       return browse(history.back(), true);
+    if (quickSession) return appController.setController(AppController::Ctrl::DIR);
     return show(View::HOME);
   default:
     return show(View::HOME);
@@ -396,7 +438,7 @@ void CatalogController::press(Action a, int i) {
     return press(retry);
   }
   case Action::Reload:
-    return browse(retryLocation, retryBack, true);
+    return browse(retryLocation, retryBack, true, retryQuick);
   case Action::SetClock:
     retainForClock = true;
     devicePages.openClockFromCatalog();
@@ -481,9 +523,9 @@ void CatalogController::press(Action a, int i) {
   case Action::EditAddress:
     return edit(Field::Address);
   case Action::USB: {
-    ReaderBusy::Scope work(ReaderBusy::Action::Network);
+    ReaderBusy::Modal work(ReaderBusy::Action::Network);
     MsgViewer::show(MsgViewer::MsgType::INFO, false, true, "Receive via USB",
-                    "Changes are in progress, please wait.\nWaiting for the private profile from the trusted computer.");
+                    "Send the private catalog profile from your trusted computer over USB.");
     eventMgr.setStayOn(true);
     auto err = Catalog::receiveHomeProfile(draft);
     eventMgr.setStayOn(false);
@@ -520,11 +562,23 @@ void CatalogController::press(Action a, int i) {
       draft = profile;
       return show(View::PROFILE);
     }
-    if (view == View::HOME && !verified && !demo) {
-      entryView = view;
-      return verify(false);
+    if (view == View::HOME && !demo) {
+      if (quickSession && !current.url.empty()) return show(View::FEED);
+      quickSession = true;
+      return browse({source()},false,false,true);
     }
     return browse({source()});
+  case Action::Options:
+    queue.load(ReaderPaths::root());
+    return show(View::HOME);
+  case Action::Sections:
+    if (!sections) return show(View::HOME);
+    parentFeed = {};
+    history.clear();
+    parentCached = automaticDetail = false;
+    current = {source()};
+    feed = *sections;
+    return show(View::FEED);
   case Action::Private:
     privateBack = view;
     if (view != View::PROFILE)
@@ -657,16 +711,9 @@ void CatalogController::press(Action a, int i) {
     if (e.acquisition.empty() && !e.navigation.empty()) {
       auto route = current.route;
       route.push_back(CatalogQueue::folderStep(e));
-      return browse({e.navigation, 0, std::move(route), current.search});
+      return browse({e.navigation, 0, std::move(route), current.search}, false, false, quickSession);
     }
-    std::string sum;
-    std::optional<ReaderBusy::Scope> checking;
-    existing = !e.id.empty() && Opds::findPublication(Catalog::storage(), identity(), e.id, saved, sum, nullptr, {}, [&] {
-      if (!checking) checking.emplace(ReaderBusy::Action::Storage);
-    });
-    sessionKey = existing ? saved : "";
-    savedChecksum = std::move(sum);
-    return show(View::DETAIL);
+    return openEntry(i);
   }
   case Action::Next: {
     auto route = current.route;
@@ -716,7 +763,7 @@ void CatalogController::press(Action a, int i) {
       ReaderBusy::Scope work(ReaderBusy::Action::Index);
       if (savedChecksum.empty() || Opds::fileDigest(Catalog::storage().books + "/" + saved) != savedChecksum)
         return message("Local edition changed. Check the card.", view);
-      lastIndexed = refreshBook(saved);
+      lastIndexed = indexDownloaded(saved);
       receiptText = lastIndexed ? "Available in Library" : "Saved / index pending";
       return draw();
     }
@@ -743,7 +790,7 @@ void CatalogController::press(Action a, int i) {
   case Action::Confirm:
     switch (confirmation) {
     case Action::EndServer: {
-      ReaderBusy::Scope work(ReaderBusy::Action::Network);
+      ReaderBusy::Scope work(ReaderBusy::Action::StopUpload);
       if (!stopTunnel())
         return message(stoppingNotice, View::RECEIVE);
       stopWebServer();
@@ -772,6 +819,8 @@ void CatalogController::press(Action a, int i) {
       draft = profile;
       verified = verifiedAccess = false;
       history.clear();
+      sections.reset();
+      quickSession = automaticDetail = false;
       feed = {};
       current = {};
       return show(View::SETTINGS);
@@ -800,6 +849,11 @@ void CatalogController::press(Action a, int i) {
     }
   case Action::Fixture:
     if (!demoUrl.empty()) {
+      sections.reset();
+      parentFeed = {};
+      parentCached = quickSession = automaticDetail = false;
+      history.clear();
+      current = {};
       demo = true;
       return browse({demoUrl});
     }
@@ -870,6 +924,13 @@ void CatalogController::inputEvent(const EventMgr::Event &e) {
   int x = ReaderShell::designX(e.x), y = ReaderShell::designY(e.y);
   for (auto h : hits)
     if (x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h) {
+      const char *action = h.action == Action::Book ? (feed.shelf == Opds::Shelf::Libraries ? "library" :
+        feed.shelf == Opds::Shelf::Series ? "edition" : "book") :
+        h.action == Action::Back ? "back" : h.action == Action::Download ? "download" :
+        h.action == Action::Next || h.action == Action::Previous ? "page" :
+        h.action == Action::Options ? "options" : h.action == Action::Sections ? "catalog-sections" :
+        h.action == Action::Retry ? "retry" : nullptr;
+      if (action) ReaderSelfTest::onlineUx("tap",action);
       press(h.action, h.item);
       return;
     }
@@ -885,7 +946,42 @@ bool CatalogController::tapFixture(Action a, int item) {
     }
   return false;
 }
-const char *CatalogController::selectFixtureTitle(const std::string &url, const std::string &pem) {
+const char *CatalogController::selectFixtureTitle(const std::string &url, const std::string &pem, const char *uiUrl) {
+  if (uiUrl) {
+    if (!ReaderPaths::fixtureProfile || appController.current()!=AppController::Ctrl::DIR ||
+        !booksDirController.showingShelf() || Opds::resolve(url,uiUrl)!=uiUrl || !Catalog::validCa(pem))
+      return "network.ui_profile";
+    Catalog::Profile temporary;
+    temporary.url=uiUrl;
+    temporary.ca=pem;
+    temporary.label="Fixture bookshelf";
+    if (!Catalog::saveHome(temporary) || !Catalog::selectNative(false)) return "network.ui_profile";
+    ReaderSelfTest::catalogStage("profile-validated");
+    appController.inputEvent({EventMgr::EventKind::TAP,uint16_t(ReaderShell::x(284)),uint16_t(ReaderShell::y(975)),0});
+    appController.finishTransitions();
+    if (appController.current()!=AppController::Ctrl::CATALOG || view!=View::FEED || feed.shelf!=Opds::Shelf::Libraries)
+      return Catalog::diagnostic("network.ui_root",notice.c_str());
+    auto choose=[&](const char *title) {
+      int at=-1;
+      for (size_t n=0;n<feed.rows.size();++n) if (feed.rows[n].title==title) {
+        if (at>=0) return false;
+        at=static_cast<int>(n);
+      }
+      return at>=0 && tapFixture(Action::Book,at);
+    };
+    ReaderSelfTest::catalogStage("root-feed");
+    if (feed.rows.size()!=2 || !choose("Other library") || view!=View::MESSAGE || !tapFixture(Action::Retry) ||
+        view!=View::FEED || !feed.rows.empty() || !tapFixture(Action::Back) || feed.shelf!=Opds::Shelf::Libraries ||
+        feed.rows.size()!=2 || !choose("Pond stories") || view!=View::FEED || feed.rows.size()!=2)
+      return Catalog::diagnostic("network.ui_shelf",notice.c_str());
+    ReaderSelfTest::catalogStage("collection-feed");
+    if (!choose("Lantern Pond") || view!=View::FEED || feed.rows.size()!=2 ||
+        !tapFixture(Action::Back) || view!=View::FEED || feed.rows.size()!=2 || !choose("Lantern Pond") ||
+        view!=View::FEED || feed.rows.size()!=2 || !choose("Illustrated edition") || view!=View::DETAIL ||
+        feed.rows[selected].author!="Willow Pike" || feed.rows[selected].id!="urn:ribbit:lan:b") return "network.ui_title";
+    ReaderSelfTest::catalogStage("publication");
+    return nullptr;
+  }
   if (!ReaderPaths::fixtureProfile || !setDemo(url, pem) || appController.current() != AppController::Ctrl::DIR)
     return "network.ui_profile";
   if (!booksDirController.showingShelf())
@@ -931,47 +1027,29 @@ const char *CatalogController::selectNativeFixtureTitle(bool relayOnly) {
     return "native.ui_entry";
   if (Catalog::nativeProfile().url.empty())
     return "native.ui_profile";
-  appController.inputEvent({EventMgr::EventKind::TAP, uint16_t(ReaderShell::x(284)), uint16_t(ReaderShell::y(975)), 0});
+  if (!Catalog::selectedProfile().native && !Catalog::selectNative(true)) return "native.ui_profile";
+  fixtureRelay=relayOnly;
+  appController.inputEvent({EventMgr::EventKind::TAP,uint16_t(ReaderShell::x(284)),uint16_t(ReaderShell::y(975)),0});
   appController.finishTransitions();
-  if (appController.current() != AppController::Ctrl::CATALOG || view != View::HOME)
-    return "native.ui_online";
-  fixtureRelay = relayOnly;
-  if (!tapFixture(Action::Private) || view != View::PRIVATE || !tapFixture(Action::Native) || view != View::PROFILE)
-    return "native.ui_route";
-  if (!tapFixture(Action::Verify) || view != View::VERIFY)
-    return Catalog::diagnostic("native.ui_verify", notice.c_str());
-  if (!tapFixture(Action::Browse) || view != View::FEED)
+  if (appController.current()!=AppController::Ctrl::CATALOG) return "native.ui_online";
+  if (view!=View::FEED) return Catalog::diagnostic("native.ui_verify",notice.c_str());
+  if (feed.shelf!=Opds::Shelf::Libraries || (feed.rows.size()<2 && !feed.more && feed.next.empty()))
     return "native.ui_browse";
-  // These are the four feeds measured by the deployed Kavita check. Select
-  // advertised rows through the same hit targets used by a finger on glass.
-  for (const char *folder : {"All Libraries", "RibbitReader Check", "Test Book Title", ""}) {
-    bool opened = false;
-    for (unsigned page = 0; page < 16; ++page) {
-      int target = -1;
-      for (size_t i = 0; i < feed.rows.size(); ++i) {
-        const auto &entry = feed.rows[i];
-        const bool matches = *folder ? entry.title == folder && !entry.navigation.empty()
-                                     : !entry.acquisition.empty();
-        if (matches) {
-          if (target >= 0)
-            return "native.ui_ambiguous";
-          target = static_cast<int>(i);
-        }
-      }
-      if (target >= 0) {
-        if (!tapFixture(Action::Book, target) || view != (*folder ? View::FEED : View::DETAIL))
-          return Catalog::diagnostic("native.ui_publication", notice.c_str());
-        opened = true;
-        break;
-      }
-      if (!feed.more && feed.next.empty())
-        break;
-      if (!tapFixture(Action::Next) || view != View::FEED)
-        return Catalog::diagnostic("native.ui_next", notice.c_str());
+  for (unsigned page=0;page<16 && view==View::FEED;++page) {
+    const char *wanted=feed.shelf==Opds::Shelf::Libraries ? "RibbitReader Check" : "Test Book Title";
+    int found=-1;
+    for (size_t n=0;n<feed.rows.size();++n) if (feed.rows[n].title==wanted) {
+      if (found>=0) return "native.ui_ambiguous";
+      found=static_cast<int>(n);
     }
-    if (!opened)
-      return "native.ui_missing";
+    if (found>=0) {
+      if (!tapFixture(Action::Book,found)) return "native.ui_publication";
+    } else if (feed.more || !feed.next.empty()) {
+      if (!tapFixture(Action::Next)) return "native.ui_next";
+    } else return "native.ui_missing";
+    if (view==View::MESSAGE) return Catalog::diagnostic("native.ui_publication",notice.c_str());
   }
+  if (view!=View::DETAIL || feed.rows[selected].acquisition.empty()) return "native.ui_missing";
   return nullptr;
 #else
   return "native.unavailable";

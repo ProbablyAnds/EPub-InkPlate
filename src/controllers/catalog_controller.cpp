@@ -9,6 +9,7 @@
 #include "models/card_storage.hpp"
 #include "viewers/reader_shell.hpp"
 #include "viewers/catalog_icons.hpp"
+#include "viewers/catalog_status_layout.hpp"
 #include "controllers/clock.hpp"
 #include <ctime>
 #include "models/page_locs.hpp"
@@ -69,6 +70,21 @@ const char *wifiFailure() {
     return "Connected, but the network could not be saved.";
   return "Wi-Fi association failed. Check signal and network.";
 }
+struct StatusFont {
+  int advance(char c, int pt) const {
+    const auto *g=appFonts.getFont(SYSTEM_REGULAR_FONT_INDEX)->getGlyph(static_cast<unsigned char>(c),pt);
+    return g ? g->advance : 0;
+  }
+  int lineHeight(int pt) const { return std::max<int>(1,appFonts.getFont(SYSTEM_REGULAR_FONT_INDEX)->getLineHeight(pt)); }
+  int descent(int pt) const { return std::max<int>(0,-appFonts.getFont(SYSTEM_REGULAR_FONT_INDEX)->getDescenderHeight(pt)); }
+};
+auto statusLine(Page &page,bool privateText=false) {
+  return [&page,privateText](std::string_view text,int x,int baseline,int pt) {
+    std::string value(text);
+    page.putStrAt(value,Pos(x,baseline),Page::Format{.fontIndex=SYSTEM_REGULAR_FONT_INDEX,.fontSize=int16_t(pt)});
+    if (privateText) mbedtls_platform_zeroize(value.data(),value.size());
+  };
+}
 #if RR_HAS_MICROLINK
 // The catalog worker publishes this transient URL only to the foreground UI.
 // Neither USB tracing nor the fixture screenshot protocol reads this mailbox.
@@ -104,16 +120,12 @@ void displayApproval(const char *url, bool canCancel) {
   auto page = Page::Make(appFonts);
   page->start(Page::Format{});
   ReaderShell::status(*page);
-  ReaderShell::text(*page, "Approve this reader", 24, 103, 710, 18);
-  ReaderShell::text(*page, "Open this private Tailscale link on your computer.", 34, 200, 690, 12);
-  int y = 285;
-  std::string_view link(url);
-  while (!link.empty()) {
-    const auto n = std::min<size_t>(36, link.size());
-    ReaderShell::text(*page, std::string(link.substr(0, n)), 34, y, 690, 12);
-    link.remove_prefix(n);
-    y += 48;
-  }
+  StatusFont font;
+  CatalogStatus::Bounds bounds(Screen::getWidth(),Screen::getHeight());
+  const auto draw=statusLine(*page);
+  const int titleEnd=CatalogStatus::heading(bounds,CatalogStatus::approvalTitle,font,draw);
+  const int bodyEnd=CatalogStatus::body(bounds,titleEnd,CatalogStatus::approvalReason,font,draw);
+  CatalogStatus::loginLink(bounds,bodyEnd,url,font,statusLine(*page,true));
   if (canCancel)
     ReaderShell::button(*page, "Cancel", 24, 931, 710, 64);
   page->paint();
@@ -130,56 +142,55 @@ bool nativeAvailable() {
   return false;
 #endif
 }
-void displayBusy(const char *operation, size_t bytes, bool cancelled, Catalog::Phase phase) {
+void displayBusy(const char *operation, size_t bytes, bool cancelled, Catalog::Phase phase,
+                 bool cancellable = true, bool privateRoute = false) {
   namespace R = ReaderShell;
   auto page = Page::Make(appFonts);
   page->start(Page::Format{});
   R::status(*page);
-  R::text(*page, operation, 24, 103, 710, 18);
-  R::rule(*page, 24, 136, 710);
-  const char *description = "Preparing";
-  switch (phase) {
-  case Catalog::Phase::Preparing:
-    break;
-  case Catalog::Phase::Joining:
-    description = std::string_view(wifi.lastJoinStage()) == "wifi_dhcp" ? "Waiting for DHCP address"
-                                                                        : "Joining local Wi-Fi";
-    break;
-  case Catalog::Phase::Tunnel:
-    description = "Connecting this reader to Tailscale";
-    break;
-  case Catalog::Phase::Resolving:
-    description = "Checking service address and private route";
-    break;
-  case Catalog::Phase::TLS:
-    description = "Verifying TLS certificate";
-    break;
-  case Catalog::Phase::Reading:
-    description = "Receiving catalog";
-    break;
-  case Catalog::Phase::Receiving:
-    description = "Receiving EPUB";
-    break;
-  case Catalog::Phase::Checking:
-    description = "Checking EPUB and content identity";
-    break;
-  case Catalog::Phase::Indexing:
-    description = "Updating Library index";
-    break;
+  StatusFont font;
+  CatalogStatus::Bounds bounds(Screen::getWidth(),Screen::getHeight());
+  const auto draw=statusLine(*page);
+  const int titleEnd=CatalogStatus::heading(bounds,operation,font,draw);
+  page->setRegion(Dim(bounds.width,2),Pos(bounds.left,titleEnd+bounds.gap/2));
+  const int bodyEnd=CatalogStatus::body(bounds,titleEnd,CatalogStatus::reason(phase,privateRoute,cancelled),font,draw);
+  if (!cancelled && phase==Catalog::Phase::Receiving && bytes) {
+    const auto total=Catalog::expectedBytes();
+    std::string line=std::to_string(bytes/1024)+" KiB";
+    if (total>0) line+=" / "+std::to_string(total/1024)+" KiB";
+    CatalogStatus::paragraph(line,bounds.left,bodyEnd+bounds.gap,bounds.width,12,true,font,draw);
   }
-  R::text(*page, cancelled ? "Cancelling transfer" : description, 34, 208, 690, 13);
-  R::text(*page, "Changes are in progress, please wait", 34, 337, 690, 10);
-  if (bytes) {
-    auto total = Catalog::expectedBytes();
-    std::string line = std::to_string(bytes / 1024) + " KiB";
-    if (total > 0)
-      line += " / " + std::to_string(total / 1024) + " KiB";
-    R::text(*page, line, 34, 270, 690, 12);
-  }
-  R::button(*page, "Cancel", 24, 931, 710, 64);
+  if (cancellable && !cancelled) R::button(*page, "Cancel", 24, 931, 710, 64);
   page->paint();
+  if (!cancelled) {
+    if (const auto *step=Catalog::progressStage(phase)) ReaderSelfTest::onlineUx("paint",step);
+  }
 }
 } // namespace
+void CatalogController::openEntry(size_t i, bool automatic) {
+  auto &e = feed.rows.at(i);
+  selected = i;
+  automaticDetail = automatic;
+  std::string sum;
+  std::optional<ReaderBusy::Modal> checking;
+  existing = !e.id.empty() && Opds::findPublication(Catalog::storage(), identity(), e.id, saved, sum, nullptr, {}, [&] {
+    if (!checking) {
+      checking.emplace(ReaderBusy::Action::Storage);
+      Catalog::phase(Catalog::Phase::Checking);
+      displayBusy("Checking the saved edition",0,false,Catalog::Phase::Checking,false);
+    }
+  });
+  sessionKey = existing ? saved : "";
+  savedChecksum = std::move(sum);
+  show(View::DETAIL);
+}
+bool CatalogController::indexDownloaded(std::string &name) {
+  if (booksDir.findByFilename(name.c_str()) >= 0) return true;
+  Catalog::phase(Catalog::Phase::Indexing);
+  displayBusy("EPUB saved to SD card",0,false,Catalog::Phase::Indexing,false);
+  int16_t index = -1;
+  return booksDir.refresh(name.data(),index,false,false) && booksDir.findByFilename(name.c_str()) >= 0;
+}
 void CatalogController::fixtureApproval(const char *url) {
 #if RR_HAS_MICROLINK
   if (!ReaderPaths::fixtureProfile)
@@ -192,7 +203,9 @@ void CatalogController::fixtureApproval(const char *url) {
     auto page = Page::Make(appFonts);
     page->start(Page::Format{});
     ReaderShell::status(*page);
-    ReaderShell::text(*page, "Checking reader approval", 24, 103, 710, 18);
+    StatusFont font;
+    CatalogStatus::Bounds bounds(Screen::getWidth(),Screen::getHeight());
+    CatalogStatus::heading(bounds,"Checking reader approval",font,statusLine(*page));
     page->paint();
     visible = false;
   }
@@ -248,7 +261,7 @@ bool CatalogController::demoSleepProbe(bool beforeSleep) {
 const char *
 CatalogController::run(const char *label,
                        const std::function<const char *(Opds::Transfer &, const Opds::Cancel &)> &operation,
-                       bool usesCatalog) {
+                       bool usesCatalog, Catalog::Phase activity) {
   std::unique_lock dispatch(operationGate, std::try_to_lock);
   if (!dispatch)
     return "Another catalog operation is in progress.";
@@ -257,10 +270,16 @@ CatalogController::run(const char *label,
   eventMgr.setStayOn(true);
   const auto &route = (view == View::PROFILE || view == View::PRIVATE) ? draft : profile;
   const bool native = usesCatalog && !demo && route.native;
-  Catalog::phase(Catalog::Phase::Preparing);
-  // The cancel target and private connection status must be fully painted
-  // before the worker starts Wi-Fi, the control handshake, or catalog TLS.
-  displayBusy(label, 0, false, native ? Catalog::Phase::Tunnel : Catalog::Phase::Preparing);
+  const auto initial = !usesCatalog ? Catalog::Phase::Preparing :
+      !wifi.connected() ? Catalog::Phase::Joining :
+      native && !NativeTunnel::matchesPeer(route.peer.c_str()) ? Catalog::Phase::Tunnel : activity;
+  Catalog::phase(initial);
+  // A warm shelf already has a visible Back control that cancels the pending
+  // page. Keep it on glass for short requests. Cold starts and file transfers
+  // always paint their operation and Cancel before handing the radio to the worker.
+  const bool warmShelf = view == View::FEED && quickSession && initial == Catalog::Phase::OpeningShelf;
+  bool modalVisible = !warmShelf;
+  if (modalVisible) displayBusy(label, 0, false, initial, true, native);
   wifi.useDemo(demo);
   struct Job : Catalog::NativeCatalogWorker::Job {
     std::atomic<bool> cancel{};
@@ -270,6 +289,7 @@ CatalogController::run(const char *label,
     ApprovalPrompt approval;
 #endif
   } job;
+  if (modalVisible) job.progress.presented(initial,esp_timer_get_time()/1000);
   job.execute = [&] {
     Opds::Cancel cancelled = [&] { return job.cancel.load(); };
     auto https = Catalog::transport(demo ? demoCa.c_str() : route.ca.c_str(),
@@ -278,7 +298,9 @@ CatalogController::run(const char *label,
     Opds::Transfer get = [&](const std::string &url, size_t limit, bool book, const Opds::Sink &sink,
                              std::string &final) -> const char * {
       // Verifying a previously imported file or reconciling its index uses only the card.
-      job.progress.beginRequest();
+      job.progress.beginRequest(!wifi.connected() ? Catalog::Phase::Joining :
+                                native && !NativeTunnel::matchesPeer(route.peer.c_str()) ? Catalog::Phase::Tunnel :
+                                book ? Catalog::Phase::RequestingBook : Catalog::Phase::OpeningShelf);
       const bool firstFixtureFeed = ReaderPaths::fixtureProfile && demo && view == View::HOME;
       if (firstFixtureFeed)
         ReaderSelfTest::catalogStage("wifi-start");
@@ -297,7 +319,7 @@ CatalogController::run(const char *label,
         const bool firstConnection = ReaderPaths::fixtureProfile && !NativeTunnel::active();
         if (firstConnection)
           ReaderSelfTest::nativeResourceSample("station");
-        Catalog::phase(Catalog::Phase::Tunnel);
+        if (!NativeTunnel::matchesPeer(route.peer.c_str())) Catalog::phase(Catalog::Phase::Tunnel);
         NativeTunnel::Options opts{route.peer.c_str(), ReaderPaths::fixtureProfile,
                                    ReaderPaths::fixtureProfile && fixtureRelay,
                                    ReaderPaths::fixtureProfile ? ReaderSelfTest::nativeFixtureAuthKey() : nullptr};
@@ -358,7 +380,6 @@ CatalogController::run(const char *label,
   if (!submitted && !job.error)
     job.error = "Insufficient memory for catalog task.";
   if (submitted) {
-    int64_t nextUpdate = esp_timer_get_time() + 2000000;
     bool showingLogin = false;
 #if RR_HAS_MICROLINK
     unsigned approvalRevision = 0;
@@ -368,9 +389,10 @@ CatalogController::run(const char *label,
       char link[ApprovalPrompt::capacity]{};
       if (job.approval.read(approvalRevision, link)) {
         const bool show = *link && !job.cancel.load();
-        if (show)
+        if (show) {
           displayApproval(link, true);
-        else if (showingLogin && !job.cancel.load())
+          modalVisible = true;
+        } else if (showingLogin && !job.cancel.load())
           displayBusy(label, job.progress.bytes(), false, Catalog::Phase::Tunnel);
         showingLogin = show;
         job.approval.painted.store(approvalRevision);
@@ -385,14 +407,19 @@ CatalogController::run(const char *label,
       if (eventMgr.someEventWaiting()) {
         auto e = eventMgr.getEvent();
         powerDown |= e.kind == EventMgr::EventKind::WAKEUP_BUTTON;
-        const bool cancelTap = e.kind == EventMgr::EventKind::TAP && ReaderShell::designY(e.y) >= 922;
+        const int x=ReaderShell::designX(e.x), y=ReaderShell::designY(e.y);
+        const bool cancelTap = e.kind == EventMgr::EventKind::TAP &&
+            (modalVisible ? (x>=24 && x<734 && y>=922 && y<1010) : (x<94 && y>=48 && y<134));
+        if (cancelTap && !job.cancel.load()) ReaderSelfTest::onlineUx("tap","cancel");
         if ((powerDown || cancelTap) && !job.cancel.exchange(true) && !native)
           displayBusy(label, job.progress.bytes(), true, Catalog::phase());
       }
-      if (!showingLogin && !job.cancel && esp_timer_get_time() >= nextUpdate &&
-          job.progress.update(native, [&](Catalog::Phase phase, size_t bytes) { displayBusy(label,bytes,false,phase); })) {
-        nextUpdate = esp_timer_get_time() + 2000000;
-      }
+      if (!showingLogin && !job.cancel)
+        job.progress.update(native,warmShelf,esp_timer_get_time()/1000,Catalog::expectedBytes(),
+          [&](Catalog::Phase phase, size_t bytes) {
+            displayBusy(label,bytes,false,phase,true,native);
+            modalVisible = true;
+          });
       vTaskDelay(pdMS_TO_TICKS(40));
     }
   }
@@ -474,7 +501,13 @@ void CatalogController::enter() {
     finishPowerRequest();
     return;
   }
-  if (!queue.load(ReaderPaths::root()) && view == View::QUEUE)
+  if (view == View::HOME && !profile.url.empty() && (!profile.native || nativeAvailable())) {
+    quickSession = true;
+    browse({source()}, false, false, true);
+    finishPowerRequest();
+    return;
+  }
+  if ((view == View::HOME || view == View::QUEUE) && !queue.load(ReaderPaths::root()) && view == View::QUEUE)
     return message("Cannot read saved queue.", View::HOME);
   draw();
 }
@@ -529,6 +562,8 @@ bool CatalogController::leave(bool sleep, AppController::Ctrl next) {
   retryLocation = {};
   repairItem = {};
   feed = {};
+  sections.reset();
+  quickSession = automaticDetail = retryQuick = false;
   parentFeed = {};
   parentCached = false;
   current = {};
@@ -691,14 +726,9 @@ void CatalogController::draw() {
   switch (view) {
   case View::HOME:
     title("Online");
-    box("Wi-Fi", wifi.connected() ? wifi.connectedName() : "Wi-Fi off");
-    button(wifi.connected() ? "Connection information" : "Connect to Wi-Fi", Action::Wifi);
-    group("Get books");
-    row(profile.label,
-        verified              ? "Verified / browse your library"
-        : profile.url.empty() ? "Connect your Kavita library"
-                              : "Saved / test and browse",
-        Action::Browse);
+    row(profile.url.empty() ? "Set up catalog" : "Browse books", profile.url.empty() ? "Add your HTTPS catalog" : profile.label, Action::Browse);
+    if (sections) row("All catalog sections", "Search, collections and reading lists", Action::Sections);
+    row("Wi-Fi", wifi.connected() ? wifi.connectedName() : "Choose a network", Action::Wifi);
     row("Private access", routeName(profile), Action::Private);
     row("Receive from computer", "Upload EPUBs over a local network", Action::Receive);
     row("Transfers",
@@ -798,8 +828,13 @@ void CatalogController::draw() {
     footer("Edit profile", Action::Profile, "Browse catalog", Action::Browse);
     break;
   case View::FEED:
-    title(current.search ? "Search catalog" : "Catalog");
-    txt(current.search ? query : profile.label);
+    title(current.search ? "Search catalog" :
+          feed.shelf == Opds::Shelf::Libraries ? "Choose a library" :
+          feed.shelf == Opds::Shelf::Series ? "Choose an edition" :
+          feed.shelf == Opds::Shelf::Library ? "Books" : "Catalog");
+    R::button(*p, "Options", 568, 56, 166, 69);
+    hit(568, 48, 166, 86, Action::Options);
+    if (current.search) txt(query);
     if (feed.rows.empty())
       box(current.search ? "No books found" : "No entries", "Return or choose another page.");
     for (size_t i = 0; i < feed.rows.size(); ++i) {
@@ -816,6 +851,7 @@ void CatalogController::draw() {
       button("Clear search", Action::ClearSearch);
     if (!history.empty() || !feed.previous.empty() || feed.more || !feed.next.empty())
       footer("Previous", Action::Previous, (feed.more || !feed.next.empty()) ? "Next" : "", Action::Next);
+    R::text(*p, "Back cancels a page while it opens.", 34, 898, 665, 9);
     break;
   case View::DETAIL: {
     title("Book details");
@@ -966,5 +1002,11 @@ void CatalogController::draw() {
     return;
   }
   p->paint();
+  const char *screen = view == View::FEED ? (feed.rows.empty() ? "empty" :
+      feed.shelf == Opds::Shelf::Libraries ? "libraries" : feed.shelf == Opds::Shelf::Series ? "editions" :
+      feed.shelf == Opds::Shelf::KavitaRoot ? "sections" : "shelf") :
+      view == View::DETAIL ? "details" : view == View::SAVED ? "saved" : view == View::MESSAGE ? "error" :
+      view == View::HOME ? "options" : nullptr;
+  if (screen) ReaderSelfTest::onlineUx("view",screen);
 }
 #endif

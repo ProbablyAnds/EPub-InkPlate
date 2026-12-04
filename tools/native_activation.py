@@ -9,6 +9,12 @@ from provision_catalog import send_draft
 
 def qualification_evidence(offline, lan, live, runner, *, split=None):
     require = runner.require
+    if live.get("native_owner_reference"):
+        from native_owner_reference import verify_bindings
+        from online_measurements import verify_suite
+        verify_suite(lan, "lan", require, archived=True)
+        verify_suite(live, "native", require, archived=True)
+        verify_bindings(live, ("native", "nativesleep"), require)
     for report in (offline, lan):
         require(report.get("status") == "PASS" and report.get("owner_restored") is True and
                 report.get("cleanup") == "PASS" and report.get("flash_verified") is True and
@@ -96,6 +102,8 @@ def activate(link, elf, args, runner):
 def check_saved_reports(installed, reports, runner, *, revocation_source=None, revocation_sha256=None,
                         catalog_source=None, catalog_sha256=None,core_path=None,node_source=None,node_sha256=None):
     reference = installed.get("owner_reference", {})
+    runner.require(reports[-1].get("native_owner_reference") == installed.get("native_owner_reference"),
+                   "native-owner-reference", "upgrade activation must verify the same durable reader as the physical core")
     runner.require(installed.get("flash_verified") is True and installed.get("owner_restored") is True and
                    re.fullmatch(r"[0-9a-f]{24}", reference.get("reference_run", "")) and
                    re.fullmatch(r"[0-9a-f]{8}", reference.get("expected_context", "")),

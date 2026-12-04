@@ -48,6 +48,7 @@ esp_err_t rr_ml_load_keys(microlink_t *ml);
 bool rr_ml_accept_keys(microlink_t *ml, uint8_t fingerprint[8]);
 bool rr_ml_forget(bool fixture);
 bool rr_ml_promote_fixture(const char *expected_node);
+bool rr_ml_owner_matches(const char *expected_node);
 enum { RR_ML_EXPIRY_REQUEST = 1, RR_ML_EXPIRY_CONFIRM = 2 };
 bool rr_ml_prepare_expiry(microlink_t *ml, const char *node, unsigned mode);
 int rr_ml_expiry_status(microlink_t *ml);

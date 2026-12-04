@@ -77,6 +77,14 @@ static bool matches_node(const rr_keys_t *keys, const char *expected) {
     return matches_public(public_key, expected);
 }
 
+bool rr_ml_owner_matches(const char *expected_node) {
+    if (!expected_node || strnlen(expected_node, 17) != 16) return false;
+    rr_keys_t owner = {0};
+    bool ok = load_keys(false, &owner) == ESP_OK && matches_node(&owner, expected_node);
+    mbedtls_platform_zeroize(&owner, sizeof(owner));
+    return ok;
+}
+
 bool rr_ml_promote_fixture(const char *expected_node) {
     if (!expected_node || strnlen(expected_node, 17) != 16) return false;
     rr_keys_t src = {0}, dest = {0};
@@ -106,9 +114,15 @@ static void keypair(uint8_t secret[32], uint8_t pub[32], const uint8_t saved[32]
 
 esp_err_t rr_ml_load_keys(microlink_t *ml) {
     rr_keys_t keys = {0};
-    esp_err_t rc = ml->config.rr_ephemeral ? ESP_ERR_NVS_NOT_FOUND : load_keys(ml->config.rr_fixture, &keys);
+    const bool owner_check = ml->config.rr_qualified_owner[0] != 0;
+    if (owner_check && (!ml->config.rr_fixture || ml->config.rr_ephemeral ||
+                        (ml->config.auth_key && ml->config.auth_key[0]))) return ESP_ERR_INVALID_STATE;
+    esp_err_t rc = ml->config.rr_ephemeral ? ESP_ERR_NVS_NOT_FOUND :
+                   load_keys(ml->config.rr_fixture && !owner_check, &keys);
+    if (owner_check && rc == ESP_OK && !matches_node(&keys, ml->config.rr_qualified_owner))
+        rc = ESP_ERR_INVALID_STATE;
     bool have = rc == ESP_OK;
-    if (have || rc == ESP_ERR_NVS_NOT_FOUND) {
+    if (have || (!owner_check && rc == ESP_ERR_NVS_NOT_FOUND)) {
         keypair(ml->machine_private_key, ml->machine_public_key, have ? keys.machine : NULL);
         keypair(ml->wg_private_key, ml->wg_public_key, have ? keys.node : NULL);
         keypair(ml->disco_private_key, ml->disco_public_key, have ? keys.disco : NULL);
@@ -209,7 +223,7 @@ const char *rr_ml_wait_reason(microlink_t *ml) {
 }
 
 bool rr_ml_accept_keys(microlink_t *ml, uint8_t fingerprint[8]) {
-    if (!rr_ml_policy_ready(ml)) return false;
+    if (!rr_ml_policy_ready(ml) || (ml->config.rr_qualified_owner[0] && !ml->rr_keys_saved)) return false;
     uint8_t digest[32];
     if (mbedtls_sha256(ml->wg_public_key, 32, digest, 0) != 0) return false;
     if (!ml->rr_keys_saved && !ml->config.rr_ephemeral) {
@@ -227,7 +241,8 @@ bool rr_ml_accept_keys(microlink_t *ml, uint8_t fingerprint[8]) {
 }
 
 bool rr_ml_prepare_expiry(microlink_t *ml, const char *node, unsigned mode) {
-    if (!ml || !ml->config.rr_fixture || !ml->config.rr_ephemeral || !ml->rr_was_authorized ||
+    if (!ml || !ml->config.rr_fixture || !ml->config.rr_ephemeral || ml->config.rr_qualified_owner[0] ||
+        !ml->rr_was_authorized ||
         ml->rr_keys_saved || ml->started || ml_tasks_alive(ml) || !matches_public(ml->wg_public_key, node))
         return false;
     rr_ml_counts_t traffic;

@@ -18,13 +18,36 @@ std::atomic<bool> blocked{};
 std::atomic<Action> current{Action::Waveform};
 std::atomic<uint32_t> sequence{}, painted{};
 
-bool paintNotice() {
+struct Notice { const char *title; const char *detail; };
+
+Notice noticeFor(Action action) {
+  switch (action) {
+  case Action::Refresh:     return {"Refreshing the display", "Clearing the previous image from the screen."};
+  case Action::Display:     return {"Changing display mode", "Redrawing the screen in the selected mode."};
+  case Action::Orientation: return {"Rotating the screen", "Fitting the page to the new orientation."};
+  case Action::Opening:     return {"Opening your book", "Reading the EPUB to find your page."};
+  case Action::Layout:      return {"Laying out the page", "Fitting the text to your reading settings."};
+  case Action::Index:       return {"Updating your Library", "Reading book details for the bookshelf."};
+  case Action::Storage:     return {"Checking the SD card", "Reading file details from the card."};
+  case Action::RemoveFiles: return {"Removing selected files", "Checking each file before deleting it."};
+  case Action::Network:     return {"Updating the connection", "Applying the network settings."};
+  case Action::StopUpload:  return {"Closing uploads", "Stopping the local file receiver."};
+  case Action::Clock:       return {"Setting the clock", "Getting the time from your time server."};
+  case Action::Waveform:    break;
+  }
+  return {};
+}
+
+bool paintNotice(Action action) {
+  const Notice notice = noticeFor(action);
+  if (!notice.title) return false;
   auto page = Page::Make(appFonts);
   if (!page) return false;
   page->setComputeMode(Page::ComputeMode::DISPLAY);
   page->start(Page::Format{});
   ReaderShell::box(*page, 38, 441, 682, 139, true);
-  ReaderShell::center(*page, "Changes are in progress, please wait", 379, 525, 12);
+  ReaderShell::center(*page, notice.title, 379, 499, 14);
+  ReaderShell::center(*page, notice.detail, 379, 548, 11);
   page->paint(false, true);
 #if INKPLATE_6PLUS
   if (!screen.lastUpdateSucceeded()) return false;
@@ -76,7 +99,7 @@ uint32_t presentations() { return painted.load(); }
 void begin(Action operation) {
   const bool outer = enter(operation);
   if (touchHolds++ == 0) sourceBarrier(true);
-  if (outer && operation != Action::Waveform && paintNotice()) {
+  if (outer && paintNotice(operation)) {
     ++painted;
 #if INKPLATE_6PLUS
     ReaderSelfTest::busyPresented();

@@ -24,6 +24,9 @@ from collections import deque
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
+import lan_catalog
+import online_measurements
+
 FACTORY = 0x10000
 SLOT = 0x3F0000
 NETWORK_CHECKS = {"ui-title", "isolation", "root", "redirect", "redirect-origin", "untrusted-ca",
@@ -145,6 +148,7 @@ class Link:
         self.observing_fallback = False
         self.native_handshake = None
         self.native_panel_busy = False
+        self.online_journey = None
 
     def reconnect(self):
         if self.software_fallback is not None:
@@ -271,6 +275,7 @@ class Link:
                     capture["bytes_first_2s"] += len(chunk)
 
     def boot(self, stage, elf, *, reset=None):
+        self.online_journey = None
         self.native_handshake = None
         self.native_panel_busy = False
         previous = self.stage
@@ -384,6 +389,8 @@ class Link:
             recovery.update(identity_verified=True, reused_boot=not self.hardware_reset_sent)
 
     def diagnostic(self, raw, stage=None, step=None):
+        if self.online_journey is not None:
+            online_measurements.record_wave(self, raw, require)
         if self.observing_fallback:
             self.software_fallback.observe(raw)
         if self.native_cold is not None:
@@ -660,6 +667,11 @@ class Link:
             require(len(fields) == 3 and re.fullmatch(r"[a-z0-9-]{1,40}", fields[0]),
                     step, "malformed serial test event")
             name, outcome, value = fields
+            if name == "online-journey":
+                require(outcome == "OBSERVED", "online-journey", "invalid measurement status")
+                online_measurements.receive(self, value, require)
+                self.trace.append(dict(boot=self.stage, step=name, status=outcome, value=value))
+                continue
             if name == "native-login":
                 require(outcome == "READY", name, "invalid private display request")
                 from native_qualification import private_login
@@ -674,6 +686,10 @@ class Link:
                                "value": "local endpoint" if name == "upload" and outcome == "READY" else value})
             if self.live:
                 print(f"{self.stage}: {name} {outcome} {self.trace[-1]['value']}", flush=True)
+            if name == "native-owner-bound" and outcome == "OBSERVED":
+                from native_owner_reference import check_binding
+                check_binding(self, value, require)
+                continue
             if self.stage.startswith("native") and outcome == "OBSERVED" and name == "native-path":
                 tx, rx, relay, err = (int(n, 16) for n in value.split(","))
                 self.report.setdefault("native_path_diagnostics", []).append(dict(
@@ -1357,8 +1373,9 @@ def record_lan_fixture(report, stats_path):
         stats = json.loads(stats_path.read_text())
     except (OSError, ValueError):
         return
-    counters = ("tcp", "tls", "tls_failed", "get", "read_client_hello", "write_server_hello",
-                "read_client_key_exchange", "read_finished", "write_finished")
+    counters = ("tcp", "tls", "tls_failed", "get", "read_client_hello", "write_server_hello", "read_client_key_exchange",
+                "read_finished", "write_finished", "ui_root", "ui_libraries", "ui_other", "ui_retry_required",
+                "ui_pond", "ui_editions", "ui_recent", "ui_quiet")
     report["lan_fixture_counts"] = {key: stats[key] for key in counters if type(stats.get(key)) is int}
 
 
@@ -1396,7 +1413,6 @@ def qualify_network(link, elf, args, station):
         if args.lan_profile:
             fixture = load_fixture(args.lan_profile)
         elif args.lan_bind:
-            import lan_catalog
             tmp = stack.enter_context(tempfile.TemporaryDirectory())
             try:
                 fixture = stack.enter_context(lan_catalog.serve(args.lan_bind, Path(tmp), getattr(args,"lan_interface",None)))
@@ -1415,6 +1431,10 @@ def qualify_network(link, elf, args, station):
         link.wait("network-params", status="READY")
         network_params(link, fixture, station)
         link.wait("catalog", timeout=540 if stress else 240)
+        if getattr(args, "online_ux_checks", False) or link.report.get("online_journeys"):
+            fixture_stats = args.lan_profile.parent if args.lan_profile else Path(tmp)
+            online_measurements.read_lan_observations(link.report, fixture_stats / "stats.json", require)
+            online_measurements.verify_suite(link.report, "lan", require)
         if stress:
             snapshots = {r["sample"] for r in link.report.get("resources", []) if r["boot"] == "netstress"}
             require({"first-join", "first-get", "reconnect-1", "reconnect-10"} <= snapshots, "reconnect-10", "missing reconnect resource samples")
@@ -1771,6 +1791,9 @@ def main():
     p.add_argument("--activate-with", nargs=2, type=Path, metavar=("OFFLINE_REPORT", "LAN_REPORT"),
                    help="after live native qualification, verify both same-image reports and activate the handoff identity")
     p.add_argument("--owner-reference", type=Path, help="compare normal owner state against a registered preflash report")
+    p.add_argument("--online-ux-checks", action="store_true", help="require measured Online navigation, progress and e-paper completions")
+    p.add_argument("--native-owner-reference", type=Path, help="verified activation receipt for the reader's existing native identity")
+    p.add_argument("--native-owner-sha256", type=str.lower, help="expected SHA-256 of that activation receipt")
     p.add_argument("--private-login-display", action="store_true", help="allow a local private desktop display during reader enrollment")
     p.add_argument("--publisher-font", action="store_true", help="stream a compact IDPF-obfuscated EPUB and verify its rendered face and offline resume")
     p.add_argument("--idle-sample",action="store_true",help="characterize a separate three-second fixture timer before the full idle test")
@@ -1797,6 +1820,11 @@ def main():
     p.add_argument("--reports", type=Path, help="local report directory (default build-dir/test-reports)")
     p.add_argument("--review-log", type=Path, help="keep a passive redacted trace of the final review on the same USB session")
     args = p.parse_args()
+    if bool(args.native_owner_reference) != bool(args.native_owner_sha256) or (args.native_owner_reference and
+            (not re.fullmatch(r"[0-9a-f]{64}", args.native_owner_sha256) or not args.test_only or not args.owner_reference or
+             not args.native_profile or args.native_auth_key_file or
+             not (args.native_only or args.native_probe or args.native_node_revocation or args.activate_qualified_native))):
+        p.error("existing native identity requires --native-owner-reference, --native-owner-sha256 and a matched native suite")
     if (bool(args.catalog_key_evidence) != bool(args.catalog_key_evidence_sha256) or
             (args.catalog_key_evidence_sha256 and not re.fullmatch("[0-9a-f]{64}", args.catalog_key_evidence_sha256))):
         p.error("--catalog-key-evidence requires its --catalog-key-evidence-sha256")
@@ -1892,6 +1920,10 @@ def main():
         image, table, elf, digest, build = build_image(args.build_dir)
         report.update({"build": build, "app_sha256": digest, "elf_sha256": elf, "app_bytes": image.stat().st_size,
                        "factory_slot_bytes": SLOT, "factory_free_bytes": SLOT - image.stat().st_size})
+        if args.native_owner_reference:
+            from native_owner_reference import load_reference
+            report["native_owner_reference"] = load_reference(args.native_owner_reference, args.native_owner_sha256,
+                                                                sys.modules[__name__])
         reference = None
         if args.owner_reference and not args.demo_only:
             from owner_reference import OwnerReference

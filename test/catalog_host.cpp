@@ -83,8 +83,44 @@ void verifyInflaterWorkspace() {
 }
 
 }
+void checkQuickCatalog() {
+  const std::string author="<author><name>Kavita</name><uri>https://www.kavitareader.com</uri></author>";
+  const std::string folder="<entry><id>7</id><title>Book</title><link rel='subsection' type='application/atom+xml' href='opaque-folder'/></entry>";
+  const std::string libs="<entry><id>allLibraries</id><title>Bibliothèques</title><link rel='subsection' type='application/atom+xml' href='opaque-index'/></entry>";
+  const std::string epub="<entry><id>9</id><title>Volume</title><link rel='http://opds-spec.org/acquisition' type='application/epub+zip' href='opaque-book'/></entry>";
+  auto decode=[&](std::string id,std::string content, bool known=true) {
+    Opds::Feed feed;
+    auto xml="<feed xmlns='http://www.w3.org/2005/Atom'><id>"+id+"</id>"+(known?author:"")+content+"</feed>";
+    assert(!Opds::decode(xml.data(),xml.size(),"https://example.test/start",0,feed));
+    return feed;
+  };
+  std::string many;
+  for (size_t i=0;i<Opds::PAGE_SIZE;++i) many+=folder;
+  const auto root=decode("root",many+libs);
+  using enum Opds::Follow;
+  assert(Opds::quickLink(root,true)==Libraries && root.librariesLink=="https://example.test/opaque-index" &&
+         root.librariesOffset==Opds::PAGE_SIZE && root.rows.size()==Opds::PAGE_SIZE);
+  assert(Opds::quickLink(root,false)==None && Opds::quickLink(decode("root",libs+libs),true)==None &&
+         Opds::quickLink(decode("root",libs,false),true)==None);
+  auto unsafe=libs;
+  unsafe.replace(unsafe.find("opaque-index"),12,"https://other.test/catalog");
+  assert(Opds::quickLink(decode("root",unsafe),true)==None);
+  assert(Opds::quickLink(decode("libraries",folder+folder),false)==None &&
+         Opds::quickLink(decode("library-X",folder),false)==OnlyFolder &&
+         Opds::quickLink(decode("series-7",epub),false)==OnlyEdition &&
+         Opds::quickLink(decode("series-7",epub+epub),false)==None &&
+         Opds::quickLink(decode("generic",folder),false)==None);
+  const auto paged=decode("library-X",folder+"<link rel='next' href='page-two'/>");
+  assert(Opds::quickLink(paged,false)==None &&
+         Opds::quickLink(decode("library-X",folder+"<link rel='prev' href='page-one'/>"),false)==None);
+  auto formats=epub;
+  formats.insert(formats.find("</entry>"),"<link rel='http://opds-spec.org/acquisition' type='application/pdf' href='another-format'/>");
+  assert(Opds::quickLink(decode("series-7",formats),false)==None);
+  std::cout<<"PASS localized offset library links and safe singleton shortcuts preserve multi-library, title, format and page choices\n";
+}
 int main(int argc, char **argv) {
   assert(argc == 5);
+  checkQuickCatalog();
   verifyInflaterWorkspace();
   std::string url = argv[1], digest = argv[3], root = argv[4];
   auto get = curlGet(argv[2]);

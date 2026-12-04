@@ -14,12 +14,19 @@ constexpr size_t CARD_RESERVE = 2 * 1024 * 1024;
 struct Entry {
   std::string title, author, id, acquisition, navigation, language, publisher, issued;
   uint64_t advertisedBytes = 0;
+  bool multipleTargets = false;
 };
+enum class Shelf { Generic, KavitaRoot, Libraries, Library, Series };
 struct Feed {
   std::vector<Entry> rows;
   std::string next, previous, searchTemplate, searchDescription;
   bool more = false;
+  Shelf shelf = Shelf::Generic;
+  std::string librariesLink;
+  size_t librariesOffset = 0;
 };
+enum class Follow { None, Libraries, OnlyFolder, OnlyEdition };
+Follow quickLink(const Feed &feed, bool openingRoot);
 
 // Empty on invalid input, TLS downgrade, or an origin change.
 std::string resolve(const std::string &base, const std::string &reference);

@@ -55,13 +55,14 @@
  					       dest.public_key[0], dest.public_key[1],
 --- a/include/microlink.h
 +++ b/include/microlink.h
-@@ -75,6 +75,9 @@
+@@ -75,6 +75,10 @@
       * Tailscale's default. NULL = CONFIG_ML_ADVERTISE_ROUTES. The string
       * must stay valid until microlink_init() returns. */
      const char *advertise_routes;
 +    bool rr_fixture;
 +    bool rr_relay_only;
 +    bool rr_ephemeral;
++    char rr_qualified_owner[17]; /* Optional read-only identity for a matched upgrade fixture. */
  } microlink_config_t;
  
  /* Peer info (read-only snapshot) */
@@ -395,7 +396,7 @@
      }
  
      /* Null-terminate for cJSON */
-@@ -1340,10 +1353,21 @@
+@@ -1340,10 +1353,24 @@
          ESP_LOGW(TAG, "First 100 chars: %.100s", parse_start);
          parse_start[parse_len] = saved;
          free(resp_buf);
@@ -410,7 +411,10 @@
 +        cJSON_Delete(resp_json);
 +        return 0;
 +    }
-+    if (cJSON_IsTrue(cJSON_GetObjectItem(resp_json, "NodeKeyExpired"))) {
++    const cJSON *challenge = cJSON_GetObjectItemCaseSensitive(resp_json, "AuthURL");
++    if (cJSON_IsTrue(cJSON_GetObjectItem(resp_json, "NodeKeyExpired")) ||
++        (ml->config.rr_qualified_owner[0] && (!rr_ml_register_accepted(resp_json, rr_http_ok && rr_complete_body && got_end_stream) ||
++         (cJSON_IsString(challenge) && challenge->valuestring[0])))) {
 +        cJSON_Delete(resp_json);
 +        set_auth_url(ml, NULL);
 +        return ML_REG_AUTH_FAILED;

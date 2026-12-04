@@ -258,6 +258,17 @@ const char *decode(char *bytes, size_t size, const std::string &url, size_t offs
     return "Expected an OPDS 1 Atom catalog.";
   auto feedBase = single ? url : baseAt(root, url);
   Feed result;
+  const auto author = child(root, "author");
+  const View authorUri = child(author, "uri").child_value();
+  if (!single && View(child(author, "name").child_value()) == "Kavita" &&
+      authorUri == "https://www.kavitareader.com") {
+    const View id = child(root, "id").child_value();
+    if (id == "root") result.shelf = Shelf::KavitaRoot;
+    else if (id == "libraries") result.shelf = Shelf::Libraries;
+    else if (id.starts_with("library-")) result.shelf = Shelf::Library;
+    else if (id.starts_with("series-")) result.shelf = Shelf::Series;
+  }
+  unsigned librarySections = 0;
   size_t index = 0;
   for (auto n = single ? root : root.first_child(); n; n = n.next_sibling()) {
     auto base = baseAt(n, feedBase);
@@ -273,17 +284,16 @@ const char *decode(char *bytes, size_t size, const std::string &url, size_t offs
       }
       if (token(rel, "next"))
         result.next = target;
-      if (token(rel, "previous"))
+      if (token(rel, "previous") || token(rel, "prev"))
         result.previous = target;
     }
     if (!named(n, "entry"))
       continue;
-    if (index++ < offset)
-      continue;
-    if (result.rows.size() == PAGE_SIZE) {
-      result.more = true;
-      continue;
-    }
+    const auto position = index++;
+    const bool visible = position >= offset && position - offset < PAGE_SIZE;
+    if (position >= offset && !visible) result.more = true;
+    const bool librarySection = result.shelf == Shelf::KavitaRoot && View(child(n, "id").child_value()) == "allLibraries";
+    if (!visible && !librarySection) continue;
     Entry e;
     e.title = textOf(child(n, "title"), 180);
     e.author = textOf(child(child(n, "author"), "name"), 120);
@@ -301,12 +311,15 @@ const char *decode(char *bytes, size_t size, const std::string &url, size_t offs
       e.id = id;
     if (e.title.empty())
       e.title = "(Untitled)";
+    unsigned acquisitionLinks = 0, navigationLinks = 0;
     for (auto link : n.children()) {
       if (!named(link, "link") || !link.attribute("href") || link.first_child())
         continue;
       auto target = resolve(baseAt(link, base), link.attribute("href").value());
       auto rel = link.attribute("rel").value();
       auto type = essence(link.attribute("type").value());
+      if (token(rel, "http://opds-spec.org/acquisition") || token(rel, "http://opds-spec.org/acquisition/open-access"))
+        ++acquisitionLinks;
       if (!e.id.empty() && type == "application/epub+zip" &&
           (token(rel, "http://opds-spec.org/acquisition") ||
            token(rel, "http://opds-spec.org/acquisition/open-access"))) {
@@ -318,12 +331,33 @@ const char *decode(char *bytes, size_t size, const std::string &url, size_t offs
         if (err == std::errc{} && end == raw.data() + raw.size())
           e.advertisedBytes = value;
       }
-      if (xmlType(type) && (!*rel || token(rel, "subsection") || token(rel, "alternate")))
+      if (xmlType(type) && (!*rel || token(rel, "subsection") || token(rel, "alternate"))) {
+        ++navigationLinks;
         e.navigation = target;
+      }
     }
-    result.rows.push_back(std::move(e));
+    e.multipleTargets = navigationLinks + acquisitionLinks > 1;
+    if (librarySection) {
+      ++librarySections;
+      result.librariesLink = !e.multipleTargets && acquisitionLinks == 0 ? e.navigation : "";
+      result.librariesOffset = position / PAGE_SIZE * PAGE_SIZE;
+    }
+    if (visible) result.rows.push_back(std::move(e));
   }
+  if (librarySections != 1) result.librariesLink.clear();
   out = std::move(result);
   return nullptr;
+}
+Follow quickLink(const Feed &feed, bool openingRoot) {
+  if (openingRoot && feed.shelf == Shelf::KavitaRoot && !feed.librariesLink.empty() &&
+      feed.librariesOffset / PAGE_SIZE + 1 <= 12)
+    return Follow::Libraries;
+  if ((feed.shelf != Shelf::Libraries && feed.shelf != Shelf::Library && feed.shelf != Shelf::Series) ||
+      feed.rows.size() != 1 || feed.more || !feed.next.empty() || !feed.previous.empty() || feed.rows[0].multipleTargets)
+    return Follow::None;
+  const auto &only = feed.rows[0];
+  if (!only.navigation.empty() && only.acquisition.empty()) return Follow::OnlyFolder;
+  if (feed.shelf == Shelf::Series && !only.acquisition.empty() && only.navigation.empty()) return Follow::OnlyEdition;
+  return Follow::None;
 }
 } // namespace Opds

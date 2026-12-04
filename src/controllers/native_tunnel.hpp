@@ -52,6 +52,11 @@ const char *diagnosticKind(const char *reason); // fixed token for known tunnel 
 bool forgetFixture();
 bool forgetOwner();
 bool promoteFixture(const char *expectedNode);
+// An upgrade fixture may use the accepted identity only for its stored peer.
+// A binding lasts for this fixture boot, including fresh relay/direct sessions.
+bool useQualifiedOwner(const char *expectedNode, const char *peerIpv4);
+// Normal-mode activation can confirm an existing owner without moving any keys.
+bool matchesOwner(const char *expectedNode);
 // Self-expire only an active RAM-only fixture node with authenticated prior
 // peer traffic. A second control registration must deny the same node key.
 const char *expireEphemeral(const char *expectedNode, const Cancel &cancel);

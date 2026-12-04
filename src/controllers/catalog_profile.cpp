@@ -133,10 +133,11 @@ static Profile emptyProfile(bool native) {
     profile.label = "Private catalog";
   return profile;
 }
-static Profile readProfile(bool native) {
+static Profile readProfile(bool native, bool owner = false) {
   Profile result = emptyProfile(native);
   nvs_handle_t h;
-  if (SettingsStore::open("rr_catalog_v1", NVS_READONLY, &h) != ESP_OK)
+  if ((owner ? nvs_open("rr_catalog_v1", NVS_READONLY, &h) :
+               SettingsStore::open("rr_catalog_v1", NVS_READONLY, &h)) != ESP_OK)
     return result;
   size_t n = 0;
   if (nvs_get_blob(h, native ? "native_profile" : "profile", nullptr, &n) == ESP_OK && n > 0 && n <= PROFILE_LIMIT) {
@@ -198,22 +199,36 @@ Profile homeProfile() { return readProfile(false); }
 Profile nativeProfile() { return readProfile(true); }
 
 static constexpr const char *qualifiedKey = "qualified_elf";
-bool nativeQualified() {
 #if RR_HAS_MICROLINK
-  if (ReaderPaths::fixtureProfile)
-    return false;
+using ElfDigest = uint8_t[sizeof(esp_app_desc_t::app_elf_sha256)];
+static bool readQualifiedElf(ElfDigest &recorded) {
   nvs_handle_t h;
   if (nvs_open("rr_catalog_v1", NVS_READONLY, &h) != ESP_OK)
     return false;
-  const auto *app = esp_app_get_description();
-  uint8_t recorded[sizeof(app->app_elf_sha256)]{};
   size_t len = sizeof(recorded);
-  const uint8_t unset[sizeof(recorded)]{};
-  const bool match = nvs_get_blob(h, qualifiedKey, recorded, &len) == ESP_OK &&
-                     len == sizeof(recorded) && memcmp(recorded, unset, len) != 0 &&
-                     !memcmp(recorded, app->app_elf_sha256, len);
+  const ElfDigest unset{};
+  const bool valid = nvs_get_blob(h, qualifiedKey, recorded, &len) == ESP_OK &&
+                     len == sizeof(recorded) && memcmp(recorded, unset, len) != 0;
   nvs_close(h);
-  return match;
+  return valid;
+}
+#endif
+bool nativeQualified() {
+#if RR_HAS_MICROLINK
+  ElfDigest recorded{};
+  return !ReaderPaths::fixtureProfile && readQualifiedElf(recorded) &&
+         !memcmp(recorded, esp_app_get_description()->app_elf_sha256, sizeof(recorded));
+#else
+  return false;
+#endif
+}
+bool ownerQualifiedForPeer(const char *peerIpv4) {
+#if RR_HAS_MICROLINK
+  ElfDigest accepted{};
+  if (!ReaderPaths::fixtureProfile || !peerIpv4 || !readQualifiedElf(accepted))
+    return false;
+  const auto profile = readProfile(true, true);
+  return !profile.url.empty() && profile.peer == peerIpv4;
 #else
   return false;
 #endif

@@ -49,6 +49,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -82,11 +83,30 @@ const char *idleError = nullptr;
 std::string fixtureAuthKey;
 enum class NativeFault { None, Cancel, Short };
 NativeFault nativeFault = NativeFault::None;
+std::atomic<bool> observingOnline{false};
 
 void event(const char *step, const char *status, const char *value = "-") {
   if (mode == Mode::Normal) return;
   std::printf("\nRR1 %s %s %s %s\n", runId, step, status, value);
   std::fflush(stdout);
+}
+
+void onlineMarker(const char *kind, const char *label) {
+  static std::mutex ordering;
+  std::lock_guard lock(ordering);
+  char value[70];
+  snprintf(value, sizeof(value), "%s,%s,%lld", kind, label, esp_timer_get_time() / 1000);
+  event("online-journey", "OBSERVED", value);
+}
+
+void beginOnline(const char *scope) {
+  onlineMarker("begin", scope);
+  observingOnline = true;
+}
+
+void endOnline(const char *scope) {
+  observingOnline = false;
+  onlineMarker("end", scope);
 }
 
 void measurements(const char *phase) {
@@ -496,6 +516,7 @@ void saveDownloadedPassage(const std::string &name, const std::string &digest, c
 void network() {
   std::string url, digest, pem, name;
   receiveNetwork(false, url, digest, pem);
+  if (!ownsDirectory() || !SettingsStore::claimFixture()) bootFailure("network-ui-profile");
   catalogStage("params-accepted");
   reachShelf();
   catalogStage("shelf-ready");
@@ -507,8 +528,10 @@ void network() {
     snprintf(value, sizeof(value), "%u,%u,%u", counts.initialTimeout, counts.peerReset, counts.peerEof);
     event("connect-reasons", "OBSERVED", value);
   };
-  const char *err = ribbitNetworkProbe(url.c_str(), pem.c_str(), digest.c_str(), name,
+  beginOnline("lan");
+  const char *err = ribbitNetworkProbe(url.c_str(), pem.c_str(), digest.c_str(), runId, name,
       [](const char *step) { event("network-check", "OBSERVED", step); });
+  endOnline("lan");
   if (err) {
     reportConnectRetries();
     // The network probe returns a fixed diagnostic identifier; redact any other text.
@@ -1128,6 +1151,26 @@ void catalogStage(const char *phase) {
     if (!(seen.fetch_or(mask)&mask)) event("catalog-stage","OBSERVED",labels[index]);
     return;
   }
+}
+
+void onlineUx(const char *kind, const char *label) {
+  if (!observingOnline.load() || !kind || !label) return;
+  // Only compile-time UI roles and phases may cross USB. The selected book,
+  // server, challenge, addresses and all display text are intentionally absent.
+  constexpr std::string_view kinds[] = {"tap", "view", "work", "paint", "auto"};
+  constexpr std::string_view labels[] = {"online", "library", "book", "edition", "page", "back", "download",
+      "options", "catalog-sections", "cancel", "retry", "libraries", "shelf", "editions", "details", "saved",
+      "sections", "empty", "error", "prepare", "connect", "resolve", "tls", "transfer", "check", "index", "catalog-libraries", "sole-folder",
+      "sole-edition", "approval", "close"};
+  if (std::find(std::begin(kinds), std::end(kinds), kind) != std::end(kinds) &&
+      std::find(std::begin(labels), std::end(labels), label) != std::end(labels))
+    onlineMarker(kind, label);
+}
+
+void onlineBenchWork(bool begin) {
+  if (mode != Mode::Network && mode != Mode::Native) return;
+  observingOnline = !begin;
+  onlineMarker(begin ? "pause" : "resume", "checks");
 }
 
 const char *nativeFixtureAuthKey() {

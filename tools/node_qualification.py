@@ -28,6 +28,7 @@ def verified_file(path, digest, require):
 
 
 def same_reader(report, installed, require):
+    check(report.get("native_owner_reference") == installed.get("native_owner_reference"), require)
     check(report.get("operation")=="verify-installed" and report.get("status")=="PASS" and
           report.get("flash_verified") is True and installed.get("flash_verified") is True and
           report.get("owner_restored") is True and report.get("cleanup")=="PASS" and
@@ -93,6 +94,11 @@ def core_contents(core,installed,runner):
     check(challenges==["real-challenge-cancel-radio-off","reader-ttl-expired-radio-off"] and
           core["native_preflight"].get("status")=="PASS" and core["native_preflight"].get("scenarios")==challenges,req)
     check_core_cycles(core,req)
+    if core.get("native_owner_reference"):
+        from native_owner_reference import verify_bindings
+        from online_measurements import verify_suite
+        verify_bindings(core, ("native", "nativesleep"), req)
+        verify_suite(core, "native", req, archived=True)
     order=[]
     for stage,name,value in (("native","download-save",None),("nativeres","identity",core["elf_sha256"]),
             ("nativeres","download-resume-sha256",KNOWN_SHA256),("nativeres","native-shelf-reopen","same-passage-radio-off"),
@@ -134,6 +140,8 @@ def qualify_node(link,elf,args,runner):
     link.boot(STAGE,elf)
     link.ready()
     link.wait("native-params",status="READY")
+    from native_owner_reference import send_binding
+    send_binding(link)
     for field in (str(int(time.time())),profile.url,profile.peer,str(nas),station.get("ssid","").encode().hex() or "-",
                   station.get("password","").encode().hex() or "-","-",key,"1" if args.private_login_display else "0"):
         link.send(field)
@@ -157,6 +165,9 @@ def qualify_node(link,elf,args,runner):
 
 
 def evidence(*,node_report,core,require,finished):
+    if finished:
+        from native_owner_reference import verify_bindings
+        verify_bindings(node_report, ("nativenode",), require)
     out=node_report["native_node_revocation"]
     primary=core["native_qualification"]["node"]
     events=[e for e in node_report["events"] if e["boot"]==STAGE]

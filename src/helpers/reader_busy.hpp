@@ -2,7 +2,8 @@
 #include <cstdint>
 
 namespace ReaderBusy {
-enum class Action { Refresh, Display, Orientation, Opening, Layout, Index, Storage, Waveform, Network, Clock };
+enum class Action { Refresh, Display, Orientation, Opening, Layout, Index, Storage, Waveform, Network, Clock,
+                    RemoveFiles, StopUpload };
 
 // Foreground operations nest. Waveform guards the physical refresh without drawing another frame.
 void begin(Action action);

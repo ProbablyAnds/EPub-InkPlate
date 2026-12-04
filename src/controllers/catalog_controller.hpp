@@ -16,7 +16,7 @@ public:
   void restoreDemo();
   bool demoSleepProbe(bool beforeSleep);
   const char *settingsProbe(bool beforeSleep);
-  const char *selectFixtureTitle(const std::string &url, const std::string &pem);
+  const char *selectFixtureTitle(const std::string &url, const std::string &pem, const char *uiUrl = nullptr);
   const char *saveFixtureTitle(std::string &basename);
   void fixtureApproval(const char *url);
   const char *selectNativeFixtureTitle(bool relayOnly);
@@ -73,6 +73,8 @@ private:
     Roots,
     Verify,
     Browse,
+    Options,
+    Sections,
     Private,
     Gateway,
     TestGateway,
@@ -130,7 +132,7 @@ private:
   Field field = Field::SSID;
   KeyboardViewer keyboard;
   Catalog::Profile profile, draft;
-  bool fixtureRelay = false;
+  bool fixtureRelay = false, quickSession = false, retryQuick = false, automaticDetail = false;
   int64_t retryStopAt = 0;
   AppController::Ctrl afterStop = AppController::Ctrl::NONE;
   static constexpr const char *stoppingNotice = "Private connection is still stopping.";
@@ -145,6 +147,7 @@ private:
   std::vector<WIFI::Network> networks;
   std::vector<Hit> hits;
   Opds::Feed feed, parentFeed;
+  std::optional<Opds::Feed> sections;
   bool parentCached = false;
   CatalogQueue::Journal queue;
   std::optional<ReaderBusy::Modal> progressBoundary;
@@ -169,11 +172,13 @@ private:
   void search();
   void confirm(Action, const std::string &);
   void message(const std::string &, View, Action retry = Action::Back);
-  void browse(Location, bool back = false, bool reconnect = false);
+  void browse(Location, bool back = false, bool reconnect = false, bool quick = false);
+  void openEntry(size_t index, bool automatic = false);
+  bool indexDownloaded(std::string &name);
   void download(bool checkEdition = false, bool refreshEntry = false);
   const char *run(const char *label,
                   const std::function<const char *(Opds::Transfer &, const Opds::Cancel &)> &operation,
-                  bool usesCatalog = true);
+                  bool usesCatalog = true, Catalog::Phase activity = Catalog::Phase::OpeningShelf);
 };
 extern CatalogController catalogController;
 #endif

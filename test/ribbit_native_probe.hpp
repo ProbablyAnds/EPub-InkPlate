@@ -17,8 +17,15 @@ bool receiveStationField(std::string &decoded, unsigned maxBytes) {
 Catalog::Profile receiveNativeProfile(bool preflight = false, std::string *revocationKey = nullptr) {
   event(preflight ? "preflight-params" : "native-params", "READY");
   Catalog::Profile profile;
-  std::string clock, nas, station, password, display;
-  if (!line(clock, 10, 10000) || clock.size() != 10 || clock.find_first_not_of("0123456789") != clock.npos ||
+  std::string clock, nas, station, password, display, acceptedOwner;
+  if (!line(clock, 24, 10000)) bootFailure("native-params");
+  if (clock.starts_with("NP2 ")) {
+    acceptedOwner = clock.substr(4);
+    if ((mode != Mode::Native && mode != Mode::NativeSleep) || acceptedOwner.size() != 16 ||
+        acceptedOwner.find_first_not_of("0123456789abcdef") != acceptedOwner.npos ||
+        !line(clock, 10, 5000)) bootFailure("native-owner-reference");
+  }
+  if (clock.size() != 10 || clock.find_first_not_of("0123456789") != clock.npos ||
       (!preflight && !line(profile.url, Opds::MAX_URL, 5000)) || !line(profile.peer, 15, 5000) ||
       !line(nas, 15, 5000) || !receiveStationField(station, 32) || !receiveStationField(password, 64) ||
       (!preflight && (!line(fixtureAuthKey, 159, 5000) || !revocationKey || !line(*revocationKey, 159, 5000) ||
@@ -32,6 +39,11 @@ Catalog::Profile receiveNativeProfile(bool preflight = false, std::string *revoc
   privateLoginDisplay = display == "1";
   profile.label = "Private catalog";
   profile.native = true;
+  if (!acceptedOwner.empty()) {
+    if (!fixtureAuthKey.empty() || !NativeTunnel::useQualifiedOwner(acceptedOwner.c_str(), profile.peer.c_str()))
+      bootFailure("native-owner-reference");
+    event("native-owner-bound", "OBSERVED", acceptedOwner.c_str());
+  }
   if (!preflight && (!SettingsStore::claimFixture() || !Catalog::saveNative(profile))) bootFailure("native-profile");
   if ((!station.empty() && !wifi.setTestStation(station, password)) ||
       !wifi.configureNativeFixtureEgress(nas.c_str())) bootFailure("native-station");
@@ -214,12 +226,15 @@ void nativeTransferFaults(const Catalog::Profile &trusted, std::string &revocati
   else qualifyNodeRevocation(trusted, revocationKey);
   for (auto fault : {NativeFault::Cancel, NativeFault::Short}) {
     reachShelf();
+    const char *scope = fault == NativeFault::Cancel ? "cancel" : "short";
+    beginOnline(scope);
     if (const char *error = catalogController.selectNativeFixtureTitle(false)) nativeFailure(error);
     const int count = booksDir.getBookCount();
     nativeFault = fault;
     bool existed = false;
     std::string name;
     reason = catalogController.saveNativeFixtureTitle(name, existed);
+    endOnline(scope);
     nativeFault = NativeFault::None;
     const char *kind = fault == NativeFault::Cancel ? ".cancel." : ".short.";
     if (!reason || !strstr(reason, kind) || existed || !name.empty() || !radioOff() ||
@@ -266,10 +281,12 @@ void qualifyNative() {
     snprintf(number, sizeof(number), "%u", cycle);
     event("native-cycle", "PASS", number);
     reachShelf();
+    beginOnline("native");
     if (const char *why = catalogController.selectNativeFixtureTitle(cycle == 2)) nativeFailure(why);
     if (!wifi.verifyNativeFixtureEgress()) nativeFailure("native.underlay");
     event("native-underlay", "PASS", "err-rte");
     if (cycle == 1 && !diagnostic) {
+      onlineBenchWork(true);
       const auto *keyError = CatalogKeyQualification::check(profile, runId, [](const char *step, int code) {
         for (const char *known : {"catalog-key-create","catalog-key-before","catalog-key-rotate",
                                   "catalog-key-after","catalog-key-primary","catalog-key-delete"}) {
@@ -281,6 +298,7 @@ void qualifyNative() {
           }
         }
       });
+      onlineBenchWork(false);
       event("native-key-revocation", "OBSERVED", keyError ? "unverified" : "revoked-original-works");
     }
     const auto before = NativeTunnel::snapshot();
@@ -291,6 +309,7 @@ void qualifyNative() {
     bool existing = false;
     std::string name;
     if (const char *why = catalogController.saveNativeFixtureTitle(name, existing)) nativeFailure(why);
+    endOnline("native");
     const auto after = NativeTunnel::snapshot();
     if (existing || strncmp(before.node, after.node, sizeof(before.node))) nativeFailure("native.fresh");
     emitNativeCounters("native-after", after);

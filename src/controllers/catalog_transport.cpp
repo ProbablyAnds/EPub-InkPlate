@@ -199,10 +199,12 @@ const char *openGet(esp_http_client_config_t &cfg, HttpClient &client, int64_t d
 } // namespace
 namespace Catalog {
 void phase(Phase step, int32_t total) {
-  if (step == Phase::Joining)
+  if (step == Phase::Joining || step == Phase::Tunnel || step == Phase::OpeningShelf || step == Phase::RequestingBook)
     last = {};
   expected = total;
-  stage = step;
+  if (stage.exchange(step) != step) {
+    if (const auto *label=progressStage(step)) ReaderSelfTest::onlineUx("work",label);
+  }
 }
 Phase phase() { return stage.load(); }
 int32_t expectedBytes() { return expected.load(); }

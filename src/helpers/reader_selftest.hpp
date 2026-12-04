@@ -12,6 +12,8 @@ namespace ReaderSelfTest {
   void configureDisplay();
   void beforeLibrary();
   void catalogStage(const char *phase);
+  void onlineUx(const char *kind, const char *label);
+  void onlineBenchWork(bool begin);
   const char *nativeFixtureAuthKey();
   bool nativeRouteProbe();
   void nativeFixtureLogin(const char *url);

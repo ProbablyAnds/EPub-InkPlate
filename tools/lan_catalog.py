@@ -9,6 +9,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import ssl
 import struct
@@ -25,6 +26,39 @@ PREFIX = "/rr-fixture/catalog/"
 SOURCE = Path(__file__).resolve().parents[1] / "test/fixtures/minimal.epub"
 ATOM = "http://www.w3.org/2005/Atom"
 ACQ = "http://opds-spec.org/acquisition"
+SLOW_SHELF_SECONDS = 3.5
+
+
+def online_feed(path, nonce):
+    """The UI fixture has two libraries, two books and two advertised EPUB editions."""
+    if not re.fullmatch(r"[0-9a-f]{24}", nonce):
+        raise ValueError("invalid UI fixture nonce")
+
+    def folder(identifier, title, href):
+        return (f'<entry><id>{identifier}</id><title>{title}</title><link rel="subsection" '
+                f'type="application/atom+xml" href="{href}?run={nonce}"/></entry>')
+
+    def edition(identifier, title, author):
+        return (f'<entry><id>urn:ribbit:lan:{identifier}</id><title>{title}</title><author><name>{author}</name></author>'
+                f'<link rel="{ACQ}" type="application/pdf" href="unsupported.pdf"/>'
+                f'<link rel="{ACQ}" type="application/epub+zip" href="../files/{identifier}"/></entry>')
+
+    reading = edition("a", "Reading edition", "Aster Reed")
+    feeds = {
+        "root": ("root", "Kavita", folder("recent", "Recently Added", "recent") +
+                 folder("allLibraries", "All Libraries", "libraries")),
+        "libraries": ("libraries", "All Libraries", folder("library-Other library", "Other library", "other") +
+                      folder("library-Pond stories", "Pond stories", "pond")),
+        "other": ("library-Other library", "Other library", ""),
+        "recent": ("recent", "Recently Added", ""),
+        "pond": ("library-Pond stories", "Pond stories", folder("series-123", "Quiet Water", "quiet") +
+                 folder("series-456", "Lantern Pond", "editions")),
+        "quiet": ("series-123", "Quiet Water", reading),
+        "editions": ("series-456", "Lantern Pond", reading + edition("b", "Illustrated edition", "Willow Pike")),
+    }
+    identifier, title, entries = feeds[path]
+    return (f'<feed xmlns="{ATOM}"><id>{identifier}</id><title>{title}</title>'
+            '<author><name>Kavita</name><uri>https://www.kavitareader.com</uri></author>' + entries + '</feed>').encode()
 
 
 def book(author):
@@ -181,7 +215,21 @@ def serve(bind_ip, workdir, interface=None):
                     return self.send_error(404)
                 path = self.path[len(PREFIX):]
                 kind, chunks, cut = "application/xml; charset=utf-8", False, False
-                if path == "root":
+                delay_body = False
+                if path.startswith("ui/"):
+                    ui = re.fullmatch(r"ui/(root|libraries|other|recent|pond|quiet|editions)\?run=([a-f0-9]{24})", path)
+                    if not ui:
+                        return self.send_error(404)
+                    route, nonce = ui.groups()
+                    attempt = self.server.bump("ui_" + route, nonce)
+                    if not attempt:
+                        return self.send_error(429)
+                    if route == "other" and attempt == 1:
+                        self.server.bump("ui_retry_required", nonce)
+                        return self.send_error(503)
+                    delay_body = route == "libraries" and attempt == 1
+                    data = online_feed(route, nonce)
+                elif path == "root":
                     data = response_xml('<entry xml:base="shelves/"><id>urn:ribbit:shelf</id><title>Pond stories</title>'
                                         '<link type="application/atom+xml" rel="subsection" href="pond"/></entry>')
                 elif path == "shelves/pond":
@@ -219,6 +267,16 @@ def serve(bind_ip, workdir, interface=None):
                 else:
                     self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
+                if delay_body:
+                    # Deliver the beginning of the real XML so an HTTPS client
+                    # is waiting on the body for longer than the shelf dwell.
+                    self.wfile.write(data[:16])
+                    self.wfile.flush()
+                    started = time.monotonic_ns()
+                    time.sleep(SLOW_SHELF_SECONDS)
+                    elapsed_ms = (time.monotonic_ns() - started) // 1_000_000
+                    self.server.bump("ui_slow_body", nonce, elapsed_ms)
+                    data = data[16:]
                 if chunks:
                     for i in range(0, len(data), 401):
                         block = data[i:i + 401]
@@ -236,8 +294,18 @@ def serve(bind_ip, workdir, interface=None):
         counts = dict.fromkeys(("tcp", "tls", "tls_failed", "get"), 0)
         counts["by_interface"] = {nic: {} for nic in interfaces}
         lock = threading.Lock()
-        def bump(key, nic):
+        def bump(key, nic, nonce=None, elapsed_ms=None):
             with lock:
+                attempt = 0
+                if nonce is not None:
+                    runs = counts.setdefault("ui_runs", {})
+                    if nonce not in runs and len(runs) >= 256:
+                        return 0
+                    run = runs.setdefault(nonce, {})
+                    attempt = min(run.get(key, 0) + 1, 2**31-1)
+                    run[key] = attempt
+                    if elapsed_ms is not None:
+                        run["body_delay_ms"] = elapsed_ms
                 counts[key] = min(counts.get(key, 0) + 1, 2**31-1)
                 if nic in interfaces:
                     individual = counts["by_interface"][nic]
@@ -248,6 +316,7 @@ def serve(bind_ip, workdir, interface=None):
                 temp = tmp / "stats.new"
                 temp.write_text(json.dumps(counts))
                 os.replace(temp, workdir / "stats.json")
+                return attempt
         def handshake_message(connection, direction, _version, content, message, _data):
             if content.name == "HANDSHAKE" and message.name in (
                     "CLIENT_HELLO", "SERVER_HELLO", "CLIENT_KEY_EXCHANGE", "FINISHED"):
@@ -269,7 +338,7 @@ def serve(bind_ip, workdir, interface=None):
                 server.server_activate()
                 port = server.server_port
                 server.context = context
-                server.bump = lambda key, bound=nic: bump(key, bound)
+                server.bump = lambda key, nonce=None, delay=None, bound=nic: bump(key, bound, nonce, delay)
                 listeners.append(server)
             fixture = Fixture(f"https://{ip}:{port}{PREFIX}root", (tmp / "ca.pem").read_text(),
                               hashlib.sha256(books[1]).hexdigest(), interfaces[0] if len(interfaces)==1 else None,

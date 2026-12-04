@@ -509,8 +509,8 @@ auto EPub::retrieveFontsFromCss(CSSPtr &css) -> void {
                 first = false;
                 LOG_D("Displaying font loading msg.");
                 MsgViewer::show(
-                  MsgViewer::MsgType::INFO, false, false, "Retrieving Font(s)",
-                  "The application is retrieving font(s) from the EPub file. Please wait.");
+                  MsgViewer::MsgType::INFO, false, false, "Loading the publisher's fonts",
+                  "Reading the typefaces in this EPUB to lay out its pages.");
               }
             }
 

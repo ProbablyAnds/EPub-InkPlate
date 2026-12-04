@@ -555,7 +555,7 @@ void DevicePages::removeChosen() {
     draw();
     return;
   }
-  ReaderBusy::Scope busy(ReaderBusy::Action::Storage);
+  ReaderBusy::Scope busy(ReaderBusy::Action::RemoveFiles);
   std::vector<CardStorage::File> retained;
   outcomes.clear();
   bool changed = false;
@@ -825,7 +825,7 @@ void DevicePages::inputEvent(const EventMgr::Event &event) {
       else {
         progress.emplace(ReaderBusy::Action::Index);
         bookController.leave(true);
-        notice = "Changes are in progress, please wait";
+        notice = "Finding EPUBs on the SD card";
         draw();
         bool ok = booksDir.rebuild();
         notice = ok ? "Rescan complete · " +
@@ -909,7 +909,7 @@ void DevicePages::inputEvent(const EventMgr::Event &event) {
         break;
       }
       progress.emplace(ReaderBusy::Action::Clock);
-      notice = "Changes are in progress, please wait · Back cancels";
+      notice = "Getting the time from your server · Back cancels";
       draw();
       auto old = textSetting(Config::Ident::NTP_SERVER);
       putText(Config::Ident::NTP_SERVER, server);

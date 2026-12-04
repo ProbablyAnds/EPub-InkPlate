@@ -10,6 +10,7 @@
 #include "config.hpp"
 #if INKPLATE_6PLUS
 #include "helpers/reader_battery.hpp"
+#include "helpers/reader_selftest.hpp"
 #include "controllers/back_lit.hpp"
 #include "controllers/wifi.hpp"
 #include "controllers/original_touch.hpp"
@@ -225,6 +226,7 @@ bool tapMainNav(const EventMgr::Event &e,Tab caller) {
   case 0: booksDirController.revisitLibrary();appController.setController(AppController::Ctrl::DIR); break;
   case 1:
 #if INKPLATE_6PLUS
+    ReaderSelfTest::onlineUx("tap","online");
     appController.setController(AppController::Ctrl::CATALOG);
 #else
     readerSettings.hostOnline();

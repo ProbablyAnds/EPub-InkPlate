@@ -1,5 +1,6 @@
 #include "controllers/native_tunnel.hpp"
 #if RR_HAS_MICROLINK && EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+#include "controllers/catalog_profile.hpp"
 #include "controllers/native_tunnel_policy.hpp"
 #include "controllers/clock.hpp"
 #include "reader_paths.hpp"
@@ -20,6 +21,9 @@ microlink_t *client = nullptr;
 microlink_tcp_socket_t *stream = nullptr;
 uint32_t peer = 0;
 bool fixture = false, relayOnly = false, ephemeral = false, stopping = false;
+bool ownerCheckRequested = false;
+uint32_t qualifiedPeer = 0;
+char qualifiedOwner[17]{};
 char auth[160]{};
 portMUX_TYPE resultLock = portMUX_INITIALIZER_UNLOCKED;
 Snapshot observed{};
@@ -42,6 +46,25 @@ void waitMs(uint32_t ms) { vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS(ms))
 }
 
 bool active() { return ownsNetwork.load(); }
+bool useQualifiedOwner(const char *expectedNode, const char *peerIpv4) {
+  std::unique_lock lock(lifecycle, std::try_to_lock);
+  if (!lock || !ReaderPaths::fixtureProfile || active()) return false;
+  ownerCheckRequested = true;
+  const uint32_t address = peerAddress(peerIpv4);
+  if (!address || !expectedNode || strnlen(expectedNode, sizeof(qualifiedOwner)) != 16)
+    return false;
+  if (qualifiedPeer && (qualifiedPeer != address || strcmp(qualifiedOwner, expectedNode))) return false;
+  if (!Catalog::ownerQualifiedForPeer(peerIpv4) || !rr_ml_owner_matches(expectedNode)) return false;
+  qualifiedPeer = address;
+  memcpy(qualifiedOwner, expectedNode, sizeof(qualifiedOwner));
+  return true;
+}
+
+bool matchesOwner(const char *expectedNode) {
+  std::unique_lock lock(lifecycle, std::try_to_lock);
+  return lock && !ReaderPaths::fixtureProfile && !active() && rr_ml_owner_matches(expectedNode);
+}
+
 bool matchesPeer(const char *ip) {
   std::unique_lock lock(lifecycle, std::try_to_lock);
   return lock && client && !stopping && peer == peerAddress(ip) && rr_ml_policy_ready(client);
@@ -101,6 +124,9 @@ const char *start(const Options &opts, const Cancel &cancel, const Login &login)
   if (opts.fixture != ReaderPaths::fixtureProfile || ((opts.relayOnly || opts.ephemeral) && !opts.fixture) ||
       (opts.challengeTtlMs && (!opts.ephemeral || opts.challengeTtlMs > 60000)))
     return "Reader identity scope mismatch.";
+  const bool ownerCheck = opts.fixture && !opts.ephemeral && ownerCheckRequested;
+  if (ownerCheck && (qualifiedPeer != address || (opts.authKey && opts.authKey[0])))
+    return "Qualified reader identity or catalog does not match.";
   if (client) {
     if (!stopping && address == peer && opts.fixture == fixture && opts.relayOnly == relayOnly &&
         opts.ephemeral == ephemeral &&
@@ -134,6 +160,7 @@ const char *start(const Options &opts, const Cancel &cancel, const Login &login)
   cfg.rr_fixture = fixture;
   cfg.rr_relay_only = relayOnly;
   cfg.rr_ephemeral = ephemeral;
+  if (ownerCheck) memcpy(cfg.rr_qualified_owner, qualifiedOwner, sizeof(qualifiedOwner));
   client = microlink_init(&cfg);
   const char *error = nullptr;
   if (!client || microlink_start(client) != ESP_OK)
@@ -160,6 +187,7 @@ const char *start(const Options &opts, const Cancel &cancel, const Login &login)
       break;
     }
     if (state == ML_STATE_NEEDS_LOGIN) {
+      if (ownerCheck) { error = "The qualified reader requires authorization."; break; }
       if (!login) { error = "Approve this reader through private setup."; break; }
       char url[MICROLINK_AUTH_URL_MAX]{};
       if (microlink_get_auth_url(client, url, sizeof(url)) == ESP_OK && strcmp(shown, url) != 0) {
@@ -234,11 +262,11 @@ bool forgetFixture() {
 }
 bool forgetOwner() {
   std::unique_lock lock(lifecycle, std::try_to_lock);
-  return lock && !active() && rr_ml_forget(false);
+  return lock && !ReaderPaths::fixtureProfile && !active() && rr_ml_forget(false);
 }
 bool promoteFixture(const char *expectedNode) {
   std::unique_lock lock(lifecycle, std::try_to_lock);
-  return lock && !active() && rr_ml_promote_fixture(expectedNode);
+  return lock && !ReaderPaths::fixtureProfile && !active() && rr_ml_promote_fixture(expectedNode);
 }
 const char *expireEphemeral(const char *expectedNode, const Cancel &cancel) {
   std::unique_lock lock(lifecycle, std::try_to_lock);
@@ -293,6 +321,8 @@ Snapshot snapshot() { return {}; }
 bool forgetFixture() { return false; }
 bool forgetOwner() { return false; }
 bool promoteFixture(const char *) { return false; }
+bool useQualifiedOwner(const char *, const char *) { return false; }
+bool matchesOwner(const char *) { return false; }
 const char *expireEphemeral(const char *, const Cancel &) { return "Native reader tunnel unavailable."; }
 }
 #endif

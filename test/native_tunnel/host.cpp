@@ -2,6 +2,7 @@
 // an in-memory NVS and a deterministic simulated coordinator.
 #include "controllers/native_tunnel.hpp"
 #include "controllers/native_tunnel_policy.hpp"
+#include "controllers/catalog_profile.hpp"
 #include <array>
 #include <cassert>
 #include <cerrno>
@@ -16,7 +17,7 @@ std::map<int, Bytes> nvs;
 std::vector<netif *> interfaces;
 unsigned opens = 0, writes = 0, commits = 0, destroys = 0, joins = 0, checks = 0;
 bool policy = true, clockOk = true, stuck = false, writeFail = false, install = true;
-bool rejectExpired = true;
+bool rejectExpired = true, previousQualification = true;
 std::array<uint8_t, 32> expiringKey{};
 unsigned stackMargin = 1400, entropy = 0;
 microlink_t *current = nullptr;
@@ -29,6 +30,9 @@ void check(bool ok, const char *name) {
 }
 }
 namespace ReaderPaths { bool fixtureProfile = true; }
+bool Catalog::ownerQualifiedForPeer(const char *peer) {
+    return ReaderPaths::fixtureProfile && previousQualification && peer && !strcmp(peer, "100.65.2.3");
+}
 bool Clock::valid(time_t) { return clockOk; }
 void vTaskDelay(unsigned ticks) { ms += ticks; }
 int64_t esp_timer_get_time() { return ms * 1000; }
@@ -342,13 +346,19 @@ int main() {
     check(!start(f, never) && fp == snapshot().node && !snapshot().directTx && writes == 1,
           "reconnect retains keys and resets session counters");
     check(stop() && !promoteFixture("0000000000000000") && !promoteFixture("bad"), "reject wrong node");
+    check(!promoteFixture(fp.c_str()) && !matchesOwner(fp.c_str()), "fixture cannot promote or rearm owner mode");
+    ReaderPaths::fixtureProfile = false;
+    check(!promoteFixture("0000000000000000") && !promoteFixture("bad"), "owner checks promotion fingerprint");
     check(promoteFixture(fp.c_str()) && !nvs.count(1) && nvs.count(2), "promote specifically qualified node");
     check(promoteFixture(fp.c_str()), "repeat after interrupted handoff");
-    ReaderPaths::fixtureProfile = false;
+    check(matchesOwner(fp.c_str()) && !matchesOwner("bad"), "normal-mode read-only owner fingerprint");
     check(!start(owner, never) && fp == snapshot().node && stop(), "owner reuses qualified node");
     ReaderPaths::fixtureProfile = true;
     check(!start(f, never) && fp != snapshot().node, "second isolated identity is fresh");
-    auto other = snapshot(); check(stop() && !promoteFixture(other.node), "never replace different owner");
+    auto other = snapshot(); check(stop(), "second fixture disconnected");
+    ReaderPaths::fixtureProfile = false;
+    check(!promoteFixture(other.node), "never replace different owner");
+    ReaderPaths::fixtureProfile = true;
     check(forgetFixture() && !nvs.count(1) && nvs.count(2), "targeted fixture cleanup preserves owner");
     const uint8_t ok[] = {0x88}, tableUpdate[] = {0x3f, 0xe1, 0x1f, 0x88}, forbidden[] = {0x8d};
     check(rr_ml_headers_ok(ok, sizeof(ok), 4), "static 200 status");
@@ -366,5 +376,61 @@ int main() {
         check((e == nullptr) == rejects && !active(), "post-expiry requires genuine same-key rejection");
         check(nvs.size() == 1 && nvs.count(2), "disposable identity never occupies persisted slot");
     }
+    // A subsequent app-only update has only the promoted identity. Keep a
+    // stale, different fixture row here to prove it is ignored and preserved.
+    check(!start(f, never) && fp != snapshot().node && stop(), "unqualified fixture stays isolated");
+    const auto durable = nvs;
+    const auto previousWrites = writes, previousCommits = commits, previousEntropy = entropy;
+    ReaderPaths::fixtureProfile = false;
+    check(!useQualifiedOwner(fp.c_str(), f.peerIpv4), "normal boot cannot request qualification scope");
+    ReaderPaths::fixtureProfile = true;
+    previousQualification = false;
+    check(!useQualifiedOwner(fp.c_str(), f.peerIpv4), "previous owner qualification required");
+    failure(f, "Qualified reader identity or catalog does not match.");
+    previousQualification = true;
+    check(!useQualifiedOwner(nullptr, f.peerIpv4) && !useQualifiedOwner(fp.c_str(), "100.65.2.9") &&
+          !useQualifiedOwner("0000000000000000", f.peerIpv4), "stored peer and existing public key both required");
+    auto ownerBytes = nvs.at(2);
+    nvs.erase(2);
+    check(!useQualifiedOwner(fp.c_str(), f.peerIpv4), "missing owner rejected before handshake");
+    nvs[2] = ownerBytes;
+    nvs.at(2)[0] = 0;
+    check(!useQualifiedOwner(fp.c_str(), f.peerIpv4), "invalid owner version rejected");
+    nvs[2] = ownerBytes;
+    check(useQualifiedOwner(fp.c_str(), f.peerIpv4) && useQualifiedOwner(fp.c_str(), f.peerIpv4),
+          "accepted device-bound tuple can be received again");
+    check(!useQualifiedOwner(other.node, f.peerIpv4), "bound fixture cannot switch to stale peer identity");
+    Options foreign = f; foreign.peerIpv4 = "100.65.2.9";
+    failure(foreign, "Qualified reader identity or catalog does not match.");
+    Options withAuth = f; withAuth.authKey = "synthetic-local-test";
+    failure(withAuth, "Qualified reader identity or catalog does not match.");
+    check(!forgetOwner() && !promoteFixture(other.node), "qualification cannot modify durable owner");
+    check(!start(f, never) && fp == snapshot().node && current->rr_keys_saved, "new image uses promoted owner keys");
+    check(!useQualifiedOwner(fp.c_str(), f.peerIpv4) && start(withAuth, never), "live primary cannot change binding or auth");
+    rr_ml_sent(false, 89); rr_ml_received(false, 92);
+    check(expireEphemeral(fp.c_str(), never) && active() && stop(), "live upgrade primary cannot be expired");
+    Options forced = f; forced.relayOnly = true;
+    check(!start(forced, never) && fp == snapshot().node && current->config.rr_relay_only && stop(),
+          "new forced relay session keeps accepted identity");
+    unsigned prompts = 0;
+    nextState = ML_STATE_NEEDS_LOGIN;
+    check(start(f, never, [&](const char *) { ++prompts; }) && !prompts && !active(),
+          "prior owner that requires reauthorization cannot expose or follow a login");
+    nextState = ML_STATE_CONNECTED;
+    nvs.erase(2);
+    check(start(f, never) && !active() && !nvs.count(2), "missing owner on reconnect cannot rekey");
+    nvs[2] = durable.at(1);
+    check(start(f, never) && !active(), "changed owner on reconnect does not authenticate");
+    nvs[2] = ownerBytes;
+    check(durable == nvs && writes == previousWrites && commits == previousCommits && entropy == previousEntropy,
+          "primary qualification never generates keys or writes either namespace");
+    temporary.authKey = "synthetic-sacrificial-test";
+    check(!start(temporary, never) && !current->config.rr_qualified_owner[0] && !current->rr_keys_saved &&
+          fp != snapshot().node, "disposable keeps independent RAM keys when owner binding exists");
+    auto expendable = snapshot();
+    rr_ml_sent(false, 89); rr_ml_received(false, 92);
+    check(!expireEphemeral(expendable.node, never) && durable == nvs, "only the disposable self-expires");
+    check(!start(f, never) && fp == snapshot().node && stop() && durable == nvs,
+          "unchanged owner still connects after disposable expiry");
     printf("%u native tunnel checks passed\n", checks);
 }

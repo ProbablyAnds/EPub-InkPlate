@@ -39,7 +39,7 @@ def public_observation(name, outcome, value, expected, require):
     require(outcome in {"PASS", "READY", "OBSERVED", "METRIC", "FAIL", "BLOCKED"},
             "native-protocol", "invalid private event status")
     observations = {"revoke-node", "revoke-before", "revoke-after", "download-resume-sha256",
-                    "native-map-stack", "native-map-node", "native-path"}
+                    "native-map-stack", "native-map-node", "native-path", "native-owner-bound"}
     if name in CATALOG_HTTP:
         require(outcome=="OBSERVED" and re.fullmatch("[0-5]?[0-9]{1,2}",value),
                 "catalog-key-http","invalid public HTTP observation")
@@ -180,6 +180,8 @@ def inputs(args, runner):
 def send_travel_params(link, args, runner):
     profile, nas, station = inputs(args, runner)
     link.wait("preflight-params", status="READY")
+    from native_owner_reference import send_binding
+    send_binding(link)
     for value in (str(int(time.time())), profile.peer, str(nas),
                   station.get("ssid", "").encode().hex() or "-",
                   station.get("password", "").encode().hex() or "-"):
@@ -244,6 +246,8 @@ def qualify(link, elf, args, runner):
     link.boot({"automatic": "nativeauto", "revoked": "nativeauto", "derp": "nativederp"}.get(diagnostic, "native"), elf)
     link.ready()
     link.wait("native-params", status="READY")
+    from native_owner_reference import send_binding
+    send_binding(link)
     try:
         for value in (str(int(time.time())), profile.url, profile.peer, str(nas),
                       station.get("ssid", "").encode().hex() or "-",
@@ -311,6 +315,10 @@ def qualify(link, elf, args, runner):
         node = link.wait("native-node")
         require(re.fullmatch(r"(?!0{16}$)[a-f0-9]{16}", node) and result.setdefault("node", node) == node,
                 "native-node", "reader-owned node fingerprint missing or changed")
+        if "native_owner_reference" in link.report:
+            stage = link.report.get("native_owner_boots", {}).get(link.stage, {})
+            require(node == stage.get("node") == link.report["native_owner_reference"]["node"],
+                    "native-owner-reference", "acquisition did not use the verified existing reader identity")
         if catalog_proof and cycle==1 and result["embedded_catalog_revocation"]=="unverified":
             require(catalog_proof["primary_node"]==node,"catalog-key-evidence","live reader differs from catalog key receipts")
             result["catalog_key_evidence"]=catalog_proof
@@ -353,6 +361,12 @@ def qualify(link, elf, args, runner):
             result["download_verification"]["card_sha256"] = digest
             if binding:
                 result["catalog_credential"]=dict(binding=binding,outcome="fresh-epub",observed_unix_ns=time.time_ns())
+            if getattr(args, "online_ux_checks", False) or "native_owner_reference" in link.report or link.report.get("online_journeys"):
+                from online_measurements import verify_suite
+                verify_suite(link.report, "probe", require)
+            if "native_owner_reference" in link.report:
+                from native_owner_reference import verify_bindings
+                verify_bindings(link.report, (link.stage,), require)
             result["status"] = "PASS"
             return
         if cycle != 2 and route == "direct":
@@ -403,6 +417,12 @@ def qualify(link, elf, args, runner):
     require(link.wait("native-sleep-wake") == "timer-radio-off", "native-sleep-wake",
             "missing real timer wake or unexpected radio activity")
     gates["sleep"] = "PASS"
+    if "native_owner_reference" in link.report:
+        from native_owner_reference import verify_bindings
+        verify_bindings(link.report, ("native", "nativesleep"), require)
+    if getattr(args, "online_ux_checks", False) or "native_owner_reference" in link.report or link.report.get("online_journeys"):
+        from online_measurements import verify_suite
+        verify_suite(link.report, "native", require)
     missing = sorted(REQUIRED_GATES - {gate for gate in gates if gates[gate] == "PASS"})
     if deferred and missing==["node_revocation"] and gates.get("node_revocation")=="DEFERRED":
         result["outstanding_gates"]=missing

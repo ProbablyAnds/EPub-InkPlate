@@ -80,41 +80,86 @@ void checkProgress() {
   ProgressPaint progress;
   int frames = 0;
   auto count = [&](Phase, size_t) { ++frames; };
+  int64_t time = 0;
   progress.beginRequest();
   for (Phase stage : {Phase::Preparing, Phase::Joining, Phase::Tunnel, Phase::Resolving,
-                      Phase::TLS, Phase::Reading, Phase::Checking, Phase::Indexing}) {
+                      Phase::TLS, Phase::OpeningShelf, Phase::RequestingBook, Phase::Indexing}) {
     phase(stage);
-    progress.received(100);
-    assert(!progress.update(true, count));
+    assert(!progress.update(true,false,time,-1,count));
+    time += 5000;
+    assert(!progress.update(true,false,time,-1,count));
   }
   assert(frames == 0);
-  progress.beginRequest();
-  assert(progress.update(false, count));
+  ProgressPaint warm;
+  warm.beginRequest(Phase::OpeningShelf);
   phase(Phase::TLS);
-  assert(progress.update(false, count));
+  assert(!warm.update(false,true,0,-1,count));
+  assert(!warm.update(false,true,2399,-1,count));
+  assert(warm.update(false,true,2400,-1,count));
+  warm.beginRequest();
+  phase(Phase::Reading);
+  assert(!warm.update(true,false,3000,612,count));
+  warm.received(612);
+  assert(!warm.update(true,false,8000,612,count));
+  warm.beginRequest();
+  phase(Phase::Reading);
+  warm.received(24);
+  assert(!warm.update(true,false,8000,612,count));
+  assert(!warm.update(true,false,10399,612,count));
+  assert(warm.update(true,false,10400,612,count));
+  assert(!warm.update(true,false,13000,612,count));
+  phase(Phase::Checking);
+  assert(!warm.update(true,false,13100,-1,count));
+  assert(warm.update(true,false,14000,-1,count));
+  assert(!warm.update(true,false,16000,-1,count));
+  std::cout << "PASS native radio stays quiet and only a genuinely slow shelf or check earns progress feedback\n";
+
+  ProgressPaint book;
+  book.presented(Phase::RequestingBook,0);
+  book.beginRequest(Phase::RequestingBook);
   phase(Phase::Receiving);
-  assert(!progress.update(true, count));
-  progress.received(4096);
-  assert(progress.update(true, count) && !progress.update(true, count));
-  std::cout << "PASS native joins, control, TLS and feed reads keep prepainted actions; LAN stages and EPUB bytes repaint\n";
+  assert(!book.update(true,false,1000,2614,count));
+  book.received(2614);
+  assert(!book.update(true,false,5000,2614,count));
+  book.beginRequest(Phase::RequestingBook);
+  phase(Phase::Receiving);
+  book.received(32);
+  assert(!book.update(true,false,5000,2614,count));
+  assert(!book.update(true,false,7999,2614,count));
+  assert(book.update(true,false,8000,2614,count));
+  assert(!book.update(true,false,12000,2614,count));
+  std::cout << "PASS completed small EPUB suppresses its extra body frame while a stalled small EPUB reports bytes\n";
+
+  ProgressPaint large;
+  large.beginRequest();
+  phase(Phase::Receiving);
+  large.received(8192);
+  assert(!large.update(true,false,0,-1,count));
+  assert(large.update(true,false,900,-1,count));
+  large.received(12288);
+  assert(!large.update(true,false,3800,-1,count));
+  large.received(81920);
+  assert(large.update(true,false,3800,-1,count));
+  large.received(163840);
+  assert(!large.update(true,false,5000,-1,count));
+  std::cout << "PASS unknown-length EPUB reports meaningful byte increments with a minimum panel interval\n";
 
   std::binary_semaphore painted(0), releasePanel(0), begin(0), joined(0);
-  progress.received(8192);
   std::thread painter([&] {
-    assert(progress.update(true, [&](Phase, size_t) {
+    assert(large.update(true,false,5800,-1,[&](Phase, size_t) {
       painted.release();
       releasePanel.acquire();
       assert(phase() == Phase::Receiving);
     }));
   });
   painted.acquire();
-  std::thread request([&] { begin.release(); progress.beginRequest(); joined.release(); });
+  std::thread request([&] { begin.release(); large.beginRequest(); joined.release(); });
   begin.acquire();
   assert(!joined.try_acquire_for(std::chrono::milliseconds(10)));
   releasePanel.release();
   request.join();
   painter.join();
-  assert(phase() == Phase::Joining && !progress.update(true, count));
+  assert(phase() == Phase::Joining && !large.update(true,false,8500,-1,count));
   std::cout << "PASS following catalog request cannot start the radio while an EPUB progress frame is painting\n";
 }
 

@@ -14,6 +14,7 @@ Profile selectedProfile();
 bool saveNative(const Profile &profile);
 bool selectNative(bool selected);
 bool nativeQualified();
+bool ownerQualifiedForPeer(const char *peerIpv4);
 bool qualifyNativeImage();
 bool clearFixtureSettings();
 bool saveHome(const Profile &profile);

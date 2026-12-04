@@ -2,7 +2,9 @@
 #include "../../test/ribbit_network_probe.hpp"
 #include "controllers/catalog_transport.hpp"
 #include "controllers/catalog_controller.hpp"
+#include "controllers/catalog_profile.hpp"
 #include "controllers/wifi.hpp"
+#include "helpers/reader_selftest.hpp"
 #include "screen.hpp"
 #include "models/books_dir.hpp"
 #include "models/page_locs.hpp"
@@ -25,7 +27,7 @@ bool isImportStem(const std::string &stem) {
          suffix.substr(1).find_first_not_of("0123456789") == suffix.npos && atoi(suffix.c_str() + 1) <= 31;
 }
 } // namespace
-const char *ribbitNetworkProbe(const char *url, const char *ca, const char *expected, std::string &name,
+const char *ribbitNetworkProbe(const char *url, const char *ca, const char *expected, const char *run, std::string &name,
                                void (*passed)(const char *)) {
   const auto pass = [&](const char *id) {
     if (passed)
@@ -33,14 +35,18 @@ const char *ribbitNetworkProbe(const char *url, const char *ca, const char *expe
   };
   if (!ReaderPaths::fixtureProfile)
     return "network.profile";
-  if (!url || !ca || !expected || strlen(url) > Opds::MAX_URL || strlen(ca) > 4096 || strlen(expected) != 64)
+  if (!url || !ca || !expected || !run || strlen(run) != 24 || strspn(run, "0123456789abcdef") != 24 ||
+      strlen(url) > Opds::MAX_URL || strlen(ca) > 4096 || strlen(expected) != 64)
     return "network.config";
   pageLocs.stopControlTask();
   if (wifi.connected())
     return "network.ui_expect_offline";
-  if (auto failure = catalogController.selectFixtureTitle(url, ca))
+  const std::string uiRoot = Opds::resolve(url, std::string("ui/root?run=") + run);
+  if (uiRoot.empty()) return "network.ui_root";
+  if (auto failure = catalogController.selectFixtureTitle(url, ca, uiRoot.c_str()))
     return failure;
   pass("ui-title");
+  ReaderSelfTest::onlineBenchWork(true);
   if (!wifi.fixtureLanOnly())
     return "network.ui_route";
   pass("isolation");
@@ -111,13 +117,16 @@ const char *ribbitNetworkProbe(const char *url, const char *ca, const char *expe
   if (!err || strcmp(err, "Download cancelled."))
     return "network.cancel";
   pass("cancel");
+  ReaderSelfTest::onlineBenchWork(false);
   if (auto failure = catalogController.saveFixtureTitle(name))
     return failure;
   pass("ui-import");
   auto noTransfer = [](const std::string &, size_t, bool, const Opds::Sink &, std::string &) -> const char * {
     return "Unexpected duplicate fetch.";
   };
-  if (Opds::importBook(storage, noTransfer, url, shelf.rows[1], other, active, expected) || other != name)
+  const auto savedProfile = Catalog::homeProfile();
+  if (savedProfile.url != uiRoot || savedProfile.key.empty() ||
+      Opds::importBook(storage, noTransfer, savedProfile.key, shelf.rows[1], other, active, expected) || other != name)
     return "network.duplicate";
   pass("duplicate");
   if (Opds::fileDigest(storage.books + "/" + name) != expected)

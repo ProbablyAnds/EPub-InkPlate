@@ -35,7 +35,9 @@ const char *activate(const char *run) {
   profile.native = true;
   if (Catalog::receiveHomeProfile(profile, true))
     return "activation-profile";
-  if (!NativeTunnel::promoteFixture(node))
+  // An upgrade qualifies the existing owner identity on the new firmware.
+  // Initial provisioning moves the separately qualified fixture identity into the owner slot.
+  if (!NativeTunnel::matchesOwner(node) && !NativeTunnel::promoteFixture(node))
     return "activation-identity";
   if (!Catalog::saveNative(profile) || !Catalog::qualifyNativeImage() || !Catalog::selectNative(true))
     return "activation-save";

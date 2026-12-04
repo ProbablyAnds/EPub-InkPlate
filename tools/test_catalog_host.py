@@ -2,6 +2,7 @@
 """Compile and test the catalog model and import transaction against temporary HTTPS."""
 from pathlib import Path
 import json
+import shlex
 import subprocess
 import tempfile
 
@@ -15,6 +16,9 @@ with tempfile.TemporaryDirectory() as tmp:
     run("c++", "-O1", "-std=c++23", "-pthread", "-DRIBBIT_CATALOG_TEST", "-Isrc",
         "test/catalog_worker_host.cpp", "-o", out/"catalog_worker_test")
     run(out/"catalog_worker_test")
+    freetype=shlex.split(subprocess.check_output(["pkg-config","--cflags","--libs","freetype2"], text=True))
+    run("c++","-O1","-std=c++23","-Isrc","test/catalog_status_host.cpp",*freetype,"-o",out/"catalog_status_test")
+    run(out/"catalog_status_test")
     run("cc", "-O1", "-c", "components/zip/src/miniz.c", "-o", out/"miniz.o")
     run("c++", "-O1", "-std=c++23", "-DRIBBIT_CATALOG_TEST", "-Isrc", "-Icomponents/zip/src",
         "-Icomponents/pugixml/src", "test/catalog_host.cpp", "src/models/opds.cpp",

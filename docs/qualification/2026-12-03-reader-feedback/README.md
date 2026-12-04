@@ -40,6 +40,9 @@ These firmware commits form a direct parent chain on `ribbitreader/catalog`.
 | Protect panel power-up, framebuffer growth and rendering-mode persistence | `67e7dbb` |
 | Exercise allocation refusal and four consecutive physical mode changes | `8917da9` |
 | Recheck standby fault status and live panel rails after a latched VCOM fault | `a4ef806` |
+| Freeze the firmware handoff and its evidence trail | `a36db25` |
+| Test 18 regulator scenarios, including 16 that must reject the frame | `ac318b3` |
+| Verify a usable private route before pairing and use the durable receipt to resolve a lost reply | `54ef603`, `b262a45` |
 
 ## Repeat the GTK checks
 
@@ -49,6 +52,7 @@ Run from `firmware/EPub-InkPlate` with the existing compiler, GTK 3, FreeType, O
 frame_dir=$(mktemp -d)
 manifest=$(realpath docs/qualification/2026-12-03-reader-feedback/host-frames.sha256)
 python3 -m unittest test.test_flash_and_test test.test_reader_trace
+python3 tools/test_original_panel_power.py
 python3 tools/test_library_host.py --screenshots "$frame_dir/normal"
 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 python3 tools/test_library_host.py --asan --screenshots "$frame_dir/asan"
 (cd "$frame_dir/normal" && sha256sum --check "$manifest")
@@ -57,7 +61,7 @@ ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 python3 tools/test_library_host.py -
 
 ## Repeat the hardware qualification
 
-Run from the **outer RibbitReader workspace** with the registered board, inserted microSD and available USB port. Use the archived build from the release record, including its app, ELF, partition table and build descriptors. Supply a local mode-0600 JSON containing the test WLAN’s `ssid` and `password`, plus the workstation’s private IPv4 address. Use the interface with the private address on the reader’s test WLAN.
+Run from the **outer RibbitReader workspace** with the registered board, inserted microSD and available USB port. Use the archived build from the release record, including its app, ELF, partition table and build descriptors. Supply a local mode-0600 JSON containing the test WLAN’s `ssid` and `password`, plus the workstation’s private IPv4 address. Use the interface with the private address on the reader’s test WLAN. If a second attached interface has an address on that same subnet, add a second `--lan-interface` argument. The browser checks the configured interfaces in the supplied order before pairing.
 
 ```bash
 : "${RIBBIT_BUILD_DIR:?set the verified candidate build directory}"

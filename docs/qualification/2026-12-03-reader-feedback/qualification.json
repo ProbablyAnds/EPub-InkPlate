@@ -1,0 +1,48 @@
+{
+  "firmware_source": "a36db25f127d068652822e4c030a2e97afd72ee6",
+  "extended_offline_run": {
+    "run": "d056fe10e7ede1d110ac70a7",
+    "build": "3.1.1-rrui-I6P-20261203-2346Z",
+    "app_bytes": 2849104,
+    "app_sha256": "c650f482f07a06284255dd535884f47a54f0711cd738544ea078804ea5c9ca3e",
+    "elf_sha256": "49d580df5eb5945bf314caef4e5c93f8e2460cfd237a5fd73c1d2548798c737b",
+    "qualification_scope": "offline-only",
+    "status": "PASS",
+    "offline": "PASS",
+    "network": "NOT RUN",
+    "capacity": "PASS",
+    "storage": "PASS",
+    "sleep_and_controls": "PASS",
+    "display_mode_cycles": {
+      "recovered_allocation_failure": true,
+      "completed_mode_changes": 4
+    },
+    "idle_timers": {
+      "ten_minute_elapsed_ms": 600000,
+      "host_elapsed_ms": 594054,
+      "ten_dispatch_idle_ms": 15002,
+      "never_dispatch_idle_ms": 15010,
+      "automatic_deep_sleep_wake": "timer",
+      "radio_off_after_wake": true,
+      "never_timer_armed_us": 0,
+      "never_wake_source": "uart0",
+      "never_usb_wake_ms": 12048
+    },
+    "owner_stability_seconds": 60,
+    "owner_restored": true,
+    "source_report": "d056fe10e7ede1d110ac70a7.json",
+    "source_sha256": "616fe0550d8def0d9b3560880ce0d1d5c522bfe407736bb70fff92bc55b35098",
+    "saved_light": 0,
+    "cold_warm_waveforms": 6,
+    "dedicated_resume": "18,2,1,eb133497",
+    "recovered_regulator_faults": 6
+  },
+  "earlier_private_attempt": {
+    "run": "841409c9df32701e3b52b4d9",
+    "status": "FAIL",
+    "first_failing_step": "upload",
+    "private_catalog_checks": 17,
+    "reconnects": 10,
+    "source_sha256": "25b011d26c7def6503a8d88d0c0e19aa65a173b890531bb46c291d562483d6da"
+  }
+}

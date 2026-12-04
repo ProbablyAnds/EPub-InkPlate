@@ -698,12 +698,12 @@ class PostFlashProtocol(unittest.TestCase):
                 with runner.zipfile.ZipFile(runner.io.BytesIO(book)) as epub:
                     self.assertIn("META-INF/container.xml",epub.namelist())
                 receipt.update(state="added",digest=runner.sha(book))
-                body=runner.json.dumps(receipt or {"error":"No completed receipt."}).encode()
+                body=runner.json.dumps(receipt).encode()
             elif path == "/status" and optional[-1].get("Authorization"):
                 self.assertEqual(optional[-1]["X-Request-ID"],request_id)
                 if not receipt:
                     res.status=404
-                body=runner.json.dumps(receipt).encode()
+                body=runner.json.dumps(receipt or {"error":"No completed receipt."}).encode()
             elif path == "/status":
                 res.status=403; body=b""
             else:

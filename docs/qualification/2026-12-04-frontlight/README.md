@@ -31,6 +31,8 @@ The release checks also cover the first redraw after lowering the Display slider
 
 The extended offline run `b6caa9dfda8038deb62f8a3f` passed all 14 menu transitions with 2,017 lamp readings and a longest gap of 13.417 ms. The first draw after each slider release held the new selection. The run restored the saved passage after sleep, checked eleven reading positions, and woke from the ten-minute timeout with the radio off. The final owner profile retained level 46. [Offline device verdict](qualification.json)
 
+The first private run, `623a0d64a37e788fdd5352f4`, passed the lamp checks, catalog requests, ten Wi-Fi reconnects and browser upload. Its overall verdict was **FAIL**. The acquired test book had the same SHA-256 and saved position `(1, 0)` across reboot. The page-body fingerprint was `90074b8b` before reboot and `fd78ab3b` afterward. The host rejected the difference. Four earlier private runs and a desktop render using the exact book and the pinned FreeType 2.14.3 reproduced `fd78ab3b`. This device run retained fingerprints only for these two frames, so the pixels responsible for the difference could not be identified from its log. The raw report is `reports/ui-v1-frontlight/device/623a0d64a37e788fdd5352f4.json` in the outer workspace.
+
 ## Reproduce the qualification
 
 The app SHA-256 is `7e4aaf2b593d11a26b7af63f192dee899a164903b6fce0503dfeef694e9ff086`. It was built from firmware commit `76eceb0` with ESP-IDF 5.5.4 and the original `INKPLATE_6PLUS` target. The pinned vendor revision is `7eed505`. CMake applies the original-board power changes to a build-local copy. The image, ELF, SDK configuration and partition map are archived at `firmware/.phase1/images/7e4aaf2b593d11a2/` in the outer workspace.

@@ -1,0 +1,290 @@
+{
+  "build": "3.1.2-rrui-I6P-20261204-0708Z",
+  "source_commit": "76eceb0a928e34bc69a073520e700ab3970b6280",
+  "original_driver": "7eed5055b6d1cf1a09d98431665865e51240910e",
+  "app_sha256": "7e4aaf2b593d11a26b7af63f192dee899a164903b6fce0503dfeef694e9ff086",
+  "elf_sha256": "5ff9d5796c099c1d662a69a3a4dc243a23d76a885779dae527197faac6fa94e5",
+  "app_bytes": 2850720,
+  "runs": [
+    {
+      "run": "b6caa9dfda8038deb62f8a3f",
+      "report_sha256": "7089e99faa95af54d410e2b53abd186312ae90b2e5747ae70dd9102855b3179a",
+      "scope": "extended offline",
+      "status": "PASS",
+      "normal_navigation": {
+        "menu-light-46-all": {
+          "target": 46,
+          "min": 46,
+          "max": 46,
+          "reads": 90,
+          "rail_windows": 1,
+          "max_gap_us": 13392,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-46-power": {
+          "target": 46,
+          "min": 46,
+          "max": 46,
+          "reads": 109,
+          "rail_windows": 1,
+          "max_gap_us": 13393,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-46-power-back": {
+          "target": 46,
+          "min": 46,
+          "max": 46,
+          "reads": 71,
+          "rail_windows": 1,
+          "max_gap_us": 13357,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-46-library": {
+          "target": 46,
+          "min": 46,
+          "max": 46,
+          "reads": 78,
+          "rail_windows": 1,
+          "max_gap_us": 13388,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-46-drawer": {
+          "target": 46,
+          "min": 46,
+          "max": 46,
+          "reads": 72,
+          "rail_windows": 1,
+          "max_gap_us": 12985,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-46-display": {
+          "target": 46,
+          "min": 46,
+          "max": 46,
+          "reads": 104,
+          "rail_windows": 1,
+          "max_gap_us": 13385,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-gray-back": {
+          "target": 55,
+          "min": 55,
+          "max": 55,
+          "reads": 446,
+          "rail_windows": 2,
+          "max_gap_us": 13417,
+          "full": 2,
+          "partial": 0
+        },
+        "menu-light-gray-library": {
+          "target": 55,
+          "min": 55,
+          "max": 55,
+          "reads": 197,
+          "rail_windows": 1,
+          "max_gap_us": 13409,
+          "full": 1,
+          "partial": 0
+        },
+        "menu-light-gray-drawer": {
+          "target": 55,
+          "min": 55,
+          "max": 55,
+          "reads": 175,
+          "rail_windows": 1,
+          "max_gap_us": 12173,
+          "full": 1,
+          "partial": 0
+        },
+        "menu-light-gray-display": {
+          "target": 55,
+          "min": 55,
+          "max": 55,
+          "reads": 201,
+          "rail_windows": 1,
+          "max_gap_us": 13391,
+          "full": 1,
+          "partial": 0
+        },
+        "menu-light-mono-back": {
+          "target": 63,
+          "min": 63,
+          "max": 63,
+          "reads": 227,
+          "rail_windows": 2,
+          "max_gap_us": 12920,
+          "full": 0,
+          "partial": 2
+        },
+        "menu-light-mono-library": {
+          "target": 63,
+          "min": 63,
+          "max": 63,
+          "reads": 78,
+          "rail_windows": 1,
+          "max_gap_us": 13394,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-mono-drawer": {
+          "target": 63,
+          "min": 63,
+          "max": 63,
+          "reads": 73,
+          "rail_windows": 1,
+          "max_gap_us": 12916,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-mono-display": {
+          "target": 63,
+          "min": 63,
+          "max": 63,
+          "reads": 96,
+          "rail_windows": 1,
+          "max_gap_us": 13033,
+          "full": 0,
+          "partial": 1
+        }
+      },
+      "menu_reads": 2017,
+      "max_menu_gap_us": 13417,
+      "positive_control": {
+        "status": "PASS",
+        "requested": 55,
+        "expected_idle_dip": 20,
+        "target": 55,
+        "first": 55,
+        "last": 55,
+        "min": 20,
+        "max": 55,
+        "reads": 17,
+        "powered_reads": 0,
+        "rail_windows": 0,
+        "shortest_window_reads": 0,
+        "max_gap_us": 11848,
+        "read_errors": 0,
+        "disabled_reads": 0,
+        "full": 0,
+        "partial": 0
+      },
+      "slider_releases": {
+        "guard-gray-drop": {
+          "status": "PASS",
+          "requested": 32,
+          "target": 32,
+          "first": 32,
+          "last": 32,
+          "min": 32,
+          "max": 32,
+          "reads": 174,
+          "powered_reads": 130,
+          "rail_windows": 1,
+          "shortest_window_reads": 130,
+          "max_gap_us": 12810,
+          "read_errors": 0,
+          "disabled_reads": 0,
+          "full": 1,
+          "partial": 0
+        },
+        "guard-mono-drop": {
+          "status": "PASS",
+          "requested": 20,
+          "target": 20,
+          "first": 20,
+          "last": 20,
+          "min": 20,
+          "max": 20,
+          "reads": 70,
+          "powered_reads": 30,
+          "rail_windows": 1,
+          "shortest_window_reads": 30,
+          "max_gap_us": 12899,
+          "read_errors": 0,
+          "disabled_reads": 0,
+          "full": 0,
+          "partial": 1
+        }
+      },
+      "resume_ui": "18,2,1,eb133497",
+      "display_mode_cycles": {
+        "recovered_allocation_failure": true,
+        "completed_mode_changes": 4
+      },
+      "owner_waveforms": [
+        {
+          "setting": "saved",
+          "light": 46,
+          "start": "cold",
+          "idle_ms": 10007,
+          "waveform_ms": 1358
+        },
+        {
+          "setting": "saved",
+          "light": 46,
+          "start": "warm",
+          "idle_ms": 17,
+          "waveform_ms": 665
+        },
+        {
+          "setting": "review",
+          "light": 55,
+          "start": "cold",
+          "idle_ms": 10001,
+          "waveform_ms": 1358
+        },
+        {
+          "setting": "review",
+          "light": 55,
+          "start": "warm",
+          "idle_ms": 18,
+          "waveform_ms": 665
+        },
+        {
+          "setting": "max",
+          "light": 63,
+          "start": "cold",
+          "idle_ms": 60001,
+          "waveform_ms": 1358
+        },
+        {
+          "setting": "max",
+          "light": 63,
+          "start": "warm",
+          "idle_ms": 17,
+          "waveform_ms": 666
+        }
+      ],
+      "owner_restored": true,
+      "owner_brightness": 46,
+      "owner_stable_seconds": 60,
+      "private_network": "NOT RUN"
+    }
+  ],
+  "offline_checks": {
+    "timer": {
+      "ten_minute_elapsed_ms": 600000,
+      "host_elapsed_ms": 594104,
+      "ten_dispatch_idle_ms": 15009,
+      "never_dispatch_idle_ms": 15008,
+      "automatic_deep_sleep_wake": "timer",
+      "radio_off_after_wake": true,
+      "never_timer_armed_us": 0,
+      "never_wake_source": "uart0",
+      "never_usb_wake_ms": 12054
+    },
+    "publisher_font": "PASS",
+    "recent_capacity": "PASS",
+    "storage": "PASS",
+    "legacy_inventory": {
+      "exact_matches": 2,
+      "backed_up": 2
+    }
+  }
+}

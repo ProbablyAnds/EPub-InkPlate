@@ -2,7 +2,7 @@
   "board": "original Inkplate 6PLUS",
   "reference_image": "3.1.1-rrui-I6P-20261203-2346Z",
   "owner_brightness": 46,
-  "data_source": "App-only engineering runs against the owner Library, with temporary brightness changes, on the connected USB power path. Raw DAC is 63 minus the selected brightness. A null entry means the DAC was unpowered. The active PG mask is 0xfa. These diagnostics sample at startup; only the separate release fixture measures during the actual menu redraws.",
+  "data_source": "App-only engineering runs against the owner Library, with temporary brightness changes, on the connected USB power path. Raw DAC is 63 minus the selected brightness. A null entry means the DAC was unpowered. The active PG mask is 0xfa. These diagnostics sample at startup. The release fixture measures throughout actual menu redraws.",
   "raw_evidence_directory": "reports/ui-v1-frontlight/device",
   "trials": [
     {
@@ -171,7 +171,7 @@
     },
     {
       "level": 63,
-      "method": "First owner Library waveform with lamp off, then selected brightness; 10 s idle",
+      "method": "First owner Library waveform with lamp off, then selected brightness and a 10-second idle",
       "cpu_mhz": 240,
       "test_image": "bcae52dffe3f6135b48d219b4bb84e36345c39089d2aab3e80ebb4c5bc2198fd",
       "elf": "df9970bb6bf88ece0c568bf7a0ffd74f371ac08bf49aeea2e198a89fd9d3e9c9",
@@ -196,7 +196,7 @@
     },
     {
       "level": 63,
-      "method": "First owner Library waveform with lamp off, then selected brightness; 90 s idle",
+      "method": "First owner Library waveform with lamp off, then selected brightness and a 90-second idle",
       "cpu_mhz": 240,
       "test_image": "40af554658992f2cbe789d175d848f264d91beec5cb85ae48d854d0e68f85b21",
       "elf": "911d807c29663869b6c883ecd93ebf5bfec5639071173f47afcca6be9289746e",

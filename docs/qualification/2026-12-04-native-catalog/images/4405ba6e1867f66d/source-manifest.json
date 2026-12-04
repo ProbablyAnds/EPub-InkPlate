@@ -1,0 +1,13 @@
+{
+  "version": "3.1.3-rrui-I6P-20261204-0934Z",
+  "target": "esp32",
+  "app_sha256": "4405ba6e1867f66d2264201cf1fae0116e8a5a32e7e25d6bba0046f2e0a35c4c",
+  "app_bytes": 2852032,
+  "elf_sha256": "a69ebe7c5bcc1cf1e90135850230998e99fe7b686a86793375a090cacda232c8",
+  "slot_bytes": 4128768,
+  "head": "fa7b5002d7754a7cf5fb5709cd8b3ea8e3a0dee7",
+  "working_source_patch": "working-source.patch",
+  "source_patch_sha256": "bc42dcd91abb4a6b1494add6583032476b4f89b21d2a0862dc457dbb649131f6",
+  "driver_revision": "7eed5055b6d1cf1a09d98431665865e51240910e",
+  "build_image": "espressif/idf@sha256:116f0526dfc87e764785370e59b88822e02cf4f9e1edd953cad5ed2d02672023"
+}

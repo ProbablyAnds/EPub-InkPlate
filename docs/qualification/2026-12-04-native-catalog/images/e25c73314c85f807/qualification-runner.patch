@@ -1,0 +1,1317 @@
+--- /dev/null
++++ b/test/test_catalog_key_evidence.py
+@@ -0,0 +1,311 @@
++import copy
++import hashlib
++import json
++from pathlib import Path
++import sys
++import tempfile
++from types import SimpleNamespace
++import unittest
++
++sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
++import catalog_key_evidence as evidence
++import flash_and_test as runner
++import native_qualification as native
++from test_native_qualification import FixtureLink
++from test_revocation_continuation import interrupted_report
++
++
++def physical(role, run, nonce, when, bindings):
++    original=interrupted_report()
++    stage={"register":"nativekreg","rotate":"nativekrot"}.get(role,"nativeauto")
++    bench=role in ("register","rotate")
++    rejected=role=="disposable_after"
++    app,elf=evidence.ORIGINAL_BENCH if bench else evidence.HANDOFF_IMAGE
++    node="0123456789abcdef"
++    def event(boot,k,s,v="-"):
++        return dict(boot=boot,step=k,status=s,value=v)
++    def metric(ms):
++        return "1,1,1,1,1,1,1,"+str(ms)
++    def e(k,s,v="-"):
++        return event(stage,k,s,v)
++    owner=[event("owner","identity","PASS",elf),event("owner","owner-context","PASS","1100aabb")]
++    pre=[e("identity","PASS",elf),e("native-params","READY"),e("native-cycle","PASS","1"),
++         e("native-map","METRIC",metric(10)),e("native-map-node","OBSERVED",node),
++         e("native-tls-start","METRIC",metric(12)),e("native-tls","METRIC",metric(16))]
++    other=[event("start","fixture-count","PASS","2")]
++    clean=[event("cleanup","identity","PASS",elf),event("cleanup","cleanup","PASS")]
++    report=dict(run=run,status="PASS",build="fixture",owner_reference=copy.deepcopy(original["owner_reference"]),
++                dispatcher_ready=copy.deepcopy(original["dispatcher_ready"]),owner_restored=True,cleanup="PASS",
++                flash_verified=True,app_sha256=app,elf_sha256=elf,
++                resources=[dict(boot=stage,sample=x["step"],native_cycle=1,node_fingerprint=node,
++                    boot_ms=int(x["value"].split(",")[-1])) for x in pre if x["status"]=="METRIC"])
++    report["owner_reference"]["status"]="PASS"
++    old,primary=bindings
++    if rejected:
++        transcript=pre+[e("native-path","OBSERVED","1,1,4,0"),e("native-operation","FAIL",evidence.UNAUTHORIZED),
++                        e("reset-ready","READY")]
++        storage=[event("storage","identity","PASS",elf),event("storage","storage-ui","PASS"),
++                 event("storage","display-mode-cycles","PASS","1,4"),event("storage","display-ui","PASS")]
++        result=dict(status="PASS",requested="revoked",node=node,cycles=[],storage_after_rejection="two-original-books-radio-off")
++    else:
++        storage=[]
++        transcript=pre+[e("native-underlay","PASS","err-rte")]
++        if bench:
++            transcript.append(e("bench-"+role,"READY"))
++            if role=="register":
++                transcript.append(e("bench-create-http","OBSERVED","200"))
++            transcript.append(e("bench-old-before","OBSERVED","200"))
++            if role=="register":
++                transcript.append(e("bench-private","READY"))
++            if role=="rotate":
++                for key,code in (("rotate-http","200"),("old-after","401"),("primary-after","200"),("delete-http","204")):
++                    transcript.append(e("bench-"+key,"OBSERVED",code))
++            transcript.append(e("bench-"+role,"PASS"))
++            state=dict(operation=role,status="PASS",record_nonce=nonce,registered_node=node,
++                       credential_binding=old,primary_binding=primary,old_before=200,observed_unix_ns=when)
++            if role=="rotate":
++                state.update(old_after=401,primary_after=200,rotated=True,deleted=True)
++            report["bench_key"]=state
++        transcript += [e("native-node","PASS",node),e("native-before","PASS","0,0,0,0"),
++            e("native-after","PASS","45,3400,0,0"),e("native-off","PASS","radio-and-tunnel-off"),
++            e("native-card","PASS",native.KNOWN_SHA256),e("native-probe-complete","PASS")]
++        result=dict(status="PASS",requested="automatic",node=node,download_verification={"card_sha256":native.KNOWN_SHA256},
++                    cycles=[dict(cycle=1,route="direct",radio_off=True,relay_forced=False,card_sha256=native.KNOWN_SHA256,
++                                 tunnel_bytes=dict(direct_tx=45,direct_rx=3400,derp_tx=0,derp_rx=0))])
++    if not bench:
++        result["catalog_credential"]=dict(binding=primary if role=="primary_after" else old,
++            outcome="http-401-verified" if rejected else "fresh-epub",observed_unix_ns=when)
++    report.update(events=owner+other+transcript+storage+clean+owner,native_route_probe=result)
++    return report
++
++
++class CatalogKeyEvidence(unittest.TestCase):
++    def setUp(self):
++        self.tmp=tempfile.TemporaryDirectory()
++        self.addCleanup(self.tmp.cleanup)
++        self.root=Path(self.tmp.name)
++        self.key=self.root/"binding"
++        self.key.write_bytes(bytes(range(32)))
++        self.key.chmod(0o600)
++        self.profile=self.root/"profile"
++        self.profile.write_text(json.dumps(dict(https_origin="https://test.example",peer_ipv4="100.70.1.9",opds_path="/opds/x")))
++        self.profile.chmod(0o600)
++        self.args=SimpleNamespace(catalog_binding_file=self.key,native_profile=self.profile,nas_lan_address="192.168.1.22",
++            travel_station=None,native_auth_key_file=None,native_revocation_key_file=None,private_login_display=False)
++        self.primary=evidence.credential_binding(self.key,"https://test.example","100.70.1.9","https://test.example/opds/x")
++        self.old=evidence.credential_binding(self.key,"https://test.example","100.70.1.9","https://test.example/opds/older")
++        self.records={role:physical(role,format(i+1,"x")*24,"1"*24,1_800_000_000_000_000_000+i,(self.old,self.primary))
++                      for i,role in enumerate(evidence.ROLES)}
++        self.current=copy.deepcopy(self.records["primary_after"])
++        self.current["run"]="9"*24
++
++    def bundle(self, records=None):
++        records=records or self.records
++        paths=[]
++        for role in evidence.ROLES:
++            path=self.root/(role+".json")
++            path.write_text(json.dumps(records[role]))
++            paths.append(path)
++        return evidence.manifest(Path(tempfile.mkdtemp(dir=self.root)),paths)
++
++    def test_binding_exact_bytes_permissions_and_separation(self):
++        import hmac
++        content=b"RibbitReader catalog credential v1\0https://test.example\0"+"100.70.1.9".encode()+b"\0https://test.example/opds/x"
++        self.assertEqual(self.primary,hmac.digest(bytes(range(32)),content,"sha256").hex())
++        self.assertNotEqual(self.primary,self.old)
++        self.key.chmod(0o644)
++        with self.assertRaises(ValueError):
++            evidence.credential_binding(self.key,"x","y","z")
++
++    def test_five_raw_independent_receipts_and_deferred_validation(self):
++        path,sha=self.bundle()
++        proof=evidence.catalog_proof(path,sha,self.current,self.primary,runner.require)
++        self.assertEqual(proof["primary_node"],"0123456789abcdef")
++        self.assertEqual(proof["outcome"],"disposable-acquired-then-401-primary-acquired")
++        self.assertEqual(len({v["run"] for v in proof["receipts"].values()}),5)
++        live=copy.deepcopy(self.current)
++        live.update(native_qualification=dict(node=proof["primary_node"],catalog_key_evidence=proof,
++                    embedded_catalog_revocation="unverified",catalog_credential_binding=self.primary))
++        live["events"].append(dict(boot="native",step="native-key-revocation",status="OBSERVED",value="unverified"))
++        evidence.verify_saved(live,path,sha,runner.require)
++        self.assertEqual(evidence.archived_manifest_path(path,proof,runner.require),path)
++        (path.parent/(self.records["rotate"]["run"]+".json")).write_text("{}")
++        with self.assertRaises(runner.Failure):
++            evidence.verify_saved(live,path,sha,runner.require)
++
++    @staticmethod
++    def image(record,pair):
++        record["app_sha256"],record["elf_sha256"]=pair
++        for event in record["events"]:
++            if event["step"]=="identity":
++                event["value"]=pair[1]
++
++    def measured_rotation(self, stored, rotated):
++        records=copy.deepcopy(self.records)
++        record=records["rotate"]
++        self.image(record,evidence.ROTATION_BENCH)
++        for name,before,key,value in (("bench-stored-ttl","bench-old-before","stored_ttl_s",stored),
++                                      ("bench-rotated-ttl","bench-old-after","rotated_ttl_s",rotated)):
++            events=record["events"]
++            at=next(i for i,e in enumerate(events) if e["step"]==before)
++            events.insert(at,dict(boot="nativekrot",step=name,status="OBSERVED",value=str(value)))
++            record["bench_key"][key]=value
++        return records
++
++    def test_attested_rotation_ttl_and_offline_replay(self):
++        for reg_image,stored,rotated in ((evidence.ORIGINAL_BENCH,14395,14402),
++                                        (evidence.ROTATION_BENCH,7080,7200)):
++            with self.subTest(stored=stored):
++                records=self.measured_rotation(stored,rotated)
++                self.image(records["register"],reg_image)
++                path,sha=self.bundle(records)
++                proof=evidence.catalog_proof(path,sha,self.current,self.primary,runner.require)
++                self.assertEqual(proof["bench_images"]["register"]["elf_sha256"],reg_image[1])
++                self.assertEqual(proof["bench_images"]["rotate"]["app_sha256"],evidence.ROTATION_BENCH[0])
++                self.assertEqual(proof["rotation_ttl"],dict(stored_ttl_s=stored,rotated_ttl_s=rotated))
++                native=dict(node=proof["primary_node"],catalog_key_evidence=proof,
++                            embedded_catalog_revocation="unverified",catalog_credential_binding=self.primary)
++                live=dict(copy.deepcopy(self.current),native_qualification=native)
++                live["events"].append(dict(boot="native",step="native-key-revocation",status="OBSERVED",value="unverified"))
++                evidence.verify_saved(live,path,sha,runner.require)
++                proof["rotation_ttl"]["stored_ttl_s"]+=1
++                with self.assertRaises(runner.Failure):
++                    evidence.verify_saved(live,path,sha,runner.require)
++
++    def test_unapproved_pairs_invalid_ttl_and_wrong_physical_chronology(self):
++        for issue in ("wrong-register","wrong-rotate-elf","wrong-rotate-app","reverse","unapproved-same",
++                      "foreign-handoff","missing-ttl","wrong-ttl-order","ttl-summary","boolean","duplicate-http",
++                      "before-tls","after-acquisition","ttl-mismatch","never-expires","window-boundary"):
++            with self.subTest(issue=issue):
++                stored,rotated={"ttl-mismatch":(7080,7201),"never-expires":(0,0),
++                                "window-boundary":(7320,7321)}.get(issue,(14400,14400))
++                reports=self.measured_rotation(stored,rotated)
++                current=copy.deepcopy(self.current)
++                reg,rot=reports["register"],reports["rotate"]
++                events=rot["events"]
++                if issue=="wrong-register": self.image(reg,("c"*64,evidence.ORIGINAL_BENCH[1]))
++                if issue=="wrong-rotate-elf": self.image(rot,(evidence.ROTATION_BENCH[0],evidence.ORIGINAL_BENCH[1]))
++                if issue=="wrong-rotate-app": self.image(rot,(evidence.ORIGINAL_BENCH[0],evidence.ROTATION_BENCH[1]))
++                if issue=="reverse":
++                    self.image(reg,evidence.ROTATION_BENCH)
++                    self.image(rot,evidence.ORIGINAL_BENCH)
++                if issue=="unapproved-same":
++                    for record in (reg,rot): self.image(record,("e"*64,"f"*64))
++                if issue=="foreign-handoff":
++                    for record in (current,reports["disposable_before"],reports["disposable_after"],reports["primary_after"]):
++                        self.image(record,("a"*64,"b"*64))
++                if issue=="missing-ttl": events.remove(next(e for e in events if e["step"]=="bench-stored-ttl"))
++                if issue=="wrong-ttl-order":
++                    index=next(i for i,e in enumerate(events) if e["step"]=="bench-rotated-ttl")
++                    events[index-1],events[index]=events[index],events[index-1]
++                if issue=="ttl-summary": rot["bench_key"]["rotated_ttl_s"]+=1
++                if issue=="boolean": rot["bench_key"]["stored_ttl_s"]=True
++                if issue=="duplicate-http":
++                    index=next(i for i,e in enumerate(events) if e["step"]=="bench-old-after")
++                    events.insert(index,dict(events[index],value="403"))
++                if issue in ("before-tls","after-acquisition"):
++                    block=[e for e in events if e["step"].startswith("bench-")]
++                    events[:]=[e for e in events if e not in block]
++                    name="native-tls" if issue=="before-tls" else "native-after"
++                    index=next(i for i,e in enumerate(events) if e["step"]==name)
++                    events[index:index]=block
++                path,sha=self.bundle(reports)
++                with self.assertRaises(runner.Failure):
++                    evidence.catalog_proof(path,sha,current,self.primary,runner.require)
++
++    def test_credential_scope_chronology_registration_cleanup_and_card_are_mandatory(self):
++        for issue in ("key","order","different-owner","wrong-app","no-rotation","substitute-failure","no-card-scan",
++                      "changed-card","same-node-missing","no-verified-tls"):
++            with self.subTest(issue=issue):
++                reports=copy.deepcopy(self.records)
++                old=reports["disposable_after"]
++                if issue=="key": old["native_route_probe"]["catalog_credential"]["binding"]=self.primary
++                if issue=="order": old["native_route_probe"]["catalog_credential"]["observed_unix_ns"]=12
++                if issue=="different-owner": reports["register"]["owner_reference"]["expected_context"]="deaddead"
++                if issue=="wrong-app": old["app_sha256"]="0"*64
++                if issue=="no-rotation": reports["rotate"]["events"]=[e for e in reports["rotate"]["events"] if e["step"]!="bench-rotate-http"]
++                if issue=="substitute-failure":
++                    next(e for e in old["events"] if e["step"]=="native-operation")["value"]="native.ui_verify.auth.h403.e0.t0.f0.s0"
++                if issue=="no-card-scan": old["events"]=[e for e in old["events"] if e["step"]!="storage-ui"]
++                if issue=="changed-card": reports["primary_after"]["native_route_probe"]["cycles"][0]["card_sha256"]="0"*64
++                if issue=="same-node-missing": reports["rotate"]["resources"][0]["node_fingerprint"]="3"*16
++                if issue=="no-verified-tls": old["events"]=[e for e in old["events"] if e["step"]!="native-tls"]
++                path,sha=self.bundle(reports)
++                with self.assertRaises(runner.Failure):
++                    evidence.catalog_proof(path,sha,self.current,self.primary,runner.require)
++
++    def test_expected_401_runs_real_storage_protocol_and_other_device_failure_propagates(self):
++        self.args.native_probe="revoked"
++        report=self.records["disposable_after"]
++        class Probe(FixtureLink):
++            def __init__(self, cause):
++                super().__init__()
++                self.report=copy.deepcopy(report)
++                self.cause=cause
++                self.storage=[]
++            def wait(self,step,**opts):
++                if step=="native-underlay":
++                    raise runner.Failure("native-operation",self.cause)
++                if self.stage=="storage":
++                    self.storage.append(step)
++                    return "1,4" if step=="display-mode-cycles" else "-"
++                return super().wait(step,**opts)
++        link=Probe(evidence.UNAUTHORIZED)
++        native.qualify(link,report["elf_sha256"],self.args,runner)
++        self.assertEqual(link.storage,["storage-ui","display-mode-cycles","display-ui"])
++        self.assertEqual(link.report["native_route_probe"]["catalog_credential"]["outcome"],"http-401-verified")
++        link=Probe("native.ui_verify.transport.h0.e2.t0.f0.s0")
++        with self.assertRaises(runner.Failure) as failed:
++            native.qualify(link,report["elf_sha256"],self.args,runner)
++        self.assertEqual(failed.exception.reason,link.cause)
++        self.assertFalse(link.storage)
++        accepted=FixtureLink()
++        with self.assertRaises(runner.Failure) as accepted_error:
++            native.qualify(accepted,report["elf_sha256"],self.args,runner)
++        self.assertEqual(accepted_error.exception.step,"native-revoked")
++        self.assertNotEqual(accepted.report["native_route_probe"]["status"],"PASS")
++
++    def test_401_only_allows_one_clean_park_and_a_subsequent_inventory(self):
++        for issue in ("live-no-park","saved-no-park","after-401","failed-park","double-park","wrong-park",
++                      "earlier-failure","storage-before-rejection","display-unverified"):
++            with self.subTest(issue=issue):
++                report=copy.deepcopy(self.records["disposable_after"])
++                events=report["events"]
++                park=next(i for i,e in enumerate(events) if e["boot"]=="nativeauto" and e["step"]=="reset-ready")
++                if issue in ("live-no-park","saved-no-park"): del events[park]
++                if issue=="after-401": events.insert(park,dict(events[park],step="native-cycle",status="PASS",value="2"))
++                if issue=="failed-park": events[park]["status"]="FAIL"
++                if issue=="double-park": events.insert(park,events[park].copy())
++                if issue=="wrong-park": events[park]["value"]="sd-pad-isolation"
++                if issue=="earlier-failure": events.insert(park-1,dict(events[park-1],value="native.ui_verify.auth.h403"))
++                if issue=="storage-before-rejection":
++                    storage=[e for e in events if e["boot"]=="storage"]
++                    events[:]=[e for e in events if e["boot"]!="storage"]
++                    events[park-1:park-1]=storage
++                if issue=="display-unverified": next(e for e in events if e["step"]=="display-mode-cycles")["value"]="0,4"
++                if issue=="live-no-park":
++                    self.assertEqual(evidence.rejected(report,runner.require,require_inventory=False),"0123456789abcdef")
++                else:
++                    with self.assertRaises(runner.Failure):
++                        evidence.rejected(report,runner.require,require_inventory=True)
++
++    def test_complete_native_retains_embedded_unverified_and_binds_supplemental_outcome(self):
++        path,sha=self.bundle()
++        self.args.catalog_key_evidence=path
++        self.args.catalog_key_evidence_sha256=sha
++        link=FixtureLink({"native-key-revocation":"unverified"})
++        link.report=copy.deepcopy(self.current)
++        link.report["run"]=link.run
++        link.report["resources"]=[]
++        native.qualify_preflight(link,self.current["elf_sha256"],self.args,runner)
++        native.qualify(link,self.current["elf_sha256"],self.args,runner)
++        result=link.report["native_qualification"]
++        self.assertEqual(link.report["native"],"PASS")
++        self.assertEqual(result["embedded_catalog_revocation"],"unverified")
++        self.assertEqual(result["catalog_key_evidence"]["manifest_sha256"],sha)
++        self.assertEqual(len(result["cycles"]),10)
++        self.assertEqual(result["download_verification"]["offline_passage"],"PASS")
++
++
++if __name__=="__main__":
++    unittest.main()
+--- a/test/test_flash_and_test.py
++++ b/test/test_flash_and_test.py
+@@ -405,6 +405,19 @@
+                          address=32, register=18, esp_err_t=263, timeout_ms=40,
+                          transfer_us=29991, coverage_us=43518)])
+ 
++    def test_sd_failure_records_the_driver_stage_and_code_without_serial_text(self):
++        link = runner.Link(SimulatedSerial(), RUN, {"events": []})
++        link.stage = "owner"
++        for line in (b"sdmmc_io: sdmmc_io_reset: unexpected return: 0x104 private-suffix",
++                     b"vfs_fat_sdmmc: sdmmc_card_init failed (0x104). private-suffix",
++                     b"SDCard: Failed to setup the SD card (ESP_ERR_INVALID_SIZE). private-suffix"):
++            link.diagnostic(line)
++        self.assertEqual(link.report["diagnostics"], [
++            {"boot": "owner", "sd_io_reset_code": 260},
++            {"boot": "owner", "sd_init_stage": "sdmmc_card_init failed", "sd_init_code": 260},
++            {"boot": "owner", "sd_mount": "ESP_ERR_INVALID_SIZE"},
++        ])
++
+     def test_sampler_diagnostics_only_allow_failed_fixture_registers_and_numeric_timings(self):
+         link = runner.Link(SimulatedSerial(), RUN, {"events": []})
+         valid = b"RRTRACE lamp-read 46,0,259,20,87,38140"
+--- a/test/test_native_provision.py
++++ b/test/test_native_provision.py
+@@ -104,6 +104,20 @@
+                     cold_reset="power-on", cold_boot_evidence=trace,
+                     passage_frames={"download-source": page, "download-restored": page})
+         native = dict(common, native_qualification=dict(cycles=cycles, download_verification=book))
++        primary, disposable = "1" * 16, "2" * 16
++        def metric(ms):
++            return "1,1,1,1,1,1,1," + str(ms)
++        phases = [("identity","PASS",common["elf_sha256"]),("native-params","READY","-"),("native-map","METRIC",metric(5)),
++                  ("native-map-node","OBSERVED",primary),("native-tls-start","METRIC",metric(6)),
++                  ("native-tls-rejected","METRIC",metric(7)),("native-fault","PASS","bad-certificate"),
++                  ("native-tls-start","METRIC",metric(8)),("native-tls","METRIC",metric(9)),("revoke-node","OBSERVED",disposable),
++                  ("revoke-before","OBSERVED","0,0,0,0"),("revoke-after","OBSERVED","4,8,0,0"),
++                  ("revoke-result","OBSERVED","same-keys-rejected"),("native-key-revocation","OBSERVED","revoked-original-works")]
++        native["events"] = [dict(boot="native",step=k,status=s,value=v) for k,s,v in phases]
++        native["resources"] = [dict(boot="native",native_cycle=0,sample=k,boot_ms=int(v.split(",")[-1]),
++                                    node_fingerprint=primary) for k,s,v in phases if s=="METRIC"]
++        native["native_qualification"].update(node=primary,revocation_test=dict(node=disposable,before=[0,0,0,0],
++            after=[4,8,0,0],tunnel_bytes=dict(direct_tx=4,direct_rx=8,derp_tx=0,derp_rx=0),outcome="same-keys-rejected"))
+         reports = [common, common, native]
+         check_saved_reports(installed, reports, runner)
+         for record, key, bad in ((native, "elf_sha256", "0" * 64), (native, "owner_reference", reference | {"expected_context": "00000000"}),
+--- /dev/null
++++ b/test/test_revocation_continuation.py
+@@ -0,0 +1,197 @@
++import copy
++import hashlib
++import json
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
++import flash_and_test as runner
++import native_qualification as native
++import revocation_continuation as proof
++from test_native_qualification import FixtureLink
++from types import SimpleNamespace
++
++
++def interrupted_report():
++    """Synthetic original report with two actual protocol-shaped owner and native transcripts."""
++    elf = "e" * 64
++    saved = "1100aabb"
++    primary, other = "1" * 16, "2" * 16
++    def event(boot, name, status, value):
++        return dict(boot=boot, step=name, status=status, value=value)
++    def metric(ms):
++        return "1,1,1,1,1,1,1," + str(ms)
++    owner = [event("owner","identity","PASS",elf), event("owner","owner-context","PASS",saved)]
++    phases = [("identity","PASS",elf),("native-params","READY","-"),("native-map","METRIC",metric(10)),
++              ("native-map-node","OBSERVED",primary),("native-tls-start","METRIC",metric(20)),
++              ("native-tls-rejected","METRIC",metric(30)),("native-fault","PASS","bad-certificate"),
++              ("native-tls-start","METRIC",metric(50)),("native-tls","METRIC",metric(60)),
++              ("revoke-node","OBSERVED",other),("revoke-before","OBSERVED","2,3,0,0"),
++              ("revoke-after","OBSERVED","23,157,0,0"),("revoke-result","OBSERVED","same-keys-rejected")]
++    events = (owner + [event("native",k,s,v) for k,s,v in phases] +
++              [event("cleanup","identity","PASS",elf),event("cleanup","cleanup","PASS","-")] + owner)
++    return dict(run="5"*24, operation="verify-installed", build="original-6plus-fixture", app_sha256="d"*64,
++                elf_sha256=elf, status="FAIL", native="FAIL", owner_restored=True, flash_verified=True,
++                cleanup="PASS",reason="reader restarted before the requested assertion",first_failing_step="native-fault",
++                events=events, resources=[dict(boot="native",native_cycle=0,sample=k,boot_ms=int(v.split(",")[-1]),
++                                                node_fingerprint=primary) for k,s,v in phases if s=="METRIC"],
++                owner_reference=dict(status="INCOMPLETE",reference_build="prior",reference_run="6"*24,
++                    expected_context=saved,boots=[dict(boot="owner",context_matches=True,observed_context=saved,
++                        dispatcher="library",boot_ms=7000+i) for i in range(2)]),
++                dispatcher_ready=[dict(boot="owner",controller="library",boot_ms=7000+i) for i in range(2)],
++                native_qualification=dict(gates=dict(bad_certificate="PASS"), revocation_test=dict(node=other,
++                    before=[2,3,0,0],after=[23,157,0,0],tunnel_bytes=dict(direct_tx=21,direct_rx=154,derp_tx=0,derp_rx=0),
++                    outcome="same-keys-rejected")))
++
++
++class ContinueLink(FixtureLink):
++    def __init__(self, source, outcome="enrollment-unverified"):
++        self.primary, _ = proof.wrong_certificate(source, runner.require)
++        super().__init__({"native-node": self.primary, "native-sleep-live": self.primary})
++        self.after = outcome
++        self.report = copy.deepcopy(source)
++        self.report["run"] = self.run
++        for key in ("private_approval_displays", "native_qualification", "native_preflight", "native"):
++            self.report.pop(key, None)
++        cut = next(i for i, e in enumerate(self.report["events"])
++                   if e["boot"] == "native" and e["step"] == "native-fault" and e["value"] == "bad-certificate")
++        self.report["events"] = [e for i,e in enumerate(self.report["events"]) if e["boot"] != "native" or i <= cut]
++
++    def wait(self, step, **kwargs):
++        if step == "revoke-result":
++            cleanup = next(i for i,e in enumerate(self.report["events"]) if e["boot"] == "cleanup")
++            self.report["events"].insert(cleanup, dict(boot="native",step=step,status="OBSERVED",value=self.after))
++            return self.after
++        val = super().wait(step, **kwargs)
++        if step == "native-after":
++            for s in self.report["resources"]:
++                if s.get("native_cycle") == self.cycle:
++                    s["node_fingerprint"] = self.primary
++                    s["boot"] = "native"
++        return val
++
++
++class Continuation(unittest.TestCase):
++    def setUp(self):
++        self.tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.tmp.cleanup)
++        self.source = interrupted_report()
++        self.source_path = Path(self.tmp.name) / (self.source["run"] + ".json")
++        self.source_path.write_text(json.dumps(self.source))
++        self.digest = hashlib.sha256(self.source_path.read_bytes()).hexdigest()
++        file = Path(self.tmp.name) / "fixture"
++        file.write_text(json.dumps(dict(https_origin="https://example.test", peer_ipv4="100.66.0.8",
++                                        opds_path="/fixture")))
++        file.chmod(0o600)
++        self.args = SimpleNamespace(native_profile=file,nas_lan_address="192.168.1.99",travel_station=None,
++                     native_auth_key_file=None,native_revocation_key_file=None,private_login_display=False,
++                     native_revocation_report=self.source_path,native_revocation_sha256=self.digest)
++
++    def test_hashed_archive_and_independently_unapproved_repeat(self):
++        link = ContinueLink(self.source)
++        native.qualify_preflight(link, self.source["elf_sha256"], self.args, runner)
++        native.qualify(link, self.source["elf_sha256"], self.args, runner)
++        result = link.report["native_qualification"]
++        self.assertEqual(result["revocation_test"], {"outcome":"enrollment-unverified"})
++        self.assertEqual(result["revocation_continuation"]["source_revocation"]["after"], [23,157,0,0])
++        self.assertEqual(result["revocation_continuation"]["report_sha256"], self.digest)
++        self.assertEqual(result["revocation_continuation"]["source_status"], "FAIL")
++        self.assertEqual(result["gates"], dict.fromkeys(native.REQUIRED_GATES,"PASS"))
++        self.assertEqual(len(result["cycles"]),10)
++        receipt = result["revocation_continuation"]
++        located = proof.archived_source_path(Path(self.tmp.name)/"new-run.json", receipt, runner.require)
++        self.assertEqual(located,self.source_path)
++        proof.verify_saved(link.report, located, None, runner.require)
++        proof.verify_saved(link.report, self.source_path, self.digest, runner.require)
++        with self.assertRaises(runner.Failure):
++            proof.verify_saved(link.report, self.source_path, "0"*64, runner.require)
++        with self.assertRaises(runner.Failure):
++            proof.archived_source_path(self.source_path, {"source_run":"../outside"}, runner.require)
++        for key in ("primary_node","report_sha256","source_run","registered_owner_reference","source_revocation"):
++            live = copy.deepcopy(link.report)
++            del live["native_qualification"]["revocation_continuation"][key]
++            with self.subTest(key=key), self.assertRaises(runner.Failure):
++                proof.verify_saved(live, self.source_path, self.digest, runner.require)
++        with self.assertRaises(runner.Failure):
++            proof.verify_saved(link.report, None, self.digest, runner.require)
++        live=copy.deepcopy(link.report)
++        live["resources"]=[s for s in live["resources"] if s.get("native_cycle") != 9]
++        with self.assertRaises(runner.Failure):
++            proof.verify_saved(live, self.source_path, self.digest, runner.require)
++
++    def test_recovery_requires_both_hashes_owner_dispatcher_and_exact_pinned_report(self):
++        for field in ("app_sha256","elf_sha256","build"):
++            live = ContinueLink(self.source).report
++            live[field] = "f"*64
++            with self.subTest(field=field), self.assertRaises(runner.Failure):
++                proof.load_source(self.source_path, self.digest, live, runner.require)
++        for field in ("context_matches","observed_context","dispatcher","boot_ms"):
++            live = ContinueLink(self.source).report
++            del live["owner_reference"]["boots"][0][field]
++            with self.subTest(field=field), self.assertRaises(runner.Failure):
++                proof.load_source(self.source_path, self.digest, live, runner.require)
++        modified=Path(self.tmp.name)/"altered.json"
++        modified.write_bytes(self.source_path.read_bytes()+b" ")
++        with self.assertRaises(runner.Failure):
++            proof.load_source(modified, self.digest, ContinueLink(self.source).report, runner.require)
++        for key,value in (("run","bad/name"),("run","a"*24),("first_failing_step","revocation"),
++                          ("reason","unrelated failure")):
++            changed = dict(self.source)
++            changed[key]=value
++            modified.write_text(json.dumps(changed))
++            recomputed=hashlib.sha256(modified.read_bytes()).hexdigest()
++            with self.subTest(source_key=key), self.assertRaises(runner.Failure):
++                proof.load_source(modified, recomputed, ContinueLink(self.source).report, runner.require)
++
++    def test_mismatched_primary_wrong_ca_and_non_enrollment_failure_remain_outstanding(self):
++        link = ContinueLink(self.source,"expiry-unverified")
++        native.qualify_preflight(link, self.source["elf_sha256"], self.args, runner)
++        with self.assertRaises(runner.Failure):
++            native.qualify(link, self.source["elf_sha256"], self.args, runner)
++        self.assertEqual(link.report["native_qualification"]["gates"]["node_revocation"],"BLOCKED")
++        self.assertNotIn("revocation_continuation",link.report["native_qualification"])
++        for variation in ("other-node", "missing-tls-rejection", "login-display"):
++            link = ContinueLink(self.source)
++            if variation == "other-node":
++                link.changed["native-node"] = "789abcde01234567"
++            elif variation == "missing-tls-rejection":
++                link.report["events"] = [e for e in link.report["events"] if e["step"] != "native-tls-rejected"]
++            else:
++                link.report["private_approval_displays"] = ["reader"]
++            native.qualify_preflight(link, self.source["elf_sha256"], self.args, runner)
++            with self.subTest(variation=variation), self.assertRaises(runner.Failure):
++                native.qualify(link, self.source["elf_sha256"], self.args, runner)
++            self.assertNotEqual(link.report["native"],"PASS")
++
++    def test_revocation_rejects_missing_peer_traffic_or_same_device(self):
++        primary, events = proof.wrong_certificate(self.source,runner.require)
++        original = self.source["native_qualification"]["revocation_test"]
++        for change in ("no-rx","no-tx","bad-peer","no-get","no-rejection"):
++            data,receipt=copy.deepcopy(events),copy.deepcopy(original)
++            if change in ("no-rx","no-tx"):
++                counts = [7,0,0,0] if change=="no-rx" else [0,7,0,0]
++                next(e for e in data if e["step"]=="revoke-after")["value"]=",".join(map(str,counts))
++                receipt.update(after=counts,tunnel_bytes=dict(zip(proof.DIRECTIONS,counts)))
++            elif change=="bad-peer":
++                next(e for e in data if e["step"]=="revoke-node")["value"]=primary
++                receipt["node"]=primary
++            else:
++                removed="native-tls" if change=="no-get" else "revoke-result"
++                data=[e for e in data if e["step"] != removed]
++            with self.subTest(change=change),self.assertRaises(runner.Failure):
++                proof.revocation(data,receipt,primary,runner.require)
++
++    def test_only_bounded_numeric_panel_events_enter_the_host_evidence(self):
++        link = runner.Link(object(),"f"*24,{"events":[]})
++        link.stage = "native"
++        for n in range(14):
++            link.diagnostic(f"RRTRACE app {n},7,1,-1".encode())
++        link.diagnostic(b"RRTRACE app 2,7,1,private")
++        self.assertEqual([entry["boot_ms"] for entry in link.report["recent_native_refresh"]],list(range(6,14)))
++        self.assertNotIn("private",str(link.report))
++
++
++if __name__ == "__main__":
++    unittest.main()
+--- /dev/null
++++ b/tools/catalog_key_evidence.py
+@@ -0,0 +1,321 @@
++"""Bind disposable Kavita credentials to five independent physical reader receipts."""
++import argparse
++import hashlib
++import hmac
++import json
++import os
++from pathlib import Path
++import re
++import stat
++
++from revocation_continuation import owner_binding
++
++ROLES = ("register", "disposable_before", "rotate", "disposable_after", "primary_after")
++UNAUTHORIZED = "native.ui_verify.auth.h401.e0.t0.f0.s0"
++# Public SHA-256 of each archived app and its embedded, independently hashed ELF.
++HANDOFF_IMAGE = (
++    "e25c73314c85f807f7c9c3752f3cd3ce44b2029a39ebb56a9bcd87fd8bcc1aa8",
++    "ede99cf14f4c06e09555c63b7a2937da5b3a26674d924cf9cb6433c739ad5ed6",
++)
++ORIGINAL_BENCH = (
++    "fb49965f0c0fb2598c5c064d0f29eb86c9bbbf2c7b75a29370a85f26dfaae015",
++    "481b0239ae9f7278d5d8a4a73606acdcc48e0d5b2e2f825f0dbdd40eae832f08",
++)
++ROTATION_BENCH = (
++    "90a0dc77dfefb35d8066e49b5a39488f99548bbffd82ab0977103793ab2effb1",
++    "9b99bffe2f4d2eb8051c25365bb2bcdcbbbf65ff24cb2029e0c13d67c1010587",
++)
++
++
++def credential_binding(binding_file, origin, peer, url):
++    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
++    with os.fdopen(os.open(binding_file, flags), "rb") as stream:
++        info = os.fstat(stream.fileno())
++        if not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
++                stat.S_IMODE(info.st_mode) == 0o600 and info.st_size == 32):
++            raise ValueError("Expected a private, owner-only 32-byte catalog binding key")
++        key = stream.read(33)
++    if len(key) != 32:
++        raise ValueError("Invalid private catalog binding key")
++    parts = [b"RibbitReader catalog credential v1", *(x.encode("ascii") for x in (origin,peer,url))]
++    if any(b"\0" in x for x in parts):
++        raise ValueError("Invalid catalog credential fields")
++    return hmac.digest(key, b"\0".join(parts), "sha256").hex()
++
++
++def check(value, require):
++    require(value,"catalog-key-evidence","physical catalog credential receipts or reader/owner binding differ")
++
++
++def hashed(path, digest, require):
++    data = path.read_bytes()
++    check(re.fullmatch("[0-9a-f]{64}", digest) and hashlib.sha256(data).hexdigest() == digest, require)
++    return json.loads(data)
++
++
++def scoped_events(report, stage):
++    return [e for e in report["events"] if e.get("boot") == stage]
++
++
++def point(events, name, status, require, value=None):
++    matches = [(i, e["value"]) for i, e in enumerate(events) if e["step"] == name and e["status"] == status
++               and (value is None or e["value"] == value)]
++    check(len(matches) == 1, require)
++    return matches[0]
++
++
++def reader(report, stage, require):
++    check(report.get("status") == "PASS" and report.get("flash_verified") is True and
++          report.get("owner_restored") is True and report.get("cleanup") == "PASS" and
++          report["owner_reference"].get("status") == "PASS" and
++          len([b for b in report["owner_reference"]["boots"] if b["boot"] == "owner"]) >= 2 and
++          all(re.fullmatch("[0-9a-f]{64}",report[k]) for k in ("app_sha256","elf_sha256")) and
++          not report.get("private_approval_displays"), require)
++    binding = owner_binding(report, require, complete=False)
++    ordered=report["events"]
++    owners=[i for i,e in enumerate(ordered) if e["boot"]=="owner" and e["step"]=="owner-context" and e["status"]=="PASS"]
++    probe=[i for i,e in enumerate(ordered) if e["boot"]==stage and e["step"]=="identity" and
++           e["status"]=="PASS" and e["value"]==report["elf_sha256"]]
++    clean=[i for i,e in enumerate(ordered) if e["boot"]=="cleanup" and e["step"]=="cleanup" and e["status"]=="PASS"]
++    check(len(probe)==len(clean)==1 and owners[0] < probe[0] < clean[0] < owners[-1], require)
++    return binding
++
++
++def mapped_tls(report, require, *, stage="nativeauto"):
++    events = scoped_events(report,stage)
++    _, node=point(events,"native-map-node","OBSERVED",require)
++    check(re.fullmatch("(?!0{16}$)[0-9a-f]{16}",node),require)
++    points = [(i,e) for i,e in enumerate(events) if e["step"] in ("native-map","native-tls-start","native-tls") and e["status"]=="METRIC"]
++    check([e["step"] for _,e in points[:3]] == ["native-map","native-tls-start","native-tls"],require)
++    times=[]
++    for _,e in points[:3]:
++        numbers=e["value"].split(",")
++        check(len(numbers)==8 and all(n.isdecimal() and len(n)<=12 for n in numbers),require)
++        ms=int(numbers[-1]);times.append(ms)
++        matches=[s for s in report["resources"] if s.get("boot")==stage and s.get("sample")==e["step"] and
++                 s.get("native_cycle")==1 and s.get("boot_ms")==ms]
++        check(len(matches)==1 and (e["step"]!="native-map" or matches[0].get("node_fingerprint")==node),require)
++    check(0<times[0]<times[1]<times[2],require)
++    return events, node, points[2][0]
++
++
++def positive(report, require, *, stage="nativeauto"):
++    from native_qualification import acquisition_route, counters, FIXTURE, KNOWN_SHA256
++    events,node,tls=mapped_tls(report,require,stage=stage)
++    result=report["native_route_probe"]
++    check(result.get("requested")=="automatic" and result.get("status")=="PASS" and result.get("node")==node and
++          len(result["cycles"])==1 and result["download_verification"].get("card_sha256")==KNOWN_SHA256,require)
++    selected=point(events,"native-underlay","PASS",require,"err-rte")[0]
++    mapped=point(events,"native-node","PASS",require,node)[0]
++    start,before=point(events,"native-before","PASS",require)
++    end,after=point(events,"native-after","PASS",require)
++    off=point(events,"native-off","PASS",require,"radio-and-tunnel-off")[0]
++    card=point(events,"native-card","PASS",require,KNOWN_SHA256)[0]
++    done=point(events,"native-probe-complete","PASS",require)[0]
++    check(tls<selected<mapped<start<end<off<card<done,require)
++    route,delta=acquisition_route(counters(before,require), counters(after,require), 1,FIXTURE.stat().st_size,require)
++    item=result["cycles"][0]
++    check(item.get("cycle")==1 and item.get("relay_forced") is False and item.get("route")==route and
++          item.get("tunnel_bytes")==delta and item.get("radio_off") is True and item.get("card_sha256")==KNOWN_SHA256,require)
++    return node
++
++
++def rejected(report, require, *, require_inventory):
++    events,node,tls=mapped_tls(report,require)
++    failure,_=point(events,"native-operation","FAIL",require,UNAUTHORIZED)
++    following=[(e["step"],e["status"],e["value"]) for e in events[failure+1:]]
++    park=[("reset-ready","READY","-")]
++    check(tls < failure and [i for i,e in enumerate(events) if e["status"]=="FAIL"]==[failure] and
++          (following==park or (not require_inventory and not following)) and
++          not any(e["step"] in ("native-before","native-after","native-card",
++          "native-body","native-index","native-validate","native-tls-rejected") for e in events),require)
++    start=scoped_events(report,"start")
++    original_count=point(start,"fixture-count","PASS",require,"2")[0]
++    if require_inventory:
++        storage=scoped_events(report,"storage")
++        verified_storage=[storage[point(storage,name,"PASS",require,value)[0]] for name,value in (
++            ("identity",report["elf_sha256"]),("storage-ui","-"),("display-mode-cycles","1,4"),("display-ui","-"))]
++        clean=scoped_events(report,"cleanup")
++        cleaned=clean[point(clean,"cleanup","PASS",require,"-")[0]]
++        ordering=[report["events"].index(e) for e in
++                  (start[original_count],events[tls],events[failure],events[failure+1],*verified_storage,cleaned)]
++        check(all(a<b for a,b in zip(ordering,ordering[1:])),require)
++        result=report["native_route_probe"]
++        check(result.get("status")=="PASS" and result.get("requested")=="revoked" and result.get("cycles")==[] and
++              result.get("node")==node and result.get("storage_after_rejection")=="two-original-books-radio-off",require)
++    return node
++
++
++def bench_http(report, operation, stage, require, *, measure_ttl=False):
++    events=scoped_events(report,stage)
++    steps=[("bench-"+operation,"READY","-")]
++    if operation=="register":
++        steps.extend([("bench-create-http","OBSERVED","200"),("bench-old-before","OBSERVED","200"),
++                      ("bench-private","READY","-")])
++    else:
++        if measure_ttl:
++            steps.append(("bench-stored-ttl","OBSERVED",None))
++        steps.extend([("bench-old-before","OBSERVED","200"),("bench-rotate-http","OBSERVED","200")])
++        if measure_ttl:
++            steps.append(("bench-rotated-ttl","OBSERVED",None))
++        steps.extend([("bench-old-after","OBSERVED","401"),("bench-primary-after","OBSERVED","200"),
++                      ("bench-delete-http","OBSERVED",None)])
++    steps.append(("bench-"+operation,"PASS","-"))
++    transcript=[(i,e) for i,e in enumerate(events) if e["step"].startswith("bench-")]
++    check(len(transcript)==len(steps),require)
++    ttl={}
++    for (_,event),(name,status,value) in zip(transcript,steps,strict=True):
++        observed=event["value"]
++        check((event["step"],event["status"])==(name,status) and (value is None or observed==value),require)
++        if name=="bench-delete-http":
++            check(observed in ("200","204"),require)
++        elif name in ("bench-stored-ttl","bench-rotated-ttl"):
++            check(isinstance(observed,str) and re.fullmatch("[1-9][0-9]{3,4}",observed),require)
++            seconds=int(observed)
++            key="stored_ttl_s" if name=="bench-stored-ttl" else "rotated_ttl_s"
++            check((7080<=seconds<=7320 or 14280<=seconds<=14520) and
++                  type(report["bench_key"].get(key)) is int and report["bench_key"][key]==seconds,require)
++            ttl[key]=seconds
++    check(point(events,"native-underlay","PASS",require,"err-rte")[0] < transcript[0][0] and
++          transcript[-1][0] < point(events,"native-node","PASS",require)[0],require)
++    if measure_ttl:
++        check(abs(ttl["stored_ttl_s"]-ttl["rotated_ttl_s"])<=120,require)
++    return ttl
++
++
++def catalog_proof(path, expected, current, primary_binding, require):
++    try:
++        manifest=hashed(path,expected,require)
++        check(manifest.get("schema")=="ribbit-kavita-physical-v1" and set(manifest["receipts"])==set(ROLES),require)
++        records={}
++        for role in ROLES:
++            entry=manifest["receipts"][role]
++            run=entry["run"]
++            check(re.fullmatch("[0-9a-f]{24}",run) and set(entry)=={"run","sha256"},require)
++            source=hashed(path.parent/(run+".json"),entry["sha256"],require)
++            check(source["run"]==run and current["run"]!=run,require)
++            records[role]=source
++        check(len({r["run"] for r in records.values()})==5,require)
++        owner=owner_binding(current,require,complete=False)
++        stages={"register":"nativekreg","rotate":"nativekrot"}
++        check(current.get("flash_verified") is True and all(reader(r,stages.get(role,"nativeauto"),require)==owner
++                                                            for role,r in records.items()),require)
++        start,rotate=(records[role] for role in ("register","rotate"))
++        def image(report):
++            return report["app_sha256"],report["elf_sha256"]
++        check(image(current)==HANDOFF_IMAGE and all(image(records[role])==HANDOFF_IMAGE
++              for role in ("disposable_before","disposable_after","primary_after")),require)
++        images=image(start),image(rotate)
++        check(images in ((ORIGINAL_BENCH,ORIGINAL_BENCH),(ORIGINAL_BENCH,ROTATION_BENCH),
++                         (ROTATION_BENCH,ROTATION_BENCH)),require)
++        states=[start["bench_key"],rotate["bench_key"]]
++        nodes=[positive(start,require,stage="nativekreg"),positive(rotate,require,stage="nativekrot"),positive(records["disposable_before"],require),
++               rejected(records["disposable_after"],require,require_inventory=True),positive(records["primary_after"],require)]
++        check(len(set(nodes))==1,require)
++        rotation_ttl={}
++        for state,operation in zip(states,("register","rotate"),strict=True):
++            ttl=bench_http(records[operation],operation,stages[operation],require,
++                           measure_ttl=operation=="rotate" and images[1]==ROTATION_BENCH)
++            if ttl:
++                rotation_ttl=ttl
++            check(state.get("status")=="PASS" and state.get("operation")==operation and
++                  state.get("registered_node")==nodes[0] and state.get("old_before")==200,require)
++        check(states[0].get("record_nonce")==start["run"]==states[1].get("record_nonce") and
++              states[1].get("old_after")==401 and states[1].get("primary_after")==200 and
++              states[1].get("rotated") is True and states[1].get("deleted") is True,require)
++        disposable=states[0].get("credential_binding","")
++        check(re.fullmatch("[0-9a-f]{64}",disposable) and re.fullmatch("[0-9a-f]{64}",primary_binding) and
++              disposable!=primary_binding and states[1].get("credential_binding")==disposable and
++              all(s.get("primary_binding")==primary_binding for s in states),require)
++        c8=[records[role]["native_route_probe"]["catalog_credential"] for role in ("disposable_before","disposable_after","primary_after")]
++        check([x["binding"] for x in c8]==[disposable,disposable,primary_binding] and
++              [x["outcome"] for x in c8]==["fresh-epub","http-401-verified","fresh-epub"],require)
++        times=[s["observed_unix_ns"] for s in (states[0],c8[0],states[1],c8[1],c8[2])]
++        check(all(type(t) is int and 0<t<2**63 for t in times) and all(a<b for a,b in zip(times,times[1:])),require)
++        proof={"manifest_sha256":expected,"receipts":manifest["receipts"],"primary_node":nodes[0],
++               "primary_binding":primary_binding,"credential_binding":disposable,"record_nonce":start["run"],
++               "outcome":"disposable-acquired-then-401-primary-acquired"}
++        if rotation_ttl:
++            proof["bench_images"]={operation:{"app_sha256":app,"elf_sha256":elf}
++                                   for operation,(app,elf) in zip(("register","rotate"),images,strict=True)}
++            proof["rotation_ttl"]=rotation_ttl
++        return proof
++    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
++        check(False,require)
++
++
++def manifest(bundle, paths):
++    entries={}
++    reports={}
++    for role,path in zip(ROLES,paths,strict=True):
++        data=path.read_bytes()
++        report=json.loads(data)
++        run=report["run"]
++        if (not re.fullmatch("[0-9a-f]{24}",run) or report.get("status")!="PASS" or
++                report.get("flash_verified") is not True or report.get("owner_restored") is not True or
++                report.get("cleanup")!="PASS" or not isinstance(report.get("events"),list) or
++                not isinstance(report.get("native_route_probe"),dict) or
++                (role in ("register","rotate") and not isinstance(report.get("bench_key"),dict)) or
++                any(token in data for token in (b"https://", b"RRPRIVATE ", b"tskey-auth-"))):
++            raise ValueError("expected a completed, sanitized public device report")
++        entries[role]={"run":run,"sha256":hashlib.sha256(data).hexdigest()}
++        reports[run]=data
++    if len(reports) != len(ROLES):
++        raise ValueError("five distinct runs are required")
++    for run,data in reports.items():
++        dest=bundle/(run+".json")
++        if dest.exists() and dest.read_bytes()!=data:
++            raise ValueError("different report bytes for this run")
++    bundle.mkdir(mode=0o700,parents=True,exist_ok=True)
++    for run,data in reports.items():
++        dest=bundle/(run+".json")
++        if dest.exists():
++            if dest.read_bytes()!=data:
++                raise ValueError("different report bytes for this run")
++        else:
++            with dest.open("xb") as out:
++                out.write(data)
++    data=(json.dumps({"schema":"ribbit-kavita-physical-v1","receipts":entries},sort_keys=True,indent=2)+"\n").encode()
++    sha=hashlib.sha256(data).hexdigest()
++    dest=bundle/("kavita-"+sha+".json")
++    if dest.exists():
++        if dest.read_bytes()!=data:
++            raise ValueError("manifest already exists with different bytes")
++    else:
++        with dest.open("xb") as out:
++            out.write(data)
++    return dest,sha
++
++
++def archived_manifest_path(native_report_path, receipt, require):
++    sha = receipt.get("manifest_sha256","") if isinstance(receipt,dict) else ""
++    check(isinstance(sha,str) and re.fullmatch("[0-9a-f]{64}",sha),require)
++    return native_report_path.with_name("kavita-"+sha+".json")
++
++
++def verify_saved(live, path, expected, require):
++    native=live["native_qualification"]
++    _,on_reader=point(scoped_events(live,"native"),"native-key-revocation","OBSERVED",require)
++    check(on_reader==native.get("embedded_catalog_revocation",on_reader),require)
++    if on_reader=="revoked-original-works":
++        check("catalog_key_evidence" not in native,require)
++        return
++    saved=native.get("catalog_key_evidence",{})
++    sha=saved.get("manifest_sha256","")
++    check(on_reader=="unverified" and path is not None and re.fullmatch("[0-9a-f]{64}",sha) and
++          (expected is None or expected==sha),require)
++    observed=catalog_proof(path,sha,live,native.get("catalog_credential_binding",""),require)
++    check(observed==saved and observed["primary_node"]==native.get("node"),require)
++
++
++if __name__=="__main__":
++    p=argparse.ArgumentParser(description="Bundle five completed public catalog-key receipts in chronological order")
++    p.add_argument("--out-dir",type=Path,required=True)
++    for role in ROLES:
++        p.add_argument("--"+role.replace("_","-"),type=Path,required=True)
++    a=p.parse_args()
++    try:
++        dest,sha=manifest(a.out_dir,[getattr(a,r) for r in ROLES])
++    except (OSError,ValueError,KeyError,TypeError):
++        p.error("could not bundle the five public device reports")
++    print(dest,sha)
+--- a/tools/flash_and_test.py
++++ b/tools/flash_and_test.py
+@@ -269,6 +269,15 @@
+     def diagnostic(self, raw, stage=None, step=None):
+         if self.native_cold is not None:
+             self.native_cold.observe(raw)
++        if self.stage == "native" and not stage:
++            refresh = re.fullmatch(rb"RRTRACE app ([0-9]{1,12}),7,([0-9]{1,2}),(-[12]|[0-9]{1,8})", raw.strip())
++            if refresh:
++                uptime, mode, detail = map(int, refresh.groups())
++                timeline = self.report.setdefault("recent_native_refresh", [])
++                timeline.append(dict(boot_ms=uptime, mode=mode, detail=detail,
++                                     cycle=getattr(self, "native_cycle", 0)))
++                if len(timeline) > 8:
++                    del timeline[0]
+         # Extract only ESP32 exception class, PC, backtrace program counters and ROM reset code.
+         # Omit registers, stack/memory dumps, serial payloads and any text that follows these fields.
+         sample = {}
+@@ -353,6 +362,21 @@
+             if driver + b" setup not completed!" in raw:
+                 sample["platform_setup_failed"] = driver.decode()
+                 break
++        sd_stage = re.search(rb"\b(host init failed|slot init failed|sdmmc_card_init failed|mount_to_vfs failed) \(0x([0-9a-fA-F]{1,8})\)\.", raw)
++        if sd_stage:
++            sample["sd_init_stage"] = sd_stage[1].decode("ascii")
++            sample["sd_init_code"] = int(sd_stage[2], 16)
++        sd_io = re.search(rb"\bsdmmc_io_reset: unexpected return: 0x([0-9a-fA-F]{1,8})\b", raw)
++        if sd_io:
++            sample["sd_io_reset_code"] = int(sd_io[1], 16)
++        if b"Failed to mount filesystem." in raw:
++            sample["sd_mount"] = "filesystem"
++        elif b"Failed to initialize SPI bus for SD Card." in raw:
++            sample["sd_mount"] = "spi-bus"
++        else:
++            sd_error = re.search(rb"Failed to setup the SD card \((ESP_(?:ERR_[A-Z_0-9]{1,40}|FAIL))\)\.", raw)
++            if sd_error:
++                sample["sd_mount"] = sd_error[1].decode("ascii")
+         preflight = re.search(rb"RR-ELAN.*Readiness check failed on attempt ([12])", raw)
+         elan = re.search(rb"RR-ELAN boot ((?:-?\d{1,6},){13}-?\d{1,6})\s*$", raw)
+         bus = re.search(rb"RR-I2C (boot|settled|clear|wire|display|battery|touch-fail|park|touch-off|light-off|card-idle|display-off) ([01]),([01]),([0-9]{1,5}),([0-9])\s*$", raw)
+@@ -1565,7 +1589,7 @@
+     scope.add_argument("--native-only", action="store_true", help="verify the installed image and run the native device suite with isolated reading state")
+     scope.add_argument("--network-only", action="store_true",
+                        help="after qualifying the disposable two-book shelf, run only acquisition and intake")
+-    scope.add_argument("--native-probe", choices=("automatic", "derp"),
++    scope.add_argument("--native-probe", choices=("automatic", "derp", "revoked"),
+                        help="diagnose one trusted EPUB acquisition with the existing reader identity on the installed image")
+     scope.add_argument("--offline-only", action="store_true",
+                        help="run the selected offline checks and restore the owner profile without using a LAN fixture")
+@@ -1581,6 +1605,13 @@
+     p.add_argument("--nas-lan-address", help="known NAS LAN IPv4 to block and verify at the reader's Wi-Fi interface")
+     p.add_argument("--native-auth-key-file", type=Path, help="optional mode-0600 single-use tagged reader enrollment key")
+     p.add_argument("--native-revocation-key-file", type=Path, help="optional separate single-use tagged enrollment key for the sacrificial RAM-only node")
++    p.add_argument("--native-revocation-report", type=Path,
++                   help="revalidate a completed physical node expiry from the authorized interrupted same-image run")
++    p.add_argument("--native-revocation-sha256", type=str.lower,
++                   help="expected SHA-256 of the original public revocation report bytes")
++    p.add_argument("--catalog-binding-file", type=Path, help="owner-only 32-byte HMAC key for on-reader catalog credential receipts")
++    p.add_argument("--catalog-key-evidence", type=Path, help="public manifest of five independent physical catalog key receipts")
++    p.add_argument("--catalog-key-evidence-sha256", type=str.lower, help="expected SHA-256 of the catalog key manifest")
+     p.add_argument("--activate-with", nargs=2, type=Path, metavar=("OFFLINE_REPORT", "LAN_REPORT"),
+                    help="after live native qualification, verify both same-image reports and activate the handoff identity")
+     p.add_argument("--owner-reference", type=Path, help="compare normal owner state against a registered preflash report")
+@@ -1610,6 +1641,24 @@
+     p.add_argument("--reports", type=Path, help="local report directory (default build-dir/test-reports)")
+     p.add_argument("--review-log", type=Path, help="keep a passive redacted trace of the final review on the same USB session")
+     args = p.parse_args()
++    if (bool(args.catalog_key_evidence) != bool(args.catalog_key_evidence_sha256) or
++            (args.catalog_key_evidence_sha256 and not re.fullmatch("[0-9a-f]{64}", args.catalog_key_evidence_sha256))):
++        p.error("--catalog-key-evidence requires its --catalog-key-evidence-sha256")
++    if args.native_probe == "revoked" and not args.catalog_binding_file:
++        p.error("--native-probe revoked requires --catalog-binding-file")
++    if args.catalog_binding_file and not (args.test_only and args.owner_reference and
++            (args.native_probe in ("automatic","revoked") or args.native_only and args.catalog_key_evidence)):
++        p.error("--catalog-binding-file requires an installed-image catalog key probe or native qualification with --owner-reference")
++    if args.catalog_key_evidence and not (args.test_only and args.owner_reference and
++            (args.native_only and args.catalog_binding_file or args.activate_qualified_native)):
++        p.error("--catalog-key-evidence requires full installed native qualification and catalog binding, or saved-report activation")
++    if (bool(args.native_revocation_report) != bool(args.native_revocation_sha256) or
++            (args.native_revocation_sha256 and not re.fullmatch("[0-9a-f]{64}", args.native_revocation_sha256))):
++        p.error("--native-revocation-report requires its --native-revocation-sha256")
++    if args.native_revocation_report and (not args.test_only or not args.owner_reference or
++            not (args.native_only or args.activate_qualified_native) or args.activate_with or args.inject or
++            args.private_login_display or args.native_auth_key_file or args.native_revocation_key_file):
++        p.error("--native-revocation-report requires an unattended installed-image native run or saved-report activation with --owner-reference")
+     if args.activate_qualified_native and (not args.test_only or not args.native_profile or not args.owner_reference or
+             args.activate_with or args.owner_check or args.demo_only or args.cleanup_run or args.inject or args.extended or
+             args.private_login_display or args.native_auth_key_file or args.native_revocation_key_file):
+@@ -1654,6 +1703,8 @@
+     if args.cleanup_run and (not args.test_only or args.inject or not re.fullmatch("[a-f0-9]{24}", args.cleanup_run)):
+         p.error("--cleanup-run requires a 24-digit hex run ID, --test-only and no injected fault")
+     run = args.cleanup_run or secrets.token_hex(12)
++    if args.live:
++        print(f"Registered fixture run {run}", flush=True)
+     reports = args.reports or args.build_dir / "test-reports"
+     reports.mkdir(parents=True, exist_ok=True)
+     operation = "cleanup" if args.cleanup_run else ("verify-installed" if args.test_only else "flash-and-test")
+--- a/tools/native_activation.py
++++ b/tools/native_activation.py
+@@ -44,7 +44,18 @@
+     saved = getattr(args, "activate_qualified_native", None)
+     if saved:
+         offline, lan, native = (json.loads(p.read_text()) for p in saved)
+-        check_saved_reports(link.report, (offline, lan, native), runner)
++        revocation_source = getattr(args, "native_revocation_report", None)
++        if revocation_source is None and "revocation_continuation" in native.get("native_qualification", {}):
++            from revocation_continuation import archived_source_path
++            receipt = native["native_qualification"]["revocation_continuation"]
++            revocation_source = archived_source_path(saved[-1], receipt, runner.require)
++        catalog_source = getattr(args, "catalog_key_evidence", None)
++        if catalog_source is None and "catalog_key_evidence" in native.get("native_qualification", {}):
++            from catalog_key_evidence import archived_manifest_path
++            catalog_source = archived_manifest_path(saved[-1], native["native_qualification"]["catalog_key_evidence"], runner.require)
++        check_saved_reports(link.report, (offline, lan, native), runner, revocation_source=revocation_source,
++                            revocation_sha256=getattr(args, "native_revocation_sha256", None),
++                            catalog_source=catalog_source, catalog_sha256=getattr(args,"catalog_key_evidence_sha256",None))
+     else:
+         offline, lan = (json.loads(p.read_text()) for p in args.activate_with)
+         native = link.report
+@@ -74,7 +85,8 @@
+     link.report["activation_evidence"] = evidence
+ 
+ 
+-def check_saved_reports(installed, reports, runner):
++def check_saved_reports(installed, reports, runner, *, revocation_source=None, revocation_sha256=None,
++                        catalog_source=None, catalog_sha256=None):
+     reference = installed.get("owner_reference", {})
+     runner.require(installed.get("flash_verified") is True and installed.get("owner_restored") is True and
+                    re.fullmatch(r"[0-9a-f]{24}", reference.get("reference_run", "")) and
+@@ -89,6 +101,10 @@
+                        owner.get("expected_context") == reference["expected_context"],
+                        "activation-reader", "completed reports must match the installed image and registered reader")
+     native = reports[-1].get("native_qualification", {})
++    from revocation_continuation import verify_saved
++    verify_saved(reports[-1], revocation_source, revocation_sha256, runner.require)
++    from catalog_key_evidence import verify_saved as verify_catalog_key
++    verify_catalog_key(reports[-1],catalog_source,catalog_sha256,runner.require)
+     cycles = native.get("cycles", [])
+     runner.require([c.get("cycle") for c in cycles] == list(range(1, 11)), "activation-native",
+                    "ten observed acquisition cycles are required")
+--- a/tools/native_qualification.py
++++ b/tools/native_qualification.py
+@@ -192,6 +192,10 @@
+     require = runner.require
+     diagnostic = getattr(args, "native_probe", None)
+     profile, nas, station = inputs(args, runner)
++    binding = None
++    if getattr(args, "catalog_binding_file", None):
++        from catalog_key_evidence import credential_binding
++        binding = credential_binding(args.catalog_binding_file, profile.origin, profile.peer, profile.url)
+     auth_key = "-" if diagnostic else read_auth_key(args.native_auth_key_file)
+     revocation_key = "-" if diagnostic else read_auth_key(args.native_revocation_key_file)
+     require(auth_key == "-" or auth_key != revocation_key, "native-credentials",
+@@ -206,11 +210,21 @@
+         link.report["native_qualification"] = result
+         link.report["native"] = "IN PROGRESS"
+     gates = result["gates"]
++    catalog_proof = None
++    if getattr(args, "catalog_key_evidence", None):
++        from catalog_key_evidence import catalog_proof as validate_catalog_evidence
++        catalog_proof = validate_catalog_evidence(args.catalog_key_evidence,args.catalog_key_evidence_sha256,
++                                                  link.report,binding,require)
++        result["catalog_credential_binding"] = binding
++    prior_revocation = None
++    if getattr(args, "native_revocation_report", None):
++        from revocation_continuation import load_source
++        prior_revocation = load_source(args.native_revocation_report, args.native_revocation_sha256, link.report, require)
+     if link.report.get("native_preflight", {}).get("status") == "PASS":
+         gates["expired_challenge"] = "PASS"
+     link.overall += 650 if diagnostic else 3600
+     link.private_login_display = not diagnostic and args.private_login_display
+-    link.boot({"automatic": "nativeauto", "derp": "nativederp"}.get(diagnostic, "native"), elf)
++    link.boot({"automatic": "nativeauto", "revoked": "nativeauto", "derp": "nativederp"}.get(diagnostic, "native"), elf)
+     link.ready()
+     link.wait("native-params", status="READY")
+     try:
+@@ -244,10 +258,29 @@
+     for cycle in cycles:
+         require(link.wait("native-cycle") == str(cycle), "native-cycle", "unexpected acquisition cycle")
+         link.native_cycle = cycle
+-        require(link.wait("native-underlay", timeout=600) == "err-rte", "native-underlay",
+-                "Wi-Fi interface failed to deny the NAS LAN route")
++        try:
++            underlay = link.wait("native-underlay", timeout=600)
++        except runner.Failure as fault:
++            from catalog_key_evidence import UNAUTHORIZED, rejected
++            if not (diagnostic == "revoked" and fault.step == "native-operation" and fault.status == "FAIL" and
++                    fault.reason == UNAUTHORIZED):
++                raise
++            result["node"] = rejected(link.report,require,require_inventory=False)
++            seen = time.time_ns()
++            # The unchanged storage fixture adds, removes and counts its own third
++            # title, then physically scans the card for exactly the original two.
++            link.boot("storage",elf)
++            link.ready()
++            link.wait("storage-ui",timeout=150)
++            require(link.wait("display-mode-cycles",timeout=150)=="1,4","display-mode-cycles","incomplete storage fixture")
++            link.wait("display-ui",timeout=120)
++            result.update(storage_after_rejection="two-original-books-radio-off",status="PASS")
++            result["catalog_credential"] = dict(binding=binding,outcome="http-401-verified",observed_unix_ns=seen)
++            return
++        require(underlay == "err-rte", "native-underlay", "Wi-Fi interface failed to deny the NAS LAN route")
+         if cycle == 1 and not diagnostic:
+             key_result = link.wait("native-key-revocation", status="OBSERVED", timeout=240)
++            result["embedded_catalog_revocation"] = key_result
+             if key_result == "revoked-original-works":
+                 gates["catalog_revocation"] = "PASS"
+             else:
+@@ -256,9 +289,18 @@
+         node = link.wait("native-node")
+         require(re.fullmatch(r"(?!0{16}$)[a-f0-9]{16}", node) and result.setdefault("node", node) == node,
+                 "native-node", "reader-owned node fingerprint missing or changed")
++        if catalog_proof and cycle==1 and result["embedded_catalog_revocation"]=="unverified":
++            require(catalog_proof["primary_node"]==node,"catalog-key-evidence","live reader differs from catalog key receipts")
++            result["catalog_key_evidence"]=catalog_proof
++            gates["catalog_revocation"]="PASS"
+         if cycle == 1 and not diagnostic and result["revocation_test"]["outcome"] == "same-keys-rejected":
+             require(result["revocation_test"]["node"] != node, "revoke-node",
+                     "disposable expiry and handoff identity coincide")
++            gates["node_revocation"] = "PASS"
++        elif cycle == 1 and prior_revocation and result["revocation_test"]["outcome"] == "enrollment-unverified":
++            from revocation_continuation import verify_repeat
++            verify_repeat(link.report, node, prior_revocation, require)
++            result["revocation_continuation"] = prior_revocation
+             gates["node_revocation"] = "PASS"
+         before = counters(link.wait("native-before"), require)
+         after = counters(link.wait("native-after", timeout=240), require)
+@@ -269,6 +311,9 @@
+         digest = link.wait("native-card")
+         require(digest == KNOWN_SHA256, "native-card", "card bytes differ from registered fixture")
+         samples = [r for r in link.report.get("resources", []) if r.get("native_cycle") == cycle]
++        if prior_revocation:
++            require(any(s["sample"] == "native-map" and s.get("node_fingerprint") == node for s in samples),
++                    "native-map-node", "live acquisition has no corresponding mapped reader identity")
+         required = {"native-station", "native-map", "native-tls", "native-body", "native-validate",
+                     "native-index", "native-stopped"}
+         require(required <= {s["sample"] for s in samples} and all(
+@@ -282,7 +327,10 @@
+             require(any(s["sample"] == "native-map" and s.get("node_fingerprint") == node for s in samples),
+                     "native-map-node", "EPUB acquisition has no corresponding observed control-map identity")
+             link.wait("native-probe-complete")
++            require(diagnostic != "revoked", "native-revoked", "the challenged credential completed a fresh EPUB acquisition")
+             result["download_verification"]["card_sha256"] = digest
++            if binding:
++                result["catalog_credential"]=dict(binding=binding,outcome="fresh-epub",observed_unix_ns=time.time_ns())
+             result["status"] = "PASS"
+             return
+         if cycle != 2 and route == "direct":
+--- /dev/null
++++ b/tools/revocation_continuation.py
+@@ -0,0 +1,183 @@
++"""Verify one completed sacrificial-node expiry on the same reader and installed image."""
++import hashlib
++import json
++import re
++
++
++DIRECTIONS = ("direct_tx", "direct_rx", "derp_tx", "derp_rx")
++
++
++def checked(value, require):
++    require(value, "native-revocation-source", "physical revocation evidence or registered reader binding differs")
++
++
++def one(events, name, status, require, value=None):
++    found = [(i, e.get("value")) for i, e in enumerate(events)
++             if e.get("step") == name and e.get("status") == status and (value is None or e.get("value") == value)]
++    checked(len(found) == 1, require)
++    return found[0]
++
++
++def owner_binding(report, require, *, complete):
++    owner = report["owner_reference"]
++    accepted = owner["expected_context"]
++    checked(re.fullmatch("[0-9a-f]{24}", owner["reference_run"]) and re.fullmatch("[0-9a-f]{8}", accepted), require)
++    boots = [b for b in owner["boots"] if b.get("boot") == "owner"]
++    trace = [e for e in report["events"] if e.get("boot") == "owner" and e.get("step") in ("identity","owner-context")]
++    dispatch = [d for d in report["dispatcher_ready"] if d.get("boot") == "owner"]
++    checked(len(boots) >= (2 if complete else 1) and len(dispatch) == len(boots) and len(trace) == 2 * len(boots), require)
++    for i, (boot, ready) in enumerate(zip(boots, dispatch, strict=True)):
++        checked(boot.get("context_matches") is True and boot.get("observed_context") == accepted and
++                boot.get("dispatcher") == ready.get("controller") and ready["controller"] in ("library","book") and
++                boot.get("boot_ms") == ready.get("boot_ms") and type(ready["boot_ms"]) is int and ready["boot_ms"] > 0 and
++                [(e["step"], e["status"], e["value"]) for e in trace[2*i:2*i+2]] ==
++                [("identity","PASS",report["elf_sha256"]),("owner-context","PASS",accepted)], require)
++    if complete:
++        events = report["events"]
++        owners = [i for i,e in enumerate(events) if e.get("boot") == "owner" and e.get("step") == "owner-context"]
++        native_boot = [i for i,e in enumerate(events) if e.get("boot") == "native" and e.get("step") == "identity"]
++        revoked = [i for i,e in enumerate(events) if e.get("boot") == "native" and e.get("step") == "revoke-result"]
++        cleanup = [i for i,e in enumerate(events) if e.get("boot") == "cleanup" and e.get("step") == "cleanup" and
++                   e.get("status") == "PASS"]
++        checked(report.get("owner_restored") is True and report.get("cleanup") == "PASS" and
++                len(native_boot) == len(revoked) == len(cleanup) == 1 and
++                owners[0] < native_boot[0] < revoked[0] < cleanup[0] < owners[-1], require)
++    return {k: owner[k] for k in ("reference_build","reference_run","expected_context")}
++
++
++def wrong_certificate(report, require):
++    events = [e for e in report["events"] if e.get("boot") == "native"]
++    at, _ = one(events, "native-fault", "PASS", require, "bad-certificate")
++    before = events[:at]
++    chain = [e for e in before if e["step"] in ("identity","native-params","native-map","native-map-node","native-tls-start",
++                                                "native-tls-rejected","native-tls")]
++    checked([(e["step"],e["status"]) for e in chain] == [
++        ("identity","PASS"),("native-params","READY"),("native-map","METRIC"),("native-map-node","OBSERVED"),
++        ("native-tls-start","METRIC"),("native-tls-rejected","METRIC")], require)
++    primary = chain[3]["value"]
++    checked(chain[0]["value"] == report["elf_sha256"] and re.fullmatch("(?!0{16}$)[0-9a-f]{16}", primary), require)
++    times = []
++    for event in (chain[2], chain[4], chain[5]):
++        fields = event["value"].split(",")
++        checked(len(fields) == 8 and all(f.isdecimal() and len(f) <= 12 for f in fields), require)
++        boot_ms = int(fields[-1])
++        samples = [s for s in report["resources"] if s.get("boot") == "native" and s.get("native_cycle") == 0 and
++                   s.get("sample") == event["step"] and s.get("boot_ms") == boot_ms]
++        checked(len(samples) == 1 and (event is not chain[2] or samples[0].get("node_fingerprint") == primary), require)
++        times.append(boot_ms)
++    checked(0 < times[0] < times[1] < times[2], require)
++    following = events[at+1:]
++    resolved = next((i for i,e in enumerate(following) if e["step"] == "revoke-result"), len(following))
++    authorized = [e for e in following[:resolved] if e["step"] in ("native-tls-start","native-tls")]
++    if authorized:
++        checked([(e["step"],e["status"]) for e in authorized] ==
++                [("native-tls-start","METRIC"),("native-tls","METRIC")], require)
++        for event in authorized:
++            fields = event["value"].split(",")
++            checked(len(fields) == 8 and all(f.isdecimal() and len(f) <= 12 for f in fields), require)
++            at_ms = int(fields[-1])
++            checked(at_ms > times[-1] and any(s.get("boot") == "native" and s.get("native_cycle") == 0 and
++                    s.get("sample") == event["step"] and s.get("boot_ms") == at_ms for s in report["resources"]), require)
++            times.append(at_ms)
++    return primary, following
++
++
++def revocation(events, result, primary, require):
++    until, outcome = one(events, "revoke-result", "OBSERVED", require)
++    checked(outcome == "same-keys-rejected", require)
++    seq = [e for e in events[:until] if e["step"] in ("native-tls-start","native-tls","revoke-node","revoke-before","revoke-after")]
++    checked([(e["step"], e["status"]) for e in seq] == [
++        ("native-tls-start","METRIC"),("native-tls","METRIC"),("revoke-node","OBSERVED"),
++        ("revoke-before","OBSERVED"),("revoke-after","OBSERVED")], require)
++    node = seq[2]["value"]
++    checked(re.fullmatch("(?!0{16}$)[0-9a-f]{16}", node) and node != primary and result.get("node") == node and
++            result.get("outcome") == "same-keys-rejected", require)
++    vectors = []
++    for raw, name in ((seq[3]["value"],"before"),(seq[4]["value"],"after")):
++        checked(re.fullmatch(r"[0-9]{1,20}(?:,[0-9]{1,20}){3}", raw), require)
++        counts = [int(n) for n in raw.split(",")]
++        recorded = result.get(name)
++        checked(isinstance(recorded, list) and all(type(n) is int and 0 <= n < 2**64 for n in recorded) and
++                recorded == counts, require)
++        vectors.append(counts)
++    delta = [b - a for a, b in zip(*vectors, strict=True)]
++    checked(min(delta) >= 0 and delta[0]+delta[2] > 0 and delta[1]+delta[3] > 0 and
++            dict(zip(DIRECTIONS,delta)) == result.get("tunnel_bytes"), require)
++    return dict(node=node, before=vectors[0], after=vectors[1], tunnel_bytes=dict(zip(DIRECTIONS,delta)),
++                outcome="same-keys-rejected")
++
++
++def load_source(path, expected_sha256, current, require):
++    try:
++        raw = path.read_bytes()
++        digest = hashlib.sha256(raw).hexdigest()
++        checked(re.fullmatch("[0-9a-f]{64}", expected_sha256) and digest == expected_sha256, require)
++        source = json.loads(raw)
++        checked(re.fullmatch("[0-9a-f]{24}", source["run"]) and re.fullmatch("[0-9a-f]{24}", current["run"]) and
++                current["run"] != source["run"] and
++                source.get("operation") == "verify-installed" and source.get("status") == source.get("native") == "FAIL" and
++                source.get("first_failing_step") in ("native-fault","native-cycle","native-underlay","native-node",
++                      "native-before","native-after","native-worker","native-off","native-card","native-sleep-live",
++                      "native-key-revocation","native-duplicate","download-save") and
++                source.get("reason") == "reader restarted before the requested assertion" and
++                source.get("flash_verified") is True and current.get("flash_verified") is True and
++                all(re.fullmatch("[0-9a-f]{64}", source[k]) and source[k] == current[k]
++                    for k in ("app_sha256","elf_sha256")) and source["build"] == current["build"], require)
++        binding = owner_binding(source, require, complete=True)
++        checked(binding == owner_binding(current, require, complete=False), require)
++        primary, events = wrong_certificate(source, require)
++        result = revocation(events, source["native_qualification"]["revocation_test"], primary, require)
++        checked(source["native_qualification"]["gates"].get("bad_certificate") == "PASS" and
++                "revocation_continuation" not in source["native_qualification"], require)
++        return {"source_run": source["run"], "report_sha256": digest, "source_status": source["status"],
++                "source_failure": source["first_failing_step"], "source_reason": source["reason"],
++                "app_sha256": source["app_sha256"], "elf_sha256": source["elf_sha256"],
++                "registered_owner_reference": binding, "primary_node": primary,
++                "source_wrong_certificate": "verified TLS rejection", "source_revocation": result}
++    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
++        checked(False, require)
++
++
++def verify_repeat(live, first_cycle_node, proof, require):
++    primary, events = wrong_certificate(live, require)
++    checked(primary == first_cycle_node == proof["primary_node"] and
++            proof["source_revocation"]["node"] != first_cycle_node, require)
++    index, observed = one(events,"revoke-result","OBSERVED",require)
++    checked(observed == "enrollment-unverified", require)
++    checked(not any(e["step"] in ("revoke-node","revoke-before","revoke-after") for e in events[:index]) and
++            live["native_qualification"].get("revocation_test") == {"outcome":"enrollment-unverified"} and
++            not live.get("private_approval_displays"), require)
++
++
++def archived_source_path(native_report_path, receipt, require):
++    run = receipt.get("source_run", "") if isinstance(receipt, dict) else ""
++    checked(isinstance(run, str) and re.fullmatch("[0-9a-f]{24}", run), require)
++    return native_report_path.with_name(run + ".json")
++
++
++def verify_saved(live, path, expected_sha256, require):
++    try:
++        _verify_saved(live, path, expected_sha256, require)
++    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
++        checked(False, require)
++
++
++def _verify_saved(live, path, expected_sha256, require):
++    result = live["native_qualification"]
++    primary, events = wrong_certificate(live, require)
++    checked(primary == result.get("node"), require)
++    if result.get("revocation_test", {}).get("outcome") == "same-keys-rejected":
++        revocation(events, result["revocation_test"], primary, require)
++        checked("revocation_continuation" not in result, require)
++        return
++    receipt = result.get("revocation_continuation", {})
++    claimed_hash = receipt.get("report_sha256", "")
++    checked(path is not None and re.fullmatch("[0-9a-f]{64}", claimed_hash) and
++            (expected_sha256 is None or expected_sha256 == claimed_hash), require)
++    proof = load_source(path, claimed_hash, live, require)
++    checked(receipt == proof, require)
++    owner_binding(live, require, complete=True)
++    verify_repeat(live, primary, proof, require)
++    for cycle in range(1, 11):
++        checked(any(s.get("boot") == "native" and s.get("native_cycle") == cycle and s.get("sample") == "native-map" and
++                    s.get("node_fingerprint") == primary for s in live["resources"]), require)

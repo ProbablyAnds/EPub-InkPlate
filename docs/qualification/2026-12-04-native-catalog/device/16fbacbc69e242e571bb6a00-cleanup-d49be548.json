@@ -1,0 +1,1137 @@
+{
+  "run": "16fbacbc69e242e571bb6a00",
+  "operation": "cold-reset-rehearsal",
+  "offline": "NOT RUN",
+  "network": "NOT RUN",
+  "native": "NOT RUN",
+  "owner_restored": true,
+  "events": [
+    {
+      "boot": "cleanup",
+      "step": "identity",
+      "status": "PASS",
+      "value": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed"
+    },
+    {
+      "boot": "cleanup",
+      "step": "cleanup",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "cleanup",
+      "step": "reset-ready",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "cleanup",
+      "step": "identity",
+      "status": "PASS",
+      "value": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed"
+    },
+    {
+      "boot": "cleanup",
+      "step": "cleanup",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "cleanup",
+      "step": "reset-ready",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "cleanup",
+      "step": "identity",
+      "status": "PASS",
+      "value": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed"
+    },
+    {
+      "boot": "cleanup",
+      "step": "cleanup",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "cleanup",
+      "step": "reset-ready",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "cleanup",
+      "step": "identity",
+      "status": "PASS",
+      "value": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed"
+    },
+    {
+      "boot": "cleanup",
+      "step": "cleanup",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "cleanup",
+      "step": "reset-ready",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "identity",
+      "status": "PASS",
+      "value": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed"
+    },
+    {
+      "boot": "owner",
+      "step": "card-fonts",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "ready-resources",
+      "status": "METRIC",
+      "value": "166255,160439,63488,3395848,3346864,3342336,20912,8347"
+    },
+    {
+      "boot": "owner",
+      "step": "app-ready",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "owner-context",
+      "status": "PASS",
+      "value": "d462c249"
+    }
+  ],
+  "build": "3.2.0-rrp2-I6P-20261204-1513Z",
+  "app_sha256": "d005057dcd8184f4d3c2949f216c9cbf64f10595979c8f468452c21a2d48ca8c",
+  "elf_sha256": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed",
+  "app_bytes": 2999936,
+  "factory_slot_bytes": 4128768,
+  "factory_free_bytes": 1128832,
+  "flash_verified": true,
+  "owner_reference": {
+    "status": "PASS",
+    "reference_build": "3.1.3-rrui-I6P-20261204-0934Z",
+    "reference_run": "5ae86c9353c11e2f63802f91",
+    "expected_context": "d462c249",
+    "boots": [
+      {
+        "boot": "owner",
+        "context_matches": true,
+        "observed_context": "d462c249",
+        "dispatcher": "library",
+        "boot_ms": 8357
+      }
+    ]
+  },
+  "hardware_rehearsal": {
+    "cleaned_report_sha256": "76e01762bc33a85442934ef608d900f5497cf6352d6082356e72939049b5f31b",
+    "trials": [
+      {
+        "hold_seconds": 22,
+        "cold_boot_evidence": {
+          "source_run": "16fbacbc69e242e571bb6a00",
+          "source_elf": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed",
+          "events": [
+            {
+              "event": "rom",
+              "code": 1,
+              "reason": "power-on",
+              "strap": 50,
+              "mode": "SPI_FAST_FLASH_BOOT",
+              "after_en_us": 9929
+            },
+            {
+              "event": "flash-read",
+              "address": 4096,
+              "after_en_us": 14232
+            },
+            {
+              "event": "rom-flash-exit",
+              "after_en_us": 14260
+            },
+            {
+              "event": "rom",
+              "code": 16,
+              "reason": "rtc-watchdog",
+              "strap": 50,
+              "mode": "SPI_FAST_FLASH_BOOT",
+              "after_en_us": 358134
+            },
+            {
+              "event": "flash-mode",
+              "mode": "DIO",
+              "div": 2,
+              "after_en_us": 369054
+            },
+            {
+              "event": "app-boot",
+              "sdk": 7,
+              "wake": 0,
+              "after_en_us": 2510934
+            },
+            {
+              "event": "sdk",
+              "reason": 7,
+              "after_en_us": 2510954
+            },
+            {
+              "event": "wait",
+              "after_en_us": 2511015
+            }
+          ],
+          "software_control": {
+            "source_run": "16fbacbc69e242e571bb6a00",
+            "source_elf": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed",
+            "source_stage": "cleanup",
+            "events": [
+              {
+                "event": "rom",
+                "code": 12,
+                "reason": "other",
+                "strap": 50,
+                "mode": "SPI_FAST_FLASH_BOOT",
+                "after_park_us": 11992745
+              },
+              {
+                "event": "flash-mode",
+                "mode": "DIO",
+                "div": 2,
+                "after_park_us": 12003799
+              },
+              {
+                "event": "app-boot",
+                "sdk": 3,
+                "wake": 0,
+                "after_park_us": 14147929
+              },
+              {
+                "event": "sdk",
+                "reason": 3,
+                "after_park_us": 14150629
+              },
+              {
+                "event": "wait",
+                "after_park_us": 14150730
+              }
+            ],
+            "host_en_pulses": 0,
+            "matched_run": "16fbacbc69e242e571bb6a00",
+            "matched_elf": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed",
+            "matched_stage": "cleanup"
+          },
+          "before_en": {
+            "span_us": 4004037,
+            "reads": 8,
+            "max_gap_us": 500602,
+            "bytes": 0
+          },
+          "park_to_en_us": 4006416,
+          "during_en": {
+            "span_us": 22024007,
+            "reads": 44,
+            "max_gap_us": 500748,
+            "bytes": 0
+          },
+          "uart_capture": {
+            "discarded_during_en": 0,
+            "bytes": 2471,
+            "unknown_pre_wait_lines": 13,
+            "bytes_first_750ms": 432,
+            "bytes_first_2s": 763,
+            "first_byte_us": 4494
+          },
+          "en_hold_us": 22024582,
+          "matched_run": "16fbacbc69e242e571bb6a00",
+          "matched_elf": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed"
+        },
+        "outcome": "power-on-with-rom-flash-retry"
+      },
+      {
+        "hold_seconds": 26,
+        "cold_boot_evidence": {
+          "source_run": "16fbacbc69e242e571bb6a00",
+          "source_elf": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed",
+          "events": [
+            {
+              "event": "rom",
+              "code": 1,
+              "reason": "power-on",
+              "strap": 50,
+              "mode": "SPI_FAST_FLASH_BOOT",
+              "after_en_us": 9675
+            },
+            {
+              "event": "flash-read",
+              "address": 4096,
+              "after_en_us": 14029
+            },
+            {
+              "event": "rom-flash-exit",
+              "after_en_us": 14048
+            },
+            {
+              "event": "rom",
+              "code": 16,
+              "reason": "rtc-watchdog",
+              "strap": 50,
+              "mode": "SPI_FAST_FLASH_BOOT",
+              "after_en_us": 357813
+            },
+            {
+              "event": "flash-mode",
+              "mode": "DIO",
+              "div": 2,
+              "after_en_us": 368590
+            },
+            {
+              "event": "app-boot",
+              "sdk": 7,
+              "wake": 0,
+              "after_en_us": 2510481
+            },
+            {
+              "event": "sdk",
+              "reason": 7,
+              "after_en_us": 2510501
+            },
+            {
+              "event": "wait",
+              "after_en_us": 2510550
+            }
+          ],
+          "software_control": {
+            "source_run": "16fbacbc69e242e571bb6a00",
+            "source_elf": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed",
+            "source_stage": "cleanup",
+            "events": [
+              {
+                "event": "rom",
+                "code": 12,
+                "reason": "other",
+                "strap": 50,
+                "mode": "SPI_FAST_FLASH_BOOT",
+                "after_park_us": 11992745
+              },
+              {
+                "event": "flash-mode",
+                "mode": "DIO",
+                "div": 2,
+                "after_park_us": 12003799
+              },
+              {
+                "event": "app-boot",
+                "sdk": 3,
+                "wake": 0,
+                "after_park_us": 14147929
+              },
+              {
+                "event": "sdk",
+                "reason": 3,
+                "after_park_us": 14150629
+              },
+              {
+                "event": "wait",
+                "after_park_us": 14150730
+              }
+            ],
+            "host_en_pulses": 0,
+            "matched_run": "16fbacbc69e242e571bb6a00",
+            "matched_elf": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed",
+            "matched_stage": "cleanup"
+          },
+          "before_en": {
+            "span_us": 4004782,
+            "reads": 8,
+            "max_gap_us": 500684,
+            "bytes": 0
+          },
+          "park_to_en_us": 4007616,
+          "during_en": {
+            "span_us": 26025871,
+            "reads": 52,
+            "max_gap_us": 500681,
+            "bytes": 0
+          },
+          "uart_capture": {
+            "discarded_during_en": 0,
+            "bytes": 2471,
+            "unknown_pre_wait_lines": 13,
+            "bytes_first_750ms": 432,
+            "bytes_first_2s": 763,
+            "first_byte_us": 4211
+          },
+          "en_hold_us": 26026697,
+          "matched_run": "16fbacbc69e242e571bb6a00",
+          "matched_elf": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed"
+        },
+        "outcome": "power-on-with-rom-flash-retry"
+      }
+    ],
+    "status": "OBSERVED SOFTWARE FALLBACK AND TWO EXTERNAL RESETS",
+    "software_reset_control": {
+      "source_run": "16fbacbc69e242e571bb6a00",
+      "source_elf": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed",
+      "source_stage": "cleanup",
+      "events": [
+        {
+          "event": "rom",
+          "code": 12,
+          "reason": "other",
+          "strap": 50,
+          "mode": "SPI_FAST_FLASH_BOOT",
+          "after_park_us": 11992745
+        },
+        {
+          "event": "flash-mode",
+          "mode": "DIO",
+          "div": 2,
+          "after_park_us": 12003799
+        },
+        {
+          "event": "app-boot",
+          "sdk": 3,
+          "wake": 0,
+          "after_park_us": 14147929
+        },
+        {
+          "event": "sdk",
+          "reason": 3,
+          "after_park_us": 14150629
+        },
+        {
+          "event": "wait",
+          "after_park_us": 14150730
+        }
+      ],
+      "host_en_pulses": 0,
+      "matched_run": "16fbacbc69e242e571bb6a00",
+      "matched_elf": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed",
+      "matched_stage": "cleanup"
+    },
+    "software_fallback_us": 14150730
+  },
+  "diagnostics": [
+    {
+      "boot": "cleanup",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "cleanup",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "cleanup",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "park",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "park",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "touch-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "light-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "card-idle",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "display-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "display-off",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "reset_code": "0xc"
+    },
+    {
+      "boot": "cleanup",
+      "esp_reset_reason": 3
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "park",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "park",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "touch-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "light-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "card-idle",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "display-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "display-off",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "cleanup",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "cleanup",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "park",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "park",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "touch-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "light-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "card-idle",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "display-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "display-off",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "cleanup",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "cleanup",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "park",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "park",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "touch-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "light-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "card-idle",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "display-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "display-off",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "reset_code": "0xc"
+    },
+    {
+      "boot": "owner",
+      "esp_reset_reason": 3
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    }
+  ],
+  "cleanup": "PASS",
+  "owner_light_boots": [
+    {
+      "boot": "owner",
+      "saved_flag": 1,
+      "card_level": 47,
+      "rtc_before_setup": 47,
+      "selected": 47
+    }
+  ],
+  "resources": [
+    {
+      "boot": "owner",
+      "sample": "ready-resources",
+      "internal_free": 166255,
+      "internal_low_water": 160439,
+      "internal_largest": 63488,
+      "psram_free": 3395848,
+      "psram_low_water": 3346864,
+      "psram_largest": 3342336,
+      "stack_low_water": 20912,
+      "boot_ms": 8347
+    }
+  ],
+  "dispatcher_ready": [
+    {
+      "boot": "owner",
+      "boot_ms": 8357,
+      "controller": "library"
+    }
+  ],
+  "status": "PASS"
+}

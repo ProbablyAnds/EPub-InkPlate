@@ -1,0 +1,25 @@
+{
+  "receipts": {
+    "disposable_after": {
+      "run": "3fc7d6c82dcd2286dcfea857",
+      "sha256": "cfd8abbc78abd4f9cf330fd69443d3e6dc2257d0f5ff4e7001456db1dd3f3299"
+    },
+    "disposable_before": {
+      "run": "00d18180857ddb868281c1c2",
+      "sha256": "549ceb0b010d5cfa6608c6f041aec6b3dffaf74a58076dc20a4ac1d1ebbf47df"
+    },
+    "primary_after": {
+      "run": "fb4605e956abde771ef1343a",
+      "sha256": "159686d998a46fdc113506cf75fbad8e95de83b1e4f8c1cd4073bc8e8c651028"
+    },
+    "register": {
+      "run": "c129f8769791435ae49737d8",
+      "sha256": "77b1010d5281d70d935023983c755dfeb7a2fb48dfd0a28c706a15a4c36f695d"
+    },
+    "rotate": {
+      "run": "c7cf1bc04eba38b13a964d04",
+      "sha256": "c142efd6708c7d3c42e21a9ee50dc06a59779c98747bdb99531c63c9e99dfe22"
+    }
+  },
+  "schema": "ribbit-kavita-physical-v1"
+}

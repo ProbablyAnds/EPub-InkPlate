@@ -1,0 +1,1714 @@
+{
+  "run": "1c5f5863826d55448c8486bb",
+  "operation": "verify-installed",
+  "offline": "NOT RUN",
+  "network": "NOT RUN",
+  "native": "NOT RUN",
+  "owner_restored": true,
+  "events": [
+    {
+      "boot": "owner",
+      "step": "identity",
+      "status": "PASS",
+      "value": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed"
+    },
+    {
+      "boot": "owner",
+      "step": "card-fonts",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "ready-resources",
+      "status": "METRIC",
+      "value": "166255,160439,63488,3395848,3346864,3342336,20896,8337"
+    },
+    {
+      "boot": "owner",
+      "step": "app-ready",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "owner-context",
+      "status": "PASS",
+      "value": "d462c249"
+    },
+    {
+      "boot": "start",
+      "step": "identity",
+      "status": "PASS",
+      "value": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed"
+    },
+    {
+      "boot": "start",
+      "step": "card-fonts",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "start",
+      "step": "ready-resources",
+      "status": "METRIC",
+      "value": "166231,160367,63488,3348100,3303248,3276800,19616,8207"
+    },
+    {
+      "boot": "start",
+      "step": "app-ready",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "start",
+      "step": "fixture-count",
+      "status": "PASS",
+      "value": "2"
+    },
+    {
+      "boot": "start",
+      "step": "search-title",
+      "status": "PASS",
+      "value": "rr-b"
+    },
+    {
+      "boot": "start",
+      "step": "first-page",
+      "status": "PASS",
+      "value": "0,0,1c28f03a"
+    },
+    {
+      "boot": "start",
+      "step": "render-resources",
+      "status": "METRIC",
+      "value": "164395,121795,63488,3119216,3020796,2949120,18976,17663"
+    },
+    {
+      "boot": "start",
+      "step": "forward-page",
+      "status": "PASS",
+      "value": "1,0,9f9fdd6f"
+    },
+    {
+      "boot": "start",
+      "step": "back-page",
+      "status": "PASS",
+      "value": "0,0,1c28f03a"
+    },
+    {
+      "boot": "start",
+      "step": "back-results",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "start",
+      "step": "search-author",
+      "status": "PASS",
+      "value": "rr-b"
+    },
+    {
+      "boot": "start",
+      "step": "save",
+      "status": "PASS",
+      "value": "1,0,9f9fdd6f"
+    },
+    {
+      "boot": "start",
+      "step": "reset-ready",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "identity",
+      "status": "PASS",
+      "value": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "card-fonts",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "ready-resources",
+      "status": "METRIC",
+      "value": "164987,158303,63488,3128096,3126168,3080192,20048,4616"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "app-ready",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-params",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-cycle",
+      "status": "PASS",
+      "value": "1"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-station",
+      "status": "METRIC",
+      "value": "72471,70327,47104,3066744,3064552,3014656,13452,12868"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-map",
+      "status": "METRIC",
+      "value": "18167,17995,12288,2966688,2477204,2949120,13452,20246"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-map-stack",
+      "status": "OBSERVED",
+      "value": "4508"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-map-node",
+      "status": "OBSERVED",
+      "value": "83cba0e34d78fffd"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-http-ready",
+      "status": "METRIC",
+      "value": "15371,15271,12288,2965820,2477204,2949120,13452,20263"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tcp-ready",
+      "status": "METRIC",
+      "value": "15239,15159,12288,2917364,2477204,2883584,13100,20586"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tls-start",
+      "status": "METRIC",
+      "value": "15239,15159,12288,2900184,2477204,2883584,12892,20598"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tls",
+      "status": "METRIC",
+      "value": "15175,15107,12288,2893848,2477204,2818048,12332,23271"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-http-ready",
+      "status": "METRIC",
+      "value": "12847,9947,11776,2924544,2477204,2818048,12332,23394"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tcp-ready",
+      "status": "METRIC",
+      "value": "12715,9947,11776,2921504,2477204,2818048,12332,23459"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tls-start",
+      "status": "METRIC",
+      "value": "12715,9947,11776,2900328,2477204,2818048,12332,23468"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tls",
+      "status": "METRIC",
+      "value": "12715,9947,11776,2893872,2477204,2818048,12332,26105"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-http-ready",
+      "status": "METRIC",
+      "value": "12227,9903,11264,2924724,2477204,2818048,12332,28683"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tcp-ready",
+      "status": "METRIC",
+      "value": "12087,9815,11264,2924440,2477204,2818048,12332,28751"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tls-start",
+      "status": "METRIC",
+      "value": "12087,9815,11264,2901692,2477204,2818048,12332,28757"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tls",
+      "status": "METRIC",
+      "value": "12087,9815,11264,2893676,2477204,2818048,12332,31414"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-http-ready",
+      "status": "METRIC",
+      "value": "11087,9815,10240,2924720,2477204,2818048,12332,33625"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tcp-ready",
+      "status": "METRIC",
+      "value": "10955,9815,10240,2924436,2477204,2818048,12332,33691"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tls-start",
+      "status": "METRIC",
+      "value": "10955,9815,10240,2901700,2477204,2818048,12332,33697"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tls",
+      "status": "METRIC",
+      "value": "10955,9815,10240,2893656,2477204,2818048,12332,36315"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-http-ready",
+      "status": "METRIC",
+      "value": "12627,8915,11776,2924716,2477204,2818048,12332,37794"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tcp-ready",
+      "status": "METRIC",
+      "value": "12495,8915,11776,2924432,2477204,2818048,12332,37860"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tls-start",
+      "status": "METRIC",
+      "value": "12495,8915,11776,2901696,2477204,2818048,12332,37866"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tls",
+      "status": "METRIC",
+      "value": "12495,8915,11776,2893704,2477204,2818048,12332,40513"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-underlay",
+      "status": "PASS",
+      "value": "err-rte"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-node",
+      "status": "PASS",
+      "value": "83cba0e34d78fffd"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-before",
+      "status": "PASS",
+      "value": "8304,37616,0,0"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-http-ready",
+      "status": "METRIC",
+      "value": "10255,8571,9216,2924968,2477204,2818048,12332,43206"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tcp-ready",
+      "status": "METRIC",
+      "value": "10083,8571,9216,2924484,2477204,2818048,12332,43286"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tls-start",
+      "status": "METRIC",
+      "value": "10083,8571,9216,2901740,2477204,2818048,12172,43292"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-tls",
+      "status": "METRIC",
+      "value": "10083,8571,9216,2893736,2477204,2818048,11612,45901"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-body",
+      "status": "METRIC",
+      "value": "10047,8571,9216,2886916,2477204,2818048,11612,45986"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-validate",
+      "status": "METRIC",
+      "value": "13123,8571,9216,2925308,2477204,2818048,11612,46015"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-index",
+      "status": "METRIC",
+      "value": "151007,8571,51200,3339748,2477204,3014656,18064,48235"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-after",
+      "status": "PASS",
+      "value": "9936,45712,0,0"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-worker",
+      "status": "PASS",
+      "value": "4508"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-off",
+      "status": "PASS",
+      "value": "radio-and-tunnel-off"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-stopped",
+      "status": "METRIC",
+      "value": "153215,8571,51200,3339768,2477204,3014656,18064,50065"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-card",
+      "status": "PASS",
+      "value": "48f332ccdea6ca5fd20521f6862bd74f7968123069454b4420a8a8831d5d182a"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "native-probe-complete",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "nativeauto",
+      "step": "reset-ready",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "cleanup",
+      "step": "identity",
+      "status": "PASS",
+      "value": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed"
+    },
+    {
+      "boot": "cleanup",
+      "step": "cleanup",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "cleanup",
+      "step": "reset-ready",
+      "status": "READY",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "identity",
+      "status": "PASS",
+      "value": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed"
+    },
+    {
+      "boot": "owner",
+      "step": "card-fonts",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "ready-resources",
+      "status": "METRIC",
+      "value": "166255,160439,63488,3395848,3346864,3342336,21056,8337"
+    },
+    {
+      "boot": "owner",
+      "step": "app-ready",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "owner-context",
+      "status": "PASS",
+      "value": "d462c249"
+    }
+  ],
+  "build": "3.2.0-rrp2-I6P-20261204-1513Z",
+  "app_sha256": "d005057dcd8184f4d3c2949f216c9cbf64f10595979c8f468452c21a2d48ca8c",
+  "elf_sha256": "aa5cc8a2bda6f2b518bd5e1c376fd429c9d10709960ae86affb9f65ed557a0ed",
+  "app_bytes": 2999936,
+  "factory_slot_bytes": 4128768,
+  "factory_free_bytes": 1128832,
+  "flash_verified": true,
+  "owner_reference": {
+    "status": "PASS",
+    "reference_build": "3.1.3-rrui-I6P-20261204-0934Z",
+    "reference_run": "5ae86c9353c11e2f63802f91",
+    "expected_context": "d462c249",
+    "boots": [
+      {
+        "boot": "owner",
+        "context_matches": true,
+        "observed_context": "d462c249",
+        "dispatcher": "library",
+        "boot_ms": 8347
+      },
+      {
+        "boot": "owner",
+        "context_matches": true,
+        "observed_context": "d462c249",
+        "dispatcher": "library",
+        "boot_ms": 8347
+      }
+    ]
+  },
+  "diagnostics": [
+    {
+      "boot": "owner",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "owner",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "owner",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "start",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "start",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "start",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 261,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 2,
+        "mcp_status": 261,
+        "rtc_status": 0,
+        "elapsed_ms": 146
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 3,
+        "mcp_status": 261,
+        "rtc_status": 0,
+        "elapsed_ms": 296
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 4,
+        "mcp_status": 261,
+        "rtc_status": 0,
+        "elapsed_ms": 446
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 5,
+        "mcp_status": 261,
+        "rtc_status": 0,
+        "elapsed_ms": 596
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 6,
+        "mcp_status": 261,
+        "rtc_status": 0,
+        "elapsed_ms": 746
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 7,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 896
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 8,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 1046
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "park",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "park",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "touch-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "light-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "card-idle",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c": {
+        "stage": "display-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "start",
+      "i2c_ack": {
+        "stage": "display-off",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "nativeauto",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "nativeauto",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "nativeauto",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c": {
+        "stage": "park",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c_ack": {
+        "stage": "park",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c": {
+        "stage": "touch-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c": {
+        "stage": "light-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c": {
+        "stage": "card-idle",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c": {
+        "stage": "display-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "nativeauto",
+      "i2c_ack": {
+        "stage": "display-off",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "cleanup",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "cleanup",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "park",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "park",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "touch-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "light-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "card-idle",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c": {
+        "stage": "display-off",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "cleanup",
+      "i2c_ack": {
+        "stage": "display-off",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "owner",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "owner",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    }
+  ],
+  "owner_light_boots": [
+    {
+      "boot": "owner",
+      "saved_flag": 1,
+      "card_level": 47,
+      "rtc_before_setup": 47,
+      "selected": 47
+    },
+    {
+      "boot": "owner",
+      "saved_flag": 1,
+      "card_level": 47,
+      "rtc_before_setup": 47,
+      "selected": 47
+    }
+  ],
+  "resources": [
+    {
+      "boot": "owner",
+      "sample": "ready-resources",
+      "internal_free": 166255,
+      "internal_low_water": 160439,
+      "internal_largest": 63488,
+      "psram_free": 3395848,
+      "psram_low_water": 3346864,
+      "psram_largest": 3342336,
+      "stack_low_water": 20896,
+      "boot_ms": 8337
+    },
+    {
+      "boot": "start",
+      "sample": "ready-resources",
+      "internal_free": 166231,
+      "internal_low_water": 160367,
+      "internal_largest": 63488,
+      "psram_free": 3348100,
+      "psram_low_water": 3303248,
+      "psram_largest": 3276800,
+      "stack_low_water": 19616,
+      "boot_ms": 8207
+    },
+    {
+      "boot": "start",
+      "sample": "render-resources",
+      "internal_free": 164395,
+      "internal_low_water": 121795,
+      "internal_largest": 63488,
+      "psram_free": 3119216,
+      "psram_low_water": 3020796,
+      "psram_largest": 2949120,
+      "stack_low_water": 18976,
+      "boot_ms": 17663
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "ready-resources",
+      "internal_free": 164987,
+      "internal_low_water": 158303,
+      "internal_largest": 63488,
+      "psram_free": 3128096,
+      "psram_low_water": 3126168,
+      "psram_largest": 3080192,
+      "stack_low_water": 20048,
+      "boot_ms": 4616
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-station",
+      "internal_free": 72471,
+      "internal_low_water": 70327,
+      "internal_largest": 47104,
+      "psram_free": 3066744,
+      "psram_low_water": 3064552,
+      "psram_largest": 3014656,
+      "stack_low_water": 13452,
+      "boot_ms": 12868,
+      "native_cycle": 1
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-map",
+      "internal_free": 18167,
+      "internal_low_water": 17995,
+      "internal_largest": 12288,
+      "psram_free": 2966688,
+      "psram_low_water": 2477204,
+      "psram_largest": 2949120,
+      "stack_low_water": 13452,
+      "boot_ms": 20246,
+      "native_cycle": 1,
+      "ms_since_station": 7378,
+      "tunnel_worker_stack_low_water_bytes": 4508,
+      "node_fingerprint": "83cba0e34d78fffd"
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-http-ready",
+      "internal_free": 15371,
+      "internal_low_water": 15271,
+      "internal_largest": 12288,
+      "psram_free": 2965820,
+      "psram_low_water": 2477204,
+      "psram_largest": 2949120,
+      "stack_low_water": 13452,
+      "boot_ms": 20263,
+      "native_cycle": 1,
+      "ms_since_map": 17
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tcp-ready",
+      "internal_free": 15239,
+      "internal_low_water": 15159,
+      "internal_largest": 12288,
+      "psram_free": 2917364,
+      "psram_low_water": 2477204,
+      "psram_largest": 2883584,
+      "stack_low_water": 13100,
+      "boot_ms": 20586,
+      "native_cycle": 1,
+      "ms_since_map": 340
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tls-start",
+      "internal_free": 15239,
+      "internal_low_water": 15159,
+      "internal_largest": 12288,
+      "psram_free": 2900184,
+      "psram_low_water": 2477204,
+      "psram_largest": 2883584,
+      "stack_low_water": 12892,
+      "boot_ms": 20598,
+      "native_cycle": 1,
+      "ms_since_map": 352
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tls",
+      "internal_free": 15175,
+      "internal_low_water": 15107,
+      "internal_largest": 12288,
+      "psram_free": 2893848,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 23271,
+      "native_cycle": 1,
+      "ms_since_map": 3025
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-http-ready",
+      "internal_free": 12847,
+      "internal_low_water": 9947,
+      "internal_largest": 11776,
+      "psram_free": 2924544,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 23394,
+      "native_cycle": 1,
+      "ms_since_map": 3148
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tcp-ready",
+      "internal_free": 12715,
+      "internal_low_water": 9947,
+      "internal_largest": 11776,
+      "psram_free": 2921504,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 23459,
+      "native_cycle": 1,
+      "ms_since_map": 3213
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tls-start",
+      "internal_free": 12715,
+      "internal_low_water": 9947,
+      "internal_largest": 11776,
+      "psram_free": 2900328,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 23468,
+      "native_cycle": 1,
+      "ms_since_map": 3222
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tls",
+      "internal_free": 12715,
+      "internal_low_water": 9947,
+      "internal_largest": 11776,
+      "psram_free": 2893872,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 26105,
+      "native_cycle": 1,
+      "ms_since_map": 5859
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-http-ready",
+      "internal_free": 12227,
+      "internal_low_water": 9903,
+      "internal_largest": 11264,
+      "psram_free": 2924724,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 28683,
+      "native_cycle": 1,
+      "ms_since_map": 8437
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tcp-ready",
+      "internal_free": 12087,
+      "internal_low_water": 9815,
+      "internal_largest": 11264,
+      "psram_free": 2924440,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 28751,
+      "native_cycle": 1,
+      "ms_since_map": 8505
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tls-start",
+      "internal_free": 12087,
+      "internal_low_water": 9815,
+      "internal_largest": 11264,
+      "psram_free": 2901692,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 28757,
+      "native_cycle": 1,
+      "ms_since_map": 8511
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tls",
+      "internal_free": 12087,
+      "internal_low_water": 9815,
+      "internal_largest": 11264,
+      "psram_free": 2893676,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 31414,
+      "native_cycle": 1,
+      "ms_since_map": 11168
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-http-ready",
+      "internal_free": 11087,
+      "internal_low_water": 9815,
+      "internal_largest": 10240,
+      "psram_free": 2924720,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 33625,
+      "native_cycle": 1,
+      "ms_since_map": 13379
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tcp-ready",
+      "internal_free": 10955,
+      "internal_low_water": 9815,
+      "internal_largest": 10240,
+      "psram_free": 2924436,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 33691,
+      "native_cycle": 1,
+      "ms_since_map": 13445
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tls-start",
+      "internal_free": 10955,
+      "internal_low_water": 9815,
+      "internal_largest": 10240,
+      "psram_free": 2901700,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 33697,
+      "native_cycle": 1,
+      "ms_since_map": 13451
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tls",
+      "internal_free": 10955,
+      "internal_low_water": 9815,
+      "internal_largest": 10240,
+      "psram_free": 2893656,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 36315,
+      "native_cycle": 1,
+      "ms_since_map": 16069
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-http-ready",
+      "internal_free": 12627,
+      "internal_low_water": 8915,
+      "internal_largest": 11776,
+      "psram_free": 2924716,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 37794,
+      "native_cycle": 1,
+      "ms_since_map": 17548
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tcp-ready",
+      "internal_free": 12495,
+      "internal_low_water": 8915,
+      "internal_largest": 11776,
+      "psram_free": 2924432,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 37860,
+      "native_cycle": 1,
+      "ms_since_map": 17614
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tls-start",
+      "internal_free": 12495,
+      "internal_low_water": 8915,
+      "internal_largest": 11776,
+      "psram_free": 2901696,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 37866,
+      "native_cycle": 1,
+      "ms_since_map": 17620
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tls",
+      "internal_free": 12495,
+      "internal_low_water": 8915,
+      "internal_largest": 11776,
+      "psram_free": 2893704,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 40513,
+      "native_cycle": 1,
+      "ms_since_map": 20267
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-http-ready",
+      "internal_free": 10255,
+      "internal_low_water": 8571,
+      "internal_largest": 9216,
+      "psram_free": 2924968,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 43206,
+      "native_cycle": 1,
+      "ms_since_map": 22960
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tcp-ready",
+      "internal_free": 10083,
+      "internal_low_water": 8571,
+      "internal_largest": 9216,
+      "psram_free": 2924484,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12332,
+      "boot_ms": 43286,
+      "native_cycle": 1,
+      "ms_since_map": 23040
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tls-start",
+      "internal_free": 10083,
+      "internal_low_water": 8571,
+      "internal_largest": 9216,
+      "psram_free": 2901740,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 12172,
+      "boot_ms": 43292,
+      "native_cycle": 1,
+      "ms_since_map": 23046
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-tls",
+      "internal_free": 10083,
+      "internal_low_water": 8571,
+      "internal_largest": 9216,
+      "psram_free": 2893736,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 11612,
+      "boot_ms": 45901,
+      "native_cycle": 1,
+      "ms_since_map": 25655
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-body",
+      "internal_free": 10047,
+      "internal_low_water": 8571,
+      "internal_largest": 9216,
+      "psram_free": 2886916,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 11612,
+      "boot_ms": 45986,
+      "native_cycle": 1,
+      "ms_since_map": 25740
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-validate",
+      "internal_free": 13123,
+      "internal_low_water": 8571,
+      "internal_largest": 9216,
+      "psram_free": 2925308,
+      "psram_low_water": 2477204,
+      "psram_largest": 2818048,
+      "stack_low_water": 11612,
+      "boot_ms": 46015,
+      "native_cycle": 1,
+      "ms_since_map": 25769
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-index",
+      "internal_free": 151007,
+      "internal_low_water": 8571,
+      "internal_largest": 51200,
+      "psram_free": 3339748,
+      "psram_low_water": 2477204,
+      "psram_largest": 3014656,
+      "stack_low_water": 18064,
+      "boot_ms": 48235,
+      "native_cycle": 1,
+      "ms_since_map": 27989
+    },
+    {
+      "boot": "nativeauto",
+      "sample": "native-stopped",
+      "internal_free": 153215,
+      "internal_low_water": 8571,
+      "internal_largest": 51200,
+      "psram_free": 3339768,
+      "psram_low_water": 2477204,
+      "psram_largest": 3014656,
+      "stack_low_water": 18064,
+      "boot_ms": 50065,
+      "native_cycle": 1,
+      "ms_since_map": 29819
+    },
+    {
+      "boot": "owner",
+      "sample": "ready-resources",
+      "internal_free": 166255,
+      "internal_low_water": 160439,
+      "internal_largest": 63488,
+      "psram_free": 3395848,
+      "psram_low_water": 3346864,
+      "psram_largest": 3342336,
+      "stack_low_water": 21056,
+      "boot_ms": 8337
+    }
+  ],
+  "dispatcher_ready": [
+    {
+      "boot": "owner",
+      "boot_ms": 8347,
+      "controller": "library"
+    },
+    {
+      "boot": "owner",
+      "boot_ms": 8347,
+      "controller": "library"
+    }
+  ],
+  "native_route_probe": {
+    "gates": {},
+    "cycles": [
+      {
+        "cycle": 1,
+        "route": "direct",
+        "tunnel_bytes": {
+          "direct_tx": 1632,
+          "direct_rx": 8096,
+          "derp_tx": 0,
+          "derp_rx": 0
+        },
+        "card_sha256": "48f332ccdea6ca5fd20521f6862bd74f7968123069454b4420a8a8831d5d182a",
+        "relay_forced": false,
+        "worker_stack_low_water_bytes": 4508,
+        "radio_off": true
+      }
+    ],
+    "download_verification": {
+      "fixture_sha256": "48f332ccdea6ca5fd20521f6862bd74f7968123069454b4420a8a8831d5d182a",
+      "card_sha256": "48f332ccdea6ca5fd20521f6862bd74f7968123069454b4420a8a8831d5d182a"
+    },
+    "requested": "automatic",
+    "status": "PASS",
+    "node": "83cba0e34d78fffd"
+  },
+  "cleanup": "PASS",
+  "status": "PASS"
+}

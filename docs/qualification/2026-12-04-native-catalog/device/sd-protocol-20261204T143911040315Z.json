@@ -1,0 +1,6 @@
+{
+  "operation": "read-only-sd-protocol",
+  "status": "FAIL",
+  "returned_to_flash": true,
+  "reason": "FatalError"
+}

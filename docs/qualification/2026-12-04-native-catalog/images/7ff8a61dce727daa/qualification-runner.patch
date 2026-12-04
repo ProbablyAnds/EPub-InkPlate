@@ -1,0 +1,291 @@
+--- a/tools/flash_and_test.py
++++ b/tools/flash_and_test.py
+@@ -117,8 +117,12 @@
+ 
+ 
+ class Link:
+-    def __init__(self, serial, run, report, live=False, mac=None, frame_dir=None):
++    def __init__(self, serial, run, report, live=False, mac=None, frame_dir=None, owner_reference=None):
+         self.s, self.run, self.report = serial, run, report
++        self.fixture_nonce = run
++        self.owner_reference = owner_reference
++        if owner_reference is not None:
++            report["owner_reference"] = owner_reference.result
+         self.overall = time.monotonic() + 720
+         self.trace = report["events"]
+         self.stage = ""
+@@ -175,7 +179,7 @@
+         if stage in FRAME_LABELS and self.frame_dir is not None:
+             from reader_trace import FixtureFrames
+             dest = self.frame_dir / "native" if stage in ("native", "nativeres") else self.frame_dir
+-            self.frames = FixtureFrames(dest, self.run, FRAME_LABELS[stage])
++            self.frames = FixtureFrames(dest, self.fixture_nonce, FRAME_LABELS[stage])
+         if reset:
+             if self.live:
+                 print(f"{stage}: reset", flush=True)
+@@ -187,6 +191,10 @@
+         # acknowledgement timeout running on the reader. Allow it to park itself.
+         wait_seconds = 120 if stage == "rearm" else 90 if planned and previous in ("network", "netstress") else 45
+         self.wait("wait-window", wait_window=True, timeout=wait_seconds, parked_from=previous if planned else None)
++        # Park/reset-ready belongs to the preceding boot's nonce. Switch only at
++        # the new boot's WAIT, immediately before its RR1 / MATCH handshake.
++        if self.owner_reference is not None:
++            self.run = self.owner_reference.begin(stage, self.fixture_nonce)
+         self.send(f"RR1 {self.run} {stage}")
+         value = self.wait("identity", timeout=8)
+         if value != elf:
+@@ -382,8 +390,10 @@
+                 raise Failure(frame_step, "fixture framebuffer destination unavailable")
+             self.diagnostic(raw, parked_from, step)
+             if step == "dispatcher" and (mark := re.fullmatch(rb"RRTRACE app ([0-9]{1,12}),10,([13]),0", line)):
+-                self.report.setdefault("dispatcher_ready", []).append({"boot": self.stage, "boot_ms": int(mark[1]),
+-                    "controller": "library" if mark[2] == b"1" else "book"})
++                observed = {"boot": self.stage, "boot_ms": int(mark[1]), "controller": "library" if mark[2] == b"1" else "book"}
++                self.report.setdefault("dispatcher_ready", []).append(observed)
++                if self.owner_reference is not None:
++                    self.owner_reference.dispatcher(observed, require)
+                 return
+             if line == b"RR1 WAIT":
+                 if wait_window:
+@@ -512,6 +522,8 @@
+                         "idle-never-external-wake","idle-sample","keyshift-letters","preflight-complete","native-sleep-wake"):
+                 self.pending_reboot = True
+             require(name == step and outcome == status, step, "unexpected serial test event: " + name)
++            if name == "owner-context" and self.owner_reference is not None:
++                self.owner_reference.compare(value, require)
+             required = {"app-ready": "ready-resources", "forward-page": "render-resources", "catalog": "catalog-resources"}.get(name)
+             if required:
+                 require(any(m["boot"] == self.stage and m["sample"] == required
+@@ -1537,6 +1549,10 @@
+         image, table, elf, digest, build = build_image(args.build_dir)
+         report.update({"build": build, "app_sha256": digest, "elf_sha256": elf, "app_bytes": image.stat().st_size,
+                        "factory_slot_bytes": SLOT, "factory_free_bytes": SLOT - image.stat().st_size})
++        reference = None
++        if args.owner_reference and not args.demo_only:
++            from owner_reference import OwnerReference
++            reference = OwnerReference(args.owner_reference, require)
+         import serial
+         # Coordinate repeated runners by resolved character device identity, including aliases.
+         dev = Path(args.port).resolve(strict=True)
+@@ -1552,7 +1568,7 @@
+             s.dtr = s.rts = False
+             s.port = args.port
+             with s:
+-                link = Link(s, run, report, args.live, args.expected_mac, reports / "frames" / run)
++                link = Link(s, run, report, args.live, args.expected_mac, reports / "frames" / run, reference)
+                 if args.demo_only:
+                     rearm_demo(link, elf, args)
+                 else:
+@@ -1560,9 +1576,8 @@
+                     if args.activate_with:
+                         from native_activation import activate
+                         activate(link, elf, args, sys.modules[__name__])
+-                    if args.owner_reference:
+-                        from owner_reference import verify_owner
+-                        verify_owner(link, elf, args.owner_reference, sys.modules[__name__])
++                    if reference is not None:
++                        reference.finish(link, require)
+                     if args.review_log is not None:
+                         start_review(s, report, args.review_log)
+         report["status"] = "PASS"
+--- a/tools/owner_reference.py
++++ b/tools/owner_reference.py
+@@ -1,29 +1,58 @@
+-"""Compare a fresh owner boot with the context observed before the first app flash."""
++"""Compare the owner context on the required device boots with the accepted pre-flash observation."""
+ import json
+ import re
+ 
+ 
+-def verify_owner(link, elf, reference_path, runner):
+-    baseline = json.loads(reference_path.read_text())
+-    observations = {event["value"] for event in baseline.get("events", [])
+-                    if event.get("boot") == "owner" and event.get("step") == "owner-context" and
+-                    event.get("status") == "PASS"}
+-    runner.require(baseline.get("status") == "PASS" and baseline.get("flash_verified") is True and
+-                   baseline.get("owner_restored") is True and re.fullmatch("[0-9a-f]{24}", baseline.get("run", "")) and
+-                   len(observations) == 1 and re.fullmatch("[0-9a-f]{8}", next(iter(observations))),
+-                   "owner-reference", "no verified, repeatable owner context in the pre-flash report")
+-    # Owner probes never mount test storage. Reuse only the nonce used to salt
+-    # the pre-flash fingerprint, so personal book IDs and positions stay private.
+-    current_run = link.run
+-    link.run = baseline["run"]
+-    link.report["owner_restored"] = False
+-    try:
+-        link.boot("owner", elf)
+-        link.ready()
+-        runner.require(link.wait("owner-context") in observations, "owner-reference", "pre-flash reading context differs")
+-        link.wait("dispatcher", timeout=12)
+-    finally:
+-        link.run = current_run
+-    link.report["owner_reference"] = {"status": "PASS", "reference_build": baseline["build"],
+-                                      "reference_run": baseline["run"]}
+-    link.report["owner_restored"] = True
++class OwnerReference:
++    def __init__(self, path, require):
++        baseline = json.loads(path.read_text())
++        observations = {event["value"] for event in baseline.get("events", [])
++                        if event.get("boot") == "owner" and event.get("step") == "owner-context" and
++                        event.get("status") == "PASS"}
++        require(baseline.get("status") == "PASS" and baseline.get("flash_verified") is True and
++                baseline.get("owner_restored") is True and re.fullmatch("[0-9a-f]{24}", baseline.get("run", "")) and
++                len(observations) == 1 and re.fullmatch("[0-9a-f]{8}", next(iter(observations))),
++                "owner-reference", "no verified, repeatable owner context in the pre-flash report")
++        self.fingerprint = observations.pop()
++        self.nonce = baseline["run"]
++        self.current = None
++        self.result = {"status": "INCOMPLETE", "reference_build": baseline["build"], "reference_run": self.nonce,
++                       "expected_context": self.fingerprint, "boots": []}
++
++    def begin(self, stage, fixture_nonce):
++        self.current = None
++        if stage in ("owner", "demo", "nativeapply"):
++            self.current = {"boot": stage}
++            self.result["boots"].append(self.current)
++            return self.nonce
++        return fixture_nonce
++
++    def compare(self, value, require):
++        if self.current is None:
++            return
++        matches = value == self.fingerprint
++        self.current["context_matches"] = matches
++        if re.fullmatch("[0-9a-f]{8}", value):
++            self.current["observed_context"] = value
++        if not matches:
++            self.result["status"] = "FAIL"
++        require(matches, "owner-reference", "pre-flash reading context differs")
++
++    def dispatcher(self, observed, require):
++        if self.current is None:
++            return
++        require(self.current.get("context_matches") and self.current["boot"] == observed["boot"],
++                "owner-reference", "dispatcher lacks a matching context on this boot")
++        self.current.update(dispatcher=observed["controller"], boot_ms=observed["boot_ms"])
++
++    def finish(self, link, require):
++        boots = self.result["boots"]
++        require(link.report.get("owner_restored") is True and boots and self.current is boots[-1] and
++                boots[0]["boot"] == "owner" and self.current["boot"] == link.stage and
++                link.stage in ("owner", "demo") and
++                all(boot.get("context_matches") and boot.get("dispatcher") in ("library", "book") for boot in boots),
++                "owner-reference", "matching pre-flash context and live final owner dispatcher are required")
++        if link.report.get("owner_activation") == "PASS":
++            require([boot["boot"] for boot in boots[-2:]] == ["nativeapply", "owner"],
++                    "owner-reference", "missing owner-context and dispatcher after activation")
++        self.result["status"] = "PASS"
+--- a/test/test_flash_and_test.py
++++ b/test/test_flash_and_test.py
+@@ -432,6 +432,112 @@
+                     link.boot("storage", ELF)
+                 self.assertTrue(any(e["boot"] == stage and e["step"] == "reset-ready" for e in link.trace))
+ 
++    def owner_reference_link(self):
++        from owner_reference import OwnerReference
++        baseline_nonce = "a" * 24
++        with tempfile.TemporaryDirectory() as temp:
++            path = Path(temp) / "preflash.json"
++            path.write_text(json.dumps({"run": baseline_nonce, "build": "accepted", "status": "PASS",
++                                        "flash_verified": True, "owner_restored": True,
++                                        "events": [{"boot": "owner", "step": "owner-context", "status": "PASS",
++                                                    "value": "9ebc7b12"}]}))
++            reference = OwnerReference(path, runner.require)
++
++        class NonceSerial(SimulatedSerial):
++            def __init__(self):
++                super().__init__()
++                self.nonce, self.last_read, self.owner_context = RUN, b"", "9ebc7b12"
++                self.reset_after, self.boots = [], []
++
++            def offer(self, *events):
++                self.lines.extend(f"RR1 {self.nonce} {event}\n".encode() for event in events)
++
++            def reset_input_buffer(self):
++                self.reset_after.append(self.last_read)
++                super().reset_input_buffer()
++
++            def read_until(self, *args):
++                self.last_read = super().read_until(*args)
++                return self.last_read
++
++            def write(self, raw):
++                fields = raw.decode().split()
++                if fields[0] == "RR1":
++                    self.nonce = fields[1]
++                    self.boots.append((fields[2], self.nonce))
++                if fields[0] == "MATCH" and self.mode in ("owner", "nativeapply"):
++                    assert fields[1] == self.nonce
++                    self.lines.clear()
++                    self.offer("card-fonts PASS -", "ready-resources METRIC 180000,150000,62000,3150000,2900000,3000000,19000,5000",
++                               "app-ready PASS -", "owner-context PASS " + self.owner_context)
++                    if self.mode == "nativeapply":
++                        self.offer("native-activate READY -", "native-activate PASS -")
++                    self.lines.append(b"RRTRACE app 6320,10,1,0\n")
++                    return len(raw)
++                return super().write(raw)
++
++        report = {"events": [], "owner_restored": True, "native_qualification": {"node": "1" * 16}}
++        return runner.Link(NonceSerial(), RUN, report, mac="02:00:00:00:00:01", owner_reference=reference)
++
++    def test_reference_uses_previous_nonce_to_park_before_switching_and_finishes_without_reset(self):
++        link = self.owner_reference_link()
++        ref = link.owner_reference
++        with patch.object(runner.time, "sleep"):
++            link.boot("owner", ELF)
++            link.ready()
++            link.wait("owner-context")
++            link.wait("dispatcher")
++            link.boot("cleanup", ELF)
++            link.wait("cleanup")
++            link.s.lines.appendleft(f"RR1 {ref.nonce} reset-ready READY -\n".encode())
++            link.boot("demo", ELF)
++            self.assertEqual(link.s.reset_after[-1], f"RR1 {RUN} reset-ready READY -\n".encode())
++            link.ready()
++            link.wait("owner-context")
++            link.wait("demo-params", status="READY")
++            link.wait("demo")
++            with self.assertRaises(runner.Failure):
++                ref.finish(link, runner.require)
++            link.wait("dispatcher")
++            ref.finish(link, runner.require)
++        self.assertEqual(link.s.boots, [("owner", ref.nonce), ("cleanup", RUN), ("demo", ref.nonce)])
++        self.assertEqual(len(link.s.reset_after), 3)
++        self.assertEqual(ref.result["status"], "PASS")
++        self.assertEqual([boot["observed_context"] for boot in ref.result["boots"]], ["9ebc7b12"] * 2)
++        for fixture in ("start", "extstart", "ownerpanel", "legacy", "native", "nativeprep", "nativesleep", "nativeres", "cleanup"):
++            self.assertEqual(ref.begin(fixture, RUN), RUN)
++
++    def test_reference_uses_new_ordinary_owner_evidence_after_native_activation(self):
++        from native_activation import activate
++        for final_context in ("9ebc7b12", "01234567"):
++            with self.subTest(final_context=final_context), tempfile.TemporaryDirectory() as temp:
++                link = self.owner_reference_link()
++                ref = link.owner_reference
++                path = Path(temp) / "evidence.json"
++                path.write_text("{}")
++                args = SimpleNamespace(activate_with=(path, path), native_profile=path)
++                profile = SimpleNamespace(url="https://fixture.invalid/input", peer="100.64.0.1")
++                with (patch.object(runner.time, "sleep"), patch("native_activation.qualification_evidence", return_value={}),
++                      patch("native_activation.load_native_profile", return_value=profile),
++                      patch("native_activation.send_draft", side_effect=lambda *args: setattr(link.s, "owner_context", final_context))):
++                    link.boot("owner", ELF)
++                    link.ready()
++                    link.wait("owner-context")
++                    link.wait("dispatcher")
++                    if final_context == "9ebc7b12":
++                        activate(link, ELF, args, runner)
++                        ref.finish(link, runner.require)
++                        self.assertEqual(ref.result["status"], "PASS")
++                        self.assertTrue(all(boot["dispatcher"] == "library" for boot in ref.result["boots"]))
++                    else:
++                        with self.assertRaises(runner.Failure) as error:
++                            activate(link, ELF, args, runner)
++                        self.assertEqual(error.exception.step, "owner-reference")
++                        self.assertFalse(link.report["owner_restored"])
++                        self.assertEqual(ref.result["status"], "FAIL")
++                        self.assertFalse(ref.result["boots"][-1]["context_matches"])
++                self.assertEqual(link.s.boots, [(stage, ref.nonce) for stage in ("owner", "nativeapply", "owner")])
++
+     def test_lan_diagnostics_keep_only_counts_even_on_failed_handshakes(self):
+         with tempfile.TemporaryDirectory() as temp:
+             stats = Path(temp) / "stats.json"

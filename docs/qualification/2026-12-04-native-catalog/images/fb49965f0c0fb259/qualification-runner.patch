@@ -1,0 +1,76 @@
+--- a/tools/native_qualification.py
++++ b/tools/native_qualification.py
+@@ -211,6 +211,7 @@
+     link.overall += 650 if diagnostic else 3600
+     link.private_login_display = not diagnostic and args.private_login_display
+     bench=getattr(args,"bench_key",None)
++    bench_profile = profile if bench else None
+     if bench:
+         import bench_catalog_key
+         bench_catalog_key.preflight(args)
+@@ -252,7 +253,7 @@
+         require(link.wait("native-underlay", timeout=600) == "err-rte", "native-underlay",
+                 "Wi-Fi interface failed to deny the NAS LAN route")
+         if bench:
+-            bench_catalog_key.exchange(link,args,profile,runner)
++            bench_catalog_key.exchange(link,args,bench_profile,runner)
+         if cycle == 1 and not diagnostic:
+             key_result = link.wait("native-key-revocation", status="OBSERVED", timeout=240)
+             if key_result == "revoked-original-works":
+--- a/tools/flash_and_test.py
++++ b/tools/flash_and_test.py
+@@ -1662,6 +1662,8 @@
+     if args.cleanup_run and (not args.test_only or args.inject or not re.fullmatch("[a-f0-9]{24}", args.cleanup_run)):
+         p.error("--cleanup-run requires a 24-digit hex run ID, --test-only and no injected fault")
+     run = args.cleanup_run or secrets.token_hex(12)
++    if args.live:
++        print("Registered physical run", run, flush=True)
+     reports = args.reports or args.build_dir / "test-reports"
+     reports.mkdir(parents=True, exist_ok=True)
+     operation = "cleanup" if args.cleanup_run else ("verify-installed" if args.test_only else "flash-and-test")
+@@ -1723,8 +1725,8 @@
+             report["network"] = e.status
+         elif not args.native_probe and report["offline"] == "NOT RUN" and any(x["boot"] in ("start", "extstart", "missing") for x in report["events"]):
+             report["offline"] = e.status
+-    except (OSError, ValueError, KeyError, ImportError, http.client.HTTPException) as e:
+-        report.update(status="FAIL", first_failing_step="runner", reason=f"{type(e).__name__}: runner dependency, input or I/O error")
++    except Exception as e:
++        report.update(status="FAIL", first_failing_step="runner", reason=f"{type(e).__name__}: host runner exception")
+         if "native_route_probe" in report:
+             report["native_route_probe"]["status"] = "FAIL"
+         if report.get("native_preflight", {}).get("status") == "IN PROGRESS":
+--- /dev/null
++++ b/test/test_bench_profile_lifetime.py
+@@ -0,0 +1,32 @@
++import hashlib
++from pathlib import Path
++import sys
++from types import SimpleNamespace
++import unittest
++from unittest.mock import Mock, patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
++import bench_catalog_key
++import native_qualification as native
++
++
++class ReachedExchange(Exception):
++    pass
++
++
++class BenchProfileLifetime(unittest.TestCase):
++    def test_private_exchange_receives_the_profile_provisioned_on_the_reader(self):
++        for action in ('register', 'rotate'):
++            with self.subTest(action=action):
++                profile = SimpleNamespace(url='https://catalog.example.test/fixture', peer='100.64.0.2')
++                link = Mock(report={}, overall=0)
++                link.wait.side_effect = lambda step, **kw: {'native-params': '-', 'native-cycle': '1', 'native-underlay': 'err-rte'}[step]
++                args = SimpleNamespace(native_probe='automatic', bench_key=action, private_login_display=False)
++                runner = SimpleNamespace(require=lambda ok, step, why: self.assertTrue(ok, why),
++                    sha=lambda data: hashlib.sha256(data).hexdigest())
++                with patch.object(native, 'inputs', return_value=(profile,'192.0.2.2',{})), \
++                     patch.object(bench_catalog_key,'preflight'), \
++                     patch.object(bench_catalog_key,'exchange',side_effect=ReachedExchange) as exchange:
++                    with self.assertRaises(ReachedExchange):
++                        native.qualify(link, 'e' * 64, args, runner)
++                exchange.assert_called_once_with(link, args, profile, runner)

@@ -1,0 +1,17 @@
+{
+  "version": "3.2.0-bench2-I6P-20261204-1431Z",
+  "target": "esp32",
+  "board": "I6P",
+  "app_sha256": "90a0dc77dfefb35d8066e49b5a39488f99548bbffd82ab0977103793ab2effb1",
+  "elf_sha256": "9b99bffe2f4d2eb8051c25365bb2bcdcbbbf65ff24cb2029e0c13d67c1010587",
+  "app_bytes": 3002336,
+  "slot_bytes": 4128768,
+  "firmware_revision": "fa7b5002d7754a7cf5fb5709cd8b3ea8e3a0dee7",
+  "driver_revision": "7eed5055b6d1cf1a09d98431665865e51240910e",
+  "microlink_revision": "ebfd26ac770422f84492756efc298a11363d0f30",
+  "source_patch_sha256": "44d9e44aca07f90dc71efbcb25adc07ef729de799646eebdee5e2e9839747b59",
+  "idf": "5.5.4",
+  "container": "espressif/idf@sha256:116f0526dfc87e764785370e59b88822e02cf4f9e1edd953cad5ed2d02672023",
+  "purpose": "Temporary fixture for isolated Kavita credential registration and rotation on the registered reader",
+  "base_app_sha256": "e25c73314c85f807f7c9c3752f3cd3ce44b2029a39ebb56a9bcd87fd8bcc1aa8"
+}

@@ -1,0 +1,259 @@
+{
+  "operation": "read-only-sd-protocol",
+  "status": "PASS",
+  "verifier_step": "sd-protocol",
+  "registered_reader": true,
+  "app_sha256": "e25c73314c85f807f7c9c3752f3cd3ce44b2029a39ebb56a9bcd87fd8bcc1aa8",
+  "elf_sha256": "ede99cf14f4c06e09555c63b7a2937da5b3a26674d924cf9cb6433c739ad5ed6",
+  "build": "3.2.0-rrp2-I6P-20261204-1324Z",
+  "flash_verified": true,
+  "ram_sha256": "cad4fe27fb554111c7d06b3f7a03553c18d8d1f4c6c2a49e3207dc3c6d6625ba",
+  "loaded_into": "RAM",
+  "steps": [
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        52,
+        262,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        8,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        5,
+        262,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        59,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        55,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        41,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        55,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        41,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        55,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        41,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        55,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        41,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        58,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        10,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        9,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        55,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        51,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        55,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        13,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        55,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        0,
+        51,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "NORMAL",
+      "values": [
+        0
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        3,
+        17,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "CMD",
+      "values": [
+        3,
+        13,
+        0,
+        1
+      ]
+    },
+    {
+      "stage": "READ_ONE",
+      "values": [
+        0
+      ]
+    },
+    {
+      "stage": "END",
+      "values": [
+        0,
+        0
+      ]
+    }
+  ],
+  "returned_to_flash": true
+}

@@ -1,0 +1,48 @@
+{
+  "approval-standby-accepted-20261204T164545Z.jsonl": {
+    "event_counts": {
+      "app": 3,
+      "light-enter": 1,
+      "light-wake": 1,
+      "listen-start": 1
+    },
+    "events": 6,
+    "last_event_s": 907.736
+  },
+  "hands-on-d005057dcd8184f4-20261204T172014Z.jsonl": {
+    "event_counts": {
+      "app": 163,
+      "light-enter": 3,
+      "light-wake": 3,
+      "listen-start": 1,
+      "touch-event": 49,
+      "touch-nonreport": 2,
+      "touch-worker": 5
+    },
+    "events": 226,
+    "last_event_s": 240.61
+  },
+  "hands-on-trace.jsonl": {
+    "event_counts": {
+      "abort": 2,
+      "ack": 6,
+      "app": 111,
+      "app-start": 4,
+      "backtrace": 2,
+      "i2c": 10,
+      "lamp-config": 2,
+      "lamp-source": 2,
+      "light-enter": 3,
+      "light-wake": 3,
+      "listen-start": 1,
+      "prior": 2,
+      "rom-reset": 3,
+      "touch-event": 28,
+      "touch-nonreport": 8,
+      "touch-ready": 2,
+      "touch-worker": 7
+    },
+    "events": 196,
+    "last_event_s": 1269.187
+  }
+}

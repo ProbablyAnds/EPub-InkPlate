@@ -1,0 +1,1688 @@
+--- /dev/null
++++ b/test/catalog_key_fixture/host.cpp
+@@ -0,0 +1,190 @@
++#include <algorithm>
++#include <cassert>
++#include <cctype>
++#include <climits>
++#include <chrono>
++#include <string_view>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <ctime>
++#include <iostream>
++#include <map>
++#include <memory>
++#include <string>
++#include <vector>
++#include "cJSON.h"
++#include "helpers/catalog_key_qualification.hpp"
++constexpr int HTTP_METHOD_GET = 0, HTTP_METHOD_POST = 1, HTTP_METHOD_DELETE = 2;
++void mbedtls_platform_zeroize(void *p, size_t n) {
++  if (n)
++    memset(p, 0, n);
++}
++namespace NativeTunnel {
++bool live = true;
++bool matchesPeer(const char *peer) { return live && !strcmp(peer, "100.64.0.1"); }
++}
++namespace ReaderPaths {
++bool fixtureProfile = true;
++}
++namespace Catalog {
++struct Profile {
++  bool native = true;
++  std::string peer = "100.64.0.1", url, ca;
++};
++std::string nativeHostname(const std::string &, const char *) { return "fixture.test"; }
++}
++using Json = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
++struct Reply {
++  std::string data;
++  Json parse() const { return Json(cJSON_Parse(data.c_str()), cJSON_Delete); }
++};
++struct Wipe {
++  std::string &text;
++  ~Wipe() { mbedtls_platform_zeroize(text.data(), text.size()); }
++};
++struct Row {
++  int id;
++  std::string name, key, expiry;
++  int provider = 0;
++  std::string created;
++};
++const std::string primary(32, 'A'), other(32, 'B');
++std::string role = "Download", loginName = "ribbitreader";
++std::vector<Row> rows;
++int serial = 10, rotationCalls = 0, deletionCalls = 0;
++bool retainedRevoked = false;
++bool badRotationRecord = false;
++int returnedExpiryOffset = 0;
++std::vector<std::pair<std::string, int>> stages;
++void report(const char *s, int status) { stages.emplace_back(s, status); }
++std::string json(const Row &r) {
++  return "{\"id\":" + std::to_string(r.id) + ",\"name\":\"" + r.name + "\",\"key\":\"" + r.key +
++         "\",\"expiresAtUtc\":\"" + r.expiry + "\",\"createdAtUtc\":\"" + r.created +
++         "\",\"provider\":" + std::to_string(r.provider) + "}";
++}
++std::string stamp(time_t at) {
++  char out[24]{};
++  struct tm utc{};
++  assert(gmtime_r(&at, &utc));
++  assert(strftime(out, sizeof(out), "%Y-%m-%dT%H:%M:%S", &utc));
++  return out;
++}
++time_t unixTime(const std::string &text) {
++  struct tm utc{};
++  const char *end = strptime(text.c_str(), "%Y-%m-%dT%H:%M:%S", &utc);
++  assert(end && !*end);
++  return timegm(&utc);
++}
++class Service {
++public:
++  std::string bearer;
++  Service(const std::string &, const char *) {}
++  int call(int method, const std::string &path, Reply *reply = nullptr, const std::string &body = {}) {
++    if (path.starts_with("/api/opds/")) {
++      assert(method == HTTP_METHOD_GET && bearer.empty());
++      auto key = path.substr(strlen("/api/opds/"));
++      if (retainedRevoked && key != primary)
++        return 200;
++      return std::any_of(rows.begin(), rows.end(), [&](const auto &r) { return r.key == key; }) ? 200 : 401;
++    }
++    if (path == "/api/Account/login") {
++      assert(method == HTTP_METHOD_POST && reply && body.find(primary) != body.npos);
++      reply->data = "{\"username\":\"" + loginName +
++                    "\",\"token\":\"synthetic.token\",\"roles\":[\"Login\",\"Pleb\",\"" + role + "\"]}";
++      return 200;
++    }
++    assert(bearer == "Bearer synthetic.token");
++    if (path == "/api/Account/auth-keys") {
++      assert(method == HTTP_METHOD_GET && reply);
++      reply->data = "[";
++      for (auto &r : rows) {
++        if (reply->data.size() > 1)
++          reply->data += ",";
++        reply->data += json(r);
++      }
++      reply->data += "]";
++      return 200;
++    }
++    if (path == "/api/Account/create-auth-key") {
++      assert(method == HTTP_METHOD_POST && reply);
++      Json j(cJSON_Parse(body.c_str()), cJSON_Delete);
++      auto *n = cJSON_GetObjectItem(j.get(), "name"), *e = cJSON_GetObjectItem(j.get(), "expiresUtc");
++      assert(n && e);
++      const auto now = time(nullptr);
++      assert(std::abs(unixTime(e->valuestring) - now - 900) <= 2);
++      const int id = ++serial;
++      rows.push_back({id, n->valuestring, std::string(32, char('C' + id - 11)), e->valuestring, 0, stamp(now)});
++      Row response = rows.back();
++      response.created += "Z";
++      reply->data = json(response);
++      return 200;
++    }
++    const int id = std::stoi(path.substr(path.find("authKeyId=") + 10));
++    auto it = std::find_if(rows.begin(), rows.end(), [&](auto &r) { return r.id == id; });
++    if (it == rows.end())
++      return 400;
++    assert(it->id > 2 && it->name.starts_with("rr-check-") && it->provider == 0);
++    if (path.starts_with("/api/Account/rotate-auth-key")) {
++      assert(method == HTTP_METHOD_POST && reply);
++      ++rotationCalls;
++      it->key = std::string(32, 'Z');
++      // From AccountController.RotateAuthKey: SQLite reads the original two
++      // wall-clock digits, and Kavita adds their difference to current UTC.
++      const auto life = unixTime(it->expiry) - unixTime(it->created);
++      const auto deadline = time(nullptr) + life;
++      it->expiry = stamp(deadline);
++      Row response = *it;
++      response.expiry = stamp(deadline + returnedExpiryOffset) + "Z";
++      if (badRotationRecord)
++        response.id = 2;
++      reply->data = json(response);
++      return 200;
++    }
++    assert(method == HTTP_METHOD_DELETE && path.starts_with("/api/Account/auth-key?"));
++    ++deletionCalls;
++    rows.erase(it);
++    return 200;
++  }
++};
++
++namespace {
++#include "qualification.inc"
++
++int main() {
++  rows = {{1, "RibbitReader", primary, ""}, {2, "Unrelated", other, ""}};
++  const std::string nonce(24, 'a');
++  Catalog::Profile profile;
++  profile.url = "https://fixture.test/api/opds/" + primary;
++  auto run = [&] { return CatalogKeyQualification::check(profile, nonce.c_str(), report); };
++  ReaderPaths::fixtureProfile = false;
++  assert(run() && stages.empty());
++  ReaderPaths::fixtureProfile = true;
++  role = "Admin";
++  assert(run() && rows.size() == 2 && stages.empty());
++  role = "Download";
++  assert(!run());
++  const decltype(stages) wanted = {{"catalog-key-create", 200},  {"catalog-key-before", 200},
++                                   {"catalog-key-rotate", 200},  {"catalog-key-after", 401},
++                                   {"catalog-key-primary", 200}, {"catalog-key-delete", 200}};
++  assert(stages == wanted && deletionCalls == 1 && rotationCalls == 1 && rows.size() == 2);
++  assert(rows[0].key == primary && rows[1].key == other);
++  std::cout << "PASS restricted account creates one 15-minute key, proves 200/401/200 without a bearer, verifies "
++               "exact removal\n";
++  stages.clear();
++  retainedRevoked = true;
++  assert(std::string(run()) == "native.key.independence" && rows.size() == 2 && deletionCalls == 2);
++  assert(stages[3].second == 200 && stages[4].second == 200 && stages[5].second == 200);
++  retainedRevoked = false;
++  std::cout << "PASS accepting the old key fails independence, still tests the primary and removes only the "
++               "temporary key\n";
++  stages.clear();
++  returnedExpiryOffset = 3600;
++  assert(std::string(run()) == "native.key.expiry" && rows.size() == 2 && deletionCalls == 3);
++  returnedExpiryOffset = 0;
++  stages.clear();
++  badRotationRecord = true;
++  assert(std::string(run()) == "native.key.rotated-record" && rows.size() == 3 && deletionCalls == 3);
++  assert(rows[0].key == primary && rows[1].key == other);
++  std::cout << "PASS unexpected expiry is rejected; different returned ID cannot authorize deletion\n";
++}
+--- /dev/null
++++ b/test/catalog_key_fixture/test.py
+@@ -0,0 +1,32 @@
++"""Run the actual fixture qualification against an isolated synthetic account."""
++import argparse
++from pathlib import Path
++import subprocess
++import tempfile
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--idf", type=Path, required=True)
++    args = parser.parse_args()
++    here = Path(__file__).resolve().parent
++    firmware = here.parents[1]
++    cjson = args.idf / "components/json/cJSON"
++    implementation = (firmware / "src/helpers/catalog_key_qualification.cpp").read_text()
++    # Use the real reader account/record checks with a replacement HTTP Service.
++    begin = implementation.index("const char *field(")
++    end = implementation.index("\n#else\n", begin)
++    with tempfile.TemporaryDirectory() as dirname:
++        work = Path(dirname)
++        (work / "qualification.inc").write_text(implementation[begin:end])
++        obj = work / "cjson.o"
++        subprocess.run(["cc", "-O1", "-c", cjson / "cJSON.c", "-o", obj], check=True)
++        binary = work / "fixture"
++        subprocess.run(["c++", "-std=c++23", "-O1", "-g", "-fsanitize=address,undefined",
++                        "-I", cjson, "-I", work, "-I", firmware / "src", here / "host.cpp",
++                        obj, "-o", binary], check=True)
++        subprocess.run([binary], check=True)
++
++
++if __name__ == "__main__":
++    main()
+--- a/test/test_native_cold_reset.py
++++ b/test/test_native_cold_reset.py
+@@ -6,7 +6,8 @@
+ from unittest.mock import patch
+ 
+ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+-from cold_reset import BootTrace, classify, observe_line
++from cold_reset import (BootTrace, SoftwareFallback, classify, classify_physical, control_duration,
++                        observe_line, physical_observation, release_line)
+ import flash_and_test as runner
+ 
+ 
+@@ -117,13 +118,17 @@
+                 link.boot("nativeres", ELF)
+             self.assertEqual(failure.exception.step,"native-cold-reset")
+ 
+-    def test_wire_qualifies_only_after_run_bound_park_and_image_handshake(self):
++    def wire_boot(self, chunks, control=None):
+         class Serial:
+             def __init__(self):
+                 self.ns = 0
+                 self.lines = deque([(0, f"RR1 {RUN} reset-ready READY -".encode())])
++                self.chunks = deque()
++                self.bytes = bytearray()
+                 self.rts_low = False
+                 self.commands = []
++                self.flushes = []
++                self.release_ns = None
+ 
+             @property
+             def rts(self):
+@@ -132,11 +137,37 @@
+             @rts.setter
+             def rts(self, value):
+                 if self.rts_low and not value:
+-                    self.lines.extend((self.ns + us * 1000, line) for us, line in RETRY)
++                    self.release_ns = self.ns
++                    self.chunks.extend((self.ns + us * 1000, part) for us, part in chunks)
++                    # Bytes can already be in the host FIFO before the RTS ioctl returns.
++                    self.arrivals()
+                 self.rts_low = value
+ 
++            def arrivals(self):
++                while self.chunks and self.chunks[0][0] <= self.ns:
++                    self.bytes.extend(self.chunks.popleft()[1])
++
++            @property
++            def in_waiting(self):
++                self.arrivals()
++                return len(self.bytes)
++
++            def read(self, size):
++                if not self.bytes:
++                    if not self.chunks:
++                        self.ns+=500_000_000
++                        return b""
++                    self.ns = max(self.ns,self.chunks[0][0])
++                    self.arrivals()
++                size = min(size,len(self.bytes))
++                raw = bytes(self.bytes[:size])
++                del self.bytes[:size]
++                return raw
++
+             def reset_input_buffer(self):
++                self.flushes.append((self.ns,self.rts_low))
+                 self.lines.clear()
++                self.bytes.clear()
+ 
+             def read_until(self, _, __):
+                 when, raw = self.lines.popleft()
+@@ -162,13 +193,101 @@
+         report = {"events": [{"boot":"native", "step":"download-save", "status":"PASS", "value":"1,0,12345678"}],
+                   "native_qualification": {"download_verification": verification}}
+         link = runner.Link(serial, RUN, report)
++        if control is not None:
++            link.software_fallback=SoftwareFallback(RUN,ELF)
++            link.software_fallback.record=control
+         link.stage, link.matched_elf, link.pending_reboot = "native", ELF, True
+         with patch("time.sleep", side_effect=serial.sleep), patch("time.monotonic_ns", side_effect=lambda: serial.ns):
+             link.boot("nativeres", ELF)
+             reason = link.wait("native-reset-cause", status="OBSERVED")
+         self.assertEqual(serial.commands, [f"RR1 {RUN} nativeres", f"MATCH {RUN} {ELF}"])
+         self.assertTrue(link.hardware_reset_sent)
+-        self.assertEqual(self.classify(verification["cold_boot_evidence"], reason), "power-on-with-rom-flash-retry")
++        self.assertEqual(len(serial.flushes),1)
++        when,asserted=serial.flushes[0]
++        self.assertTrue(asserted)
++        self.assertGreaterEqual(serial.release_ns-when,150_000_000)
++        return verification["cold_boot_evidence"],reason
++
++    def test_wire_qualifies_only_after_run_bound_park_and_image_handshake(self):
++        record,reason=self.wire_boot([(us,line+b"\n") for us,line in RETRY])
++        self.assertEqual(self.classify(record, reason), "power-on-with-rom-flash-retry")
++
++    def test_immediate_release_fragments_bare_cr_and_combined_records_survive_boot(self):
++        chunks=[(0,POR[:13]),(1300,POR[13:]+b"\rflash read err, 1000\rets_main.c 371\r\n"),
++                (358428,WDT+b"\rmode:DIO, clock div:2\r"),
++                (2510000,b"RRTRACE app 615,1,7,0\rRR-RESET 7\rRR1 WAIT\r\n")]
++        record,reason=self.wire_boot(chunks)
++        self.assertEqual(self.classify(record,reason),"power-on-with-rom-flash-retry")
++        self.assertEqual(record["uart_capture"]["first_byte_us"],0)
++        self.assertEqual(record["uart_capture"]["bytes_first_750ms"],sum(len(data) for _,data in chunks[:3]))
++
++    def test_silent_rom_diagnostics_never_substitute_for_cold_proof(self):
++        record,reason=self.wire_boot([(us,line+b"\n") for us,line in RETRY if us>2_000_000])
++        self.assertEqual(record["uart_capture"]["bytes_first_2s"],0)
++        self.assertGreater(record["uart_capture"]["first_byte_us"],2_000_000)
++        with self.assertRaises(runner.Failure):
++            self.classify(record,reason)
++
++    def measured_control(self):
++        class Unforced:
++            def __init__(self):
++                self.ns=0
++                self.lines=deque([(0,f"RR1 {RUN} reset-ready READY -".encode()),
++                    (14_100_000_000,b"RRTRACE app 600,1,3,0"),(14_100_100_000,b"RR-RESET 3"),
++                    (14_100_200_000,b"RR1 WAIT")])
++                self.commands=[]
++            def read_until(self,_,__):
++                self.ns,raw=self.lines.popleft()
++                return raw+b"\n"
++            def write(self,raw):
++                self.commands.append(raw)
++                if raw==f"RR1 {RUN} nativecore\n".encode():
++                    self.lines.append((self.ns+1000,f"RR1 {RUN} identity PASS {ELF}".encode()))
++            def flush(self): pass
++        serial=Unforced()
++        report={"events":[dict(boot="nativeprep",step="preflight-complete",status="PASS",value="-")],
++                "native_qualification":{"download_verification":{}}}
++        link=runner.Link(serial,RUN,report,mac="00:00:00:00:00:00")
++        link.stage,link.matched_elf,link.pending_reboot="nativeprep",ELF,True
++        link.defer_node_revocation=True
++        with patch("time.monotonic_ns",side_effect=lambda:serial.ns):
++            link.boot("native",ELF)
++        control=link.software_fallback.record
++        self.assertEqual(control_duration(control,RUN,ELF,runner.require),14_100_200)
++        self.assertFalse(link.hardware_reset_sent)
++        self.assertEqual(serial.commands,[f"RR1 {RUN} nativecore\n".encode(),
++                                          f"MATCH {RUN} {ELF} 00:00:00:00:00:00\n".encode()])
++        return control
++
++    def test_same_run_unforced_fallback_and_monitored_long_en_release(self):
++        control=self.measured_control()
++        silent=[(us,line+b"\n") for us,line in RETRY if us>2_000_000]
++        record,reason=self.wire_boot(silent,control)
++        self.assertEqual(classify_physical(record,RUN,ELF,reason,runner.require),"external-en-inhibit-release-rom-silent")
++        self.assertEqual(record["during_en"]["reads"],44)
++        self.assertEqual(record["before_en"]["reads"],8)
++        # Full ROM still takes the exact stock retry path with a long observed EN hold.
++        complete,reason=self.wire_boot([(us,line+b"\n") for us,line in RETRY],control)
++        self.assertEqual(classify_physical(complete,RUN,ELF,reason,runner.require),"power-on-with-rom-flash-retry")
++        for field in ("prior-run","fallback-elapsed","firmware-cause","unforced","overlap","during-bytes",
++                      "unobserved-second","prior-short","unknown-boot-text","late-app","truncated-rom","new-elf"):
++            with self.subTest(issue=field):
++                altered=copy.deepcopy(record)
++                ca=altered["software_control"]
++                if field=="prior-run": ca["source_run"]="d"*24
++                if field=="fallback-elapsed": ca["events"][0]["after_park_us"]=1000
++                if field=="firmware-cause": ca["events"][0]["sdk"]=7
++                if field=="unforced": ca["host_en_pulses"]=1
++                if field=="overlap": altered["before_en"]["bytes"]=1
++                if field=="during-bytes": altered["during_en"]["bytes"]=1
++                if field=="unobserved-second": altered["during_en"]["max_gap_us"]=1_005_000
++                if field=="prior-short": altered["en_hold_us"]=150000
++                if field=="unknown-boot-text": altered["uart_capture"]["unknown_pre_wait_lines"]=1
++                if field=="late-app": altered["events"][0]["after_en_us"]=5_500_000
++                if field=="truncated-rom": altered["events"].insert(0,dict(event="rom",code=1,after_en_us=9500))
++                if field=="new-elf": altered["matched_elf"]="d"*64
++                with self.assertRaises(runner.Failure):
++                    classify_physical(altered,RUN,ELF,"7",runner.require)
+ 
+     def test_en_cannot_rearm_after_release(self):
+         evidence = BootTrace(RUN, ELF)
+@@ -181,6 +300,96 @@
+         with self.assertRaises(runner.Failure):
+             evidence.check_park(runner.require)
+ 
++    def measured_partial(self, first, extra=(), app=None):
++        # Real C9 release timings from b3cc4a419777be25fb3e9c39. The prior
++        # report contains no raw UART. These damaged bytes are explicit test inputs.
++        chunks = [(3983, b"ets Jun  8 2016 00:22:57\r\n"), (9537, first + b"\r"),
++                  (13700, b"flash read err, 1000\r"), (13811, b"e\x80s_ma\x9fn. 71\r"),
++                  *extra, (2513975, app or b"RRTRACE app 613,1,7,0\r"), (2514004, b"RR-RESET 7\r"),
++                  (2514082, b"RR1 WAIT\r")]
++        return self.wire_boot(chunks, self.measured_control())
++
++    def test_actual_release_timing_with_partial_fields_qualifies_only_physical_cold_boot(self):
++        banner = b"\x80rst:0x1 (POWERON_RESET),boot:0x32 (SPI_FAST_FL\x9a"
++        for raw, expected in ((banner, (True, True)), (b"\xb2rst:0x1 (POWE\x00ON_RE\xfc", (False, False))):
++            with self.subTest(banner=raw):
++                proof, reason = self.measured_partial(raw)
++                field = proof["events"][0]
++                self.assertEqual((field["code"], field["reason_valid"], field["strap_valid"]), (1, *expected))
++                self.assertTrue(field["code_valid"])
++                self.assertFalse(field["mode_valid"])
++                outcome = classify_physical(proof, RUN, ELF, reason, runner.require)
++                self.assertEqual(outcome, "external-en-inhibit-release-partial-rom")
++                self.assertEqual(physical_observation(outcome), dict(external_en="verified",
++                    rom_observation="partial-rom-fields", intervening_reset="unclassified"))
++                self.assertTrue(any(item["nonprinting"] > 0 for item in proof["uart_capture"]["early_lines"]))
++                self.assertNotIn("SECRET", str(release_line(b"rst:0x1 (SECRET) after private text", False)))
++
++    def test_partial_banner_requires_intact_por_and_rejects_contradictions(self):
++        cases = ((b"rst:0x1", ()), (b"rst:0x10x (RTCWDT_RTC_RESET)", ()),
++                 (b"rst:0x1F (POWERON_RESET)", ()), (b"rst:0x1 (SW_CPU_RESET),boot:0x32", ()),
++                 (b"rst:0x1 (POWERON_RESET),boot:0x12 (SPI_FAST_FL", ()),
++                 (b"rst:0x10 (RTCWDT_RTC_RESET),boot:0x32", ()),
++                 (b"rst:0x1 (POWERON_RESET)", ((359000, b"rst:0x3 (SW_RESET),boot:0x32\r"),)),
++                 (b"rst:0x1 (POWERON_RESET)", ((359000, b"RRTRACE app 12,1,3,0\r"),)),
++                 (b"rst:0x1 (POWERON_RESET)", ((359000, b"garbled Backtrace: no addresses\r"),)))
++        for first, extra in cases:
++            with self.subTest(first=first, extra=extra):
++                record, reason = self.measured_partial(first, extra)
++                with self.assertRaises(runner.Failure):
++                    classify_physical(record, RUN, ELF, reason, runner.require)
++        cold, reason = self.measured_partial(b"rst:0x1 (POWERON_RESET)", app=b"RRTRACE app 613,1,7,4\r")
++        with self.assertRaises(runner.Failure):
++            classify_physical(cold, RUN, ELF, reason, runner.require)
++        for raw in (b"rst:0x1 (POWERON_RESET) brownout detector was triggered", b"PANIC'ED: rst:0x1 ("):
++            self.assertEqual(release_line(raw, False), {"event": "invalid-boot"})
++
++    def test_historical_partial_capture_stays_unqualified(self):
++        record, reason = self.measured_partial(b"rst:0x1 (POWERON_RESET)")
++        record["events"][0] = dict(event="invalid-boot", after_en_us=9537)
++        record["uart_capture"] = dict(discarded_during_en=0, bytes=2438, unknown_pre_wait_lines=16,
++            bytes_first_750ms=399, bytes_first_2s=730, first_byte_us=3983)
++        with self.assertRaises(runner.Failure):
++            classify_physical(record, RUN, ELF, reason, runner.require)
++
++    def test_saved_release_rechecks_both_fixture_parks_against_the_measured_control(self):
++        from native_activation import check_acquisitions
++        from test_split_node_qualification import core_report, event
++
++        core = core_report()
++        core["elf_sha256"] = ELF
++        for row in core["events"]:
++            if row["step"] == "identity":
++                row["value"] = ELF
++        warm = self.measured_control()
++        record, reason = self.wire_boot([(us, raw + b"\n") for us, raw in RETRY if us > 2_000_000], warm)
++        verification = core["native_qualification"]["download_verification"]
++        verification.update(software_reset_control=warm, cold_boot_evidence=record, isolated_sdk_reason=int(reason),
++                            cold_reset="external-en-inhibit-release-rom-silent",
++                            physical_reset=physical_observation("external-en-inhibit-release-rom-silent"))
++        for stage, expected in (("native", [event("nativeprep", "preflight-complete"),
++                                            event("nativeprep", "reset-ready", status="READY")]),
++                                ("nativeres", [event("native", "reset-ready", status="READY")])):
++            start = next(i for i, row in enumerate(core["events"]) if row["boot"] == stage and row["step"] == "identity")
++            core["events"][start:start] = expected
++        check_acquisitions(core, runner.require)
++        for issue in ("missing-park", "duplicate-park", "missing-control", "different-duration", "diagnostic-receipt"):
++            changed = copy.deepcopy(core)
++            proof = changed["native_qualification"]["download_verification"]
++            if issue == "missing-park":
++                changed["events"] = [row for row in changed["events"] if row["step"] != "reset-ready"]
++            if issue == "duplicate-park":
++                changed["events"].append(event("nativeprep", "reset-ready", status="READY"))
++            if issue == "missing-control":
++                proof["cold_boot_evidence"].pop("software_control")
++            if issue == "different-duration":
++                proof["software_reset_control"] = copy.deepcopy(warm)
++                proof["software_reset_control"]["events"][-1]["after_park_us"] += 1
++            if issue == "diagnostic-receipt":
++                proof["software_reset_control"]["source_stage"] = "cleanup"
++            with self.subTest(issue=issue), self.assertRaises(runner.Failure):
++                check_acquisitions(changed, runner.require)
++
+ 
+ if __name__=="__main__":
+     unittest.main()
+--- a/test/test_native_provision.py
++++ b/test/test_native_provision.py
+@@ -9,7 +9,7 @@
+ import flash_and_test as runner
+ from native_activation import check_saved_reports, qualification_evidence
+ from native_profile import load_native_profile
+-from native_qualification import KNOWN_SHA256, REQUIRED_GATES
++from native_qualification import CATALOG_HTTP, KNOWN_SHA256, REQUIRED_GATES
+ from private_login import show_login
+ from provision_catalog import send_draft
+ 
+@@ -118,6 +118,8 @@
+                                     node_fingerprint=primary) for k,s,v in phases if s=="METRIC"]
+         native["native_qualification"].update(node=primary,revocation_test=dict(node=disposable,before=[0,0,0,0],
+             after=[4,8,0,0],tunnel_bytes=dict(direct_tx=4,direct_rx=8,derp_tx=0,derp_rx=0),outcome="same-keys-rejected"))
++        native["events"][-1:-1]=[dict(boot="native",step=s,status="OBSERVED",value=str(codes[0])) for s,codes in CATALOG_HTTP.items()]
++        native["native_qualification"]["catalog_http"]={s:codes[0] for s,codes in CATALOG_HTTP.items()}
+         reports = [common, common, native]
+         check_saved_reports(installed, reports, runner)
+         for record, key, bad in ((native, "elf_sha256", "0" * 64), (native, "owner_reference", reference | {"expected_context": "00000000"}),
+--- a/test/test_native_qualification.py
++++ b/test/test_native_qualification.py
+@@ -61,10 +61,15 @@
+             self.cycle += 1
+             return str(self.cycle)
+         if step == "revoke-result":
++            if getattr(self,"defer_node_revocation",False): return "deferred"
+             record = self.report["native_qualification"]
+             for name, value in (("node", "a123456789abcdef"), ("before","10,20,0,0"), ("after","210,4020,0,0")):
+                 native.observe_revocation(record, "revoke-"+name, value, runner.require)
+             return "same-keys-rejected"
++        if step=="native-key-revocation":
++            self.report["events"].extend(dict(boot="native",step=s,status="OBSERVED",value=str(codes[0]))
++                                          for s,codes in native.CATALOG_HTTP.items())
++            return "revoked-original-works"
+         if step == "native-after":
+             self.report["resources"].extend(dict(sample=sample, native_cycle=self.cycle, node_fingerprint="0123456789abcdef",
+                 internal_low_water=1024, internal_largest=1024, psram_low_water=1024,
+--- /dev/null
++++ b/test/test_split_node_qualification.py
+@@ -0,0 +1,257 @@
++import copy
++import hashlib
++import json
++from pathlib import Path
++import sys
++import tempfile
++from types import SimpleNamespace
++import unittest
++from unittest.mock import patch
++
++sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
++import flash_and_test as runner
++import native_qualification as native
++import node_qualification as split
++from native_activation import check_saved_reports
++from test_native_qualification import FixtureLink
++from test_revocation_continuation import interrupted_report
++
++PRIMARY="1"*16
++DISPOSABLE="2"*16
++
++
++def event(stage,step,value="-",status="PASS"):
++    return dict(boot=stage,step=step,status=status,value=value)
++
++
++def write_receipt(folder,report):
++    dest=folder/(report["run"]+".json")
++    data=json.dumps(report,sort_keys=True).encode()
++    dest.write_bytes(data)
++    return dest,hashlib.sha256(data).hexdigest()
++
++
++def core_report():
++    core=interrupted_report()
++    elf=core["elf_sha256"]
++    core.update(status="PASS",native=split.PENDING,run="a"*24)
++    core["owner_reference"]["status"]="PASS"
++    core.pop("private_approval_displays",None)
++    e=[v for v in core["events"] if v["boot"]=="owner"][:2]
++    scenarios=["real-challenge-cancel-radio-off","reader-ttl-expired-radio-off"]
++    core["native_preflight"]={"status":"PASS","scenarios":scenarios}
++    e+=[event("nativeprep","preflight-result",s) for s in scenarios]
++    at=next(i for i,v in enumerate(core["events"]) if v["step"]=="native-fault")
++    e.extend(v for v in core["events"][:at+1] if v["boot"]=="native")
++    def emit(name,value="-",status="PASS"): e.append(event("native",name,value,status))
++    emit("revoke-result","deferred","OBSERVED")
++    emit("native-fault","cancel")
++    emit("native-fault","interruption")
++    result=core["native_qualification"]
++    result.update(gates={s:("DEFERRED" if s=="node_revocation" else "PASS") for s in native.REQUIRED_GATES},
++                  outstanding_gates=["node_revocation"],revocation_test={"outcome":"deferred"},core_completed_unix_ns=100,
++                  node=PRIMARY,embedded_catalog_revocation="revoked-original-works",cycles=[])
++    for i in range(1,11):
++        forced=i==2
++        delta=[0,0,24,3200] if forced else [24,3200,0,0]
++        emit("native-cycle",str(i))
++        emit("native-underlay","err-rte")
++        if i==1:
++            for k,allowed in native.CATALOG_HTTP.items(): emit(k,str(allowed[0]),"OBSERVED")
++            emit("native-key-revocation","revoked-original-works","OBSERVED")
++        emit("native-node",PRIMARY)
++        emit("native-before","0,0,0,0")
++        emit("native-after",",".join(map(str,delta)))
++        emit("native-worker","1000")
++        emit("native-off","radio-and-tunnel-off")
++        emit("native-card",native.KNOWN_SHA256)
++        if i==1: emit("native-duplicate",native.KNOWN_SHA256)
++        result["cycles"].append(dict(cycle=i,route="derp" if forced else "direct",radio_off=True,
++              tunnel_bytes=dict(zip(native.DIRECTIONS,delta)),card_sha256=native.KNOWN_SHA256,
++              worker_stack_low_water_bytes=1000,relay_forced=forced))
++        for sample in ("native-station","native-map","native-tls","native-body","native-validate","native-index","native-stopped"):
++            core["resources"].append(dict(boot="native",native_cycle=i,sample=sample,node_fingerprint=PRIMARY,
++            internal_low_water=100,internal_largest=100,psram_low_water=100,stack_low_water=100))
++    result["catalog_http"]=native.catalog_http(e,runner.require)
++    emit("download-save","1,0,1862a91d")
++    for stage,name,value,status in (("nativeres","identity",elf,"PASS"),("nativeres","download-resume-sha256",native.KNOWN_SHA256,"OBSERVED"),
++            ("nativeres","native-shelf-reopen","same-passage-radio-off","PASS"),("nativeres","download-resume","1,0,1862a91d","PASS"),
++            ("nativesleep","identity",elf,"PASS"),("nativesleep","native-sleep-live",PRIMARY,"PASS"),
++            ("nativesleep","native-sleep-quiet","radio-and-tunnel-off","PASS"),("nativewake","identity",elf,"PASS"),
++            ("nativewake","native-sleep-wake","timer-radio-off","PASS"),("cleanup","cleanup","-","PASS")):
++        e.append(event(stage,name,value,status))
++    core["events"]=e+e[:2]
++    proof=dict(source_run=core["run"],matched_run=core["run"],source_elf=elf,matched_elf=elf,
++               park_to_en_us=4100000,en_hold_us=150000,events=[dict(event="sdk",reason=1,after_en_us=2500000),
++                                                               dict(event="wait",after_en_us=2500050)])
++    page=dict(page="1,0,1862a91d",fnv1a="1862a91d",sha256="c"*64)
++    result["download_verification"]=dict(card_before_reset_sha256=native.KNOWN_SHA256,card_after_reset_sha256=native.KNOWN_SHA256,
++            library_reopen="same-passage-radio-off",offline_passage="PASS",passage_frames={"download-source":page,"download-restored":page},
++            cold_boot_evidence=proof,cold_reset="power-on",isolated_sdk_reason=1)
++    return core
++
++
++def node_receipt(core,core_sha):
++    report=copy.deepcopy(core)
++    report.pop("native_qualification")
++    report.update(run="b"*24,native="NOT RUN",private_approval_displays=["desktop and reader"],resources=[])
++    elf=core["elf_sha256"]
++    stage=split.STAGE
++    events=report["events"][:2]
++    def emit(step,value="-",status="PASS"): events.append(event(stage,step,value,status))
++    emit("identity",elf)
++    def tls(phase,node):
++        for n,(key,status) in enumerate((("native-map","METRIC"),("native-map-node","OBSERVED"),("native-tls-start","METRIC"),("native-tls","METRIC"))):
++            if status=="OBSERVED": emit(key,node,status); continue
++            ms=100+phase*100+n
++            emit(key,"1,1,1,1,1,1,1,"+str(ms),status)
++            report["resources"].append(dict(boot=stage,native_cycle=phase,sample=key,node_fingerprint=node,boot_ms=ms))
++    tls(0,PRIMARY)
++    emit("node-primary",PRIMARY)
++    emit("node-primary-off","radio-and-tunnel-off")
++    emit("node-disposable-underlay","err-rte")
++    tls(1,DISPOSABLE)
++    emit("revoke-node",DISPOSABLE,"OBSERVED")
++    emit("revoke-before","1,0,0,0","OBSERVED")
++    emit("revoke-after","24,100,0,0","OBSERVED")
++    emit("revoke-result","same-keys-rejected","OBSERVED")
++    emit("node-complete","radio-and-tunnel-off")
++    emit("reset-ready","-","READY")
++    report["events"]=events+[event("cleanup","cleanup")]+events[:2]
++    report["native_node_revocation"]=dict(status="PASS",core_run=core["run"],core_sha256=core_sha,
++            primary_node=PRIMARY,completed_unix_ns=200,authorization="private-display",
++            revocation_test=dict(node=DISPOSABLE,outcome="same-keys-rejected",
++            before=[1,0,0,0],after=[24,100,0,0],tunnel_bytes=dict(zip(native.DIRECTIONS,[23,100,0,0]))))
++    return report
++
++
++class SplitNodeQualification(unittest.TestCase):
++    def setUp(self):
++        self.temp=tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.root=Path(self.temp.name)
++        self.core=core_report()
++        self.cp,self.cs=write_receipt(self.root,self.core)
++        self.node=node_receipt(self.core,self.cs)
++        self.np,self.ns=write_receipt(self.root,self.node)
++        self.inst=dict(copy.deepcopy(self.core),run="c"*24)
++
++    def test_real_protocol_order_two_immutable_receipts_required(self):
++        before=self.cp.read_bytes(),self.np.read_bytes()
++        receipt=split.paired(self.cp,self.np,self.ns,self.inst,runner)
++        self.assertEqual((receipt["primary_node"],receipt["expired_node"]),(PRIMARY,DISPOSABLE))
++        self.assertEqual(receipt["tunnel_bytes"]["direct_rx"],100)
++        applied=check_saved_reports(self.inst,[self.inst,self.inst,self.core],runner,core_path=self.cp,
++                                    node_source=self.np,node_sha256=self.ns)
++        self.assertEqual(applied,receipt)
++        self.assertEqual((self.cp.read_bytes(),self.np.read_bytes()),before)
++        self.assertEqual(self.core["native"],"PENDING REVOCATION")
++        with self.assertRaises(runner.Failure):
++            check_saved_reports(self.inst,[self.inst,self.inst,self.core], runner)
++
++    def test_missing_or_incorrect_gates_never_unlock_disposable_enrollment(self):
++        for case in ("bad-elf","wrong-owner","missing-cycle","manufactured-delta","foreign-map","bad-route","unknown-cert",
++                     "fake-denial","absent-duplicate","wrong-after-hash","missing-cold","missing-wake","claimed-revocation",
++                     "core-displayed-login"):
++            with self.subTest(case=case):
++                core=copy.deepcopy(self.core)
++                result=core["native_qualification"]
++                if case=="bad-elf": core["elf_sha256"]="9"*64
++                if case=="wrong-owner": core["owner_reference"]["expected_context"]="abcd1234"
++                if case=="missing-cycle": result["cycles"].pop()
++                if case=="manufactured-delta": result["cycles"][3]["tunnel_bytes"]["direct_rx"]+=1
++                if case=="foreign-map": next(s for s in core["resources"] if s.get("native_cycle")==9 and s["sample"]=="native-map")["node_fingerprint"]=DISPOSABLE
++                if case=="bad-route": result["cycles"][1]["route"]="direct"
++                if case=="unknown-cert": core["events"]=[e for e in core["events"] if e["step"]!="native-tls-rejected"]
++                if case=="fake-denial": next(e for e in core["events"] if e["step"]=="catalog-key-after")["value"]="403"
++                if case=="absent-duplicate": core["events"]=[e for e in core["events"] if e["step"]!="native-duplicate"]
++                if case=="wrong-after-hash": result["download_verification"]["card_after_reset_sha256"]="9"*64
++                if case=="missing-cold": result["download_verification"]["cold_boot_evidence"]["events"].pop(0)
++                if case=="missing-wake": core["events"]=[e for e in core["events"] if e["step"]!="native-sleep-wake"]
++                if case=="claimed-revocation": result["gates"]["node_revocation"]="PASS"
++                if case=="core-displayed-login": core["private_approval_displays"]=["reader"]
++                path,digest=write_receipt(self.root,core)
++                with self.assertRaises(runner.Failure): split.read_core(path,digest,self.inst,runner)
++
++    def test_different_firmware_owner_run_traffic_tls_or_expiry_is_rejected(self):
++        for case in ("wrong-app","wrong-elf","same-run","bad-hash","other-core","future-core","scope","no-traffic",
++                     "no-expiry","same-node","map-mismatch","no-tls","unclean","spurious-display","no-park"):
++            with self.subTest(case=case):
++                node=copy.deepcopy(self.node)
++                out=node["native_node_revocation"]
++                if case=="wrong-app": node["app_sha256"]="0"*64
++                if case=="wrong-elf": node["elf_sha256"]="0"*64
++                if case=="bad-hash": out["core_sha256"]="0"*64
++                if case=="same-run": node["run"]=self.inst["run"]
++                if case=="other-core": out["core_run"]="d"*24
++                if case=="future-core": out["completed_unix_ns"]=99
++                if case=="scope": out["primary_node"]="f"*16
++                if case=="no-traffic": out["revocation_test"]["tunnel_bytes"]["direct_rx"]=0
++                if case=="no-expiry": next(e for e in node["events"] if e["step"]=="revoke-result")["value"]="expiry-unverified"
++                if case=="same-node": out["revocation_test"]["node"]=PRIMARY
++                if case=="map-mismatch": next(s for s in node["resources"] if s["native_cycle"]==1)["node_fingerprint"]=PRIMARY
++                if case=="no-tls": node["events"]=[e for e in node["events"] if e["step"]!="native-tls"]
++                if case=="unclean": node["cleanup"]="FAIL"
++                if case=="spurious-display": out["authorization"]="scoped-key"
++                if case=="no-park": node["events"]=[e for e in node["events"] if e["step"]!="reset-ready"]
++                path,sha=write_receipt(self.root,node)
++                with self.assertRaises(runner.Failure): split.paired(self.cp,path,sha,self.inst,runner)
++
++    def test_core_runs_full_native_and_suppresses_all_approvals(self):
++        sample=self.root/"profile"
++        sample.write_text(json.dumps(dict(https_origin="https://catalog.test",peer_ipv4="100.64.1.1",opds_path="/opds/x")))
++        sample.chmod(0o600)
++        args=SimpleNamespace(native_profile=sample,nas_lan_address="192.168.2.1",travel_station=None,
++                native_auth_key_file=None,native_revocation_key_file=None,private_login_display=False,defer_node_revocation=True)
++        link=FixtureLink()
++        native.qualify_preflight(link,"a"*64,args,runner)
++        native.qualify(link,"a"*64,args,runner)
++        self.assertEqual(link.report["native"],split.PENDING)
++        q=link.report["native_qualification"]
++        self.assertEqual(len(q["cycles"]),10)
++        self.assertEqual(q["gates"]["sleep"],"PASS")
++        self.assertEqual(q["gates"]["offline_resume"],"PASS")
++        self.assertEqual(q["gates"]["node_revocation"],"DEFERRED")
++        self.assertEqual(q["outstanding_gates"],["node_revocation"])
++        self.assertFalse(link.private_login_display)
++
++    def test_scoped_protocol_conditions_approval_on_the_same_primary(self):
++        profile=self.root/"profile.json"
++        profile.write_text(json.dumps(dict(https_origin="https://catalog.test",peer_ipv4="100.64.1.1",opds_path="/opds/x")))
++        profile.chmod(0o600)
++        args=SimpleNamespace(native_node_revocation=self.cp,native_core_sha256=self.cs,native_profile=profile,
++            nas_lan_address="192.168.2.1",travel_station=None,native_revocation_key_file=None,private_login_display=True)
++        original=self.node
++        class Model:
++            def __init__(self,primary):
++                self.primary=primary
++                self.report=copy.deepcopy(original)
++                self.run=original["run"]
++                self.overall=0
++                self.commands=[]
++            def boot(self,stage,elf): self.stage=stage
++            def ready(self): pass
++            def send(self,command): self.commands.append(command)
++            def wait(self,step,**kwargs):
++                values={"native-params":"-","node-primary":self.primary,"node-primary-off":"radio-and-tunnel-off",
++                        "node-disposable-underlay":"err-rte","revoke-result":"same-keys-rejected",
++                        "node-complete":"radio-and-tunnel-off"}
++                if step=="revoke-result":
++                    for key,value in (("node",DISPOSABLE),("before","1,0,0,0"),("after","24,100,0,0")):
++                        native.observe_revocation(self.report["native_node_revocation"],"revoke-"+key,value,runner.require)
++                return values[step]
++        good=Model(PRIMARY)
++        split.qualify_node(good,self.core["elf_sha256"],args,runner)
++        self.assertEqual(good.stage,"nativenode")
++        self.assertEqual(good.commands[-1],"NODE "+good.run+" "+PRIMARY)
++        self.assertFalse(good.node_authorized)
++        self.assertEqual(good.report["native_node_revocation"]["status"],"PASS")
++        wrong=Model(DISPOSABLE)
++        with self.assertRaises(runner.Failure): split.qualify_node(wrong,self.core["elf_sha256"],args,runner)
++        self.assertFalse(any(c.startswith("NODE ") for c in wrong.commands))
++        args.native_core_sha256="0"*64
++        no_usb=Model(PRIMARY)
++        with self.assertRaises(runner.Failure): split.qualify_node(no_usb,self.core["elf_sha256"],args,runner)
++        self.assertFalse(no_usb.commands)
++
++if __name__=="__main__": unittest.main()
+--- a/tools/cold_reset.py
++++ b/tools/cold_reset.py
+@@ -1,6 +1,22 @@
+ """Correlate the registered reader's external EN pulse with its actual boot chain."""
+ import re
+ import time
++
++
++# Fixed public names from the original ESP32 ROM RESET_REASON enumeration.
++ROM_REASONS = {
++    b"POWERON_RESET": "power-on", b"SW_RESET": "software", b"SW_CPU_RESET": "software-cpu",
++    b"DEEPSLEEP_RESET": "deep-sleep", b"OWDT_RESET": "legacy-watchdog", b"SDIO_RESET": "sdio",
++    b"TG0WDT_SYS_RESET": "timer0-system-watchdog", b"TG1WDT_SYS_RESET": "timer1-system-watchdog",
++    b"RTCWDT_SYS_RESET": "rtc-system-watchdog", b"INTRUSION_RESET": "intrusion",
++    b"TGWDT_CPU_RESET": "timer-cpu-watchdog", b"RTCWDT_CPU_RESET": "rtc-cpu-watchdog",
++    b"EXT_CPU_RESET": "external-cpu", b"RTCWDT_BROWN_OUT_RESET": "brownout",
++    b"RTCWDT_RTC_RESET": "rtc-watchdog",
++}
++RESET_FIELD = re.compile(rb"(?<![A-Za-z0-9_])rst:[ \t]*(0x[0-9A-Fa-f]{1,2})(?=[ \t,(])")
++STRAP_FIELD = re.compile(rb"(?<![A-Za-z0-9_])boot:[ \t]*(0x[0-9A-Fa-f]{1,2})(?=[ \t,()]|$)")
++FATAL_TEXT = (b"panic'ed", b"guru meditation", b"abort()", b"brownout detector", b"watchdog got triggered",
++              b"stack canary", b"stack overflow", b"backtrace:", b"invalid header")
+ 
+ 
+ def observe_line(raw, app_wait_seen):
+@@ -36,6 +52,44 @@
+     return None
+ 
+ 
++def release_line(raw, app_wait_seen):
++    """Extract independent complete ROM fields from a damaged line without retaining its bytes."""
++    line = raw.strip()
++    if any(token in line.lower() for token in FATAL_TEXT):
++        return {"event": "invalid-boot"}
++    whole = observe_line(line, app_wait_seen)
++    if whole is not None and whole["event"] == "rom":
++        name = line.split(b"(", 1)[1].split(b")", 1)[0]
++        whole.update(source="uart-rom-banner", code_valid=True, reason_valid=name in ROM_REASONS,
++                     strap_valid=True, mode_valid=True, reason=ROM_REASONS.get(name, "other"))
++        return whole
++    if whole is not None and whole["event"] != "invalid-boot":
++        return whole
++    if not app_wait_seen and any(token in line for token in (b"RR1 ", b"RR-RESET", b"RRTRACE ", b"RRFRAME ", b"RRPRIVATE ")):
++        return {"event": "intervening-app"}
++    if b"rst:" not in line:
++        return whole
++    if line.count(b"rst:") != 1 or line.count(b"boot:") > 1:
++        return {"event": "invalid-boot"}
++    code = RESET_FIELD.search(line)
++    strap = STRAP_FIELD.search(line)
++    reasons = [name for token, name in ROM_REASONS.items() if b"(" + token + b")" in line]
++    if len(reasons) > 1:
++        return {"event": "invalid-boot"}
++    mode = re.search(rb"\((SPI_FAST_FLASH_BOOT|SPI_FLASH_BOOT|DOWNLOAD_BOOT)\)", line)
++    event = dict(event="rom-fields", source="uart-rom-reset-field", code_valid=code is not None,
++                 reason_valid=bool(reasons), strap_valid=strap is not None, mode_valid=mode is not None)
++    if code:
++        event["code"] = int(code[1], 16)
++    if reasons:
++        event["reason"] = reasons[0]
++    if strap:
++        event["strap"] = int(strap[1], 16)
++    if mode:
++        event["mode"] = mode[1].decode("ascii")
++    return event
++
++
+ class BootTrace:
+     def __init__(self, run, elf):
+         self.record = {"source_run": run, "source_elf": elf, "events": []}
+@@ -60,7 +114,7 @@
+     def observe(self, raw):
+         if self.release_ns is None:
+             return
+-        item = observe_line(raw, self.wait_seen)
++        item = release_line(raw, self.wait_seen)
+         if item is None:
+             return
+         self.wait_seen |= item["event"] == "wait"
+@@ -71,11 +125,71 @@
+             self.record["overflow"] = True
+ 
+ 
++class SoftwareFallback:
++    """Observe the fixture's unconditional software restart without pulsing EN."""
++
++    def __init__(self, run, elf, source_stage="nativeprep"):
++        self.record = dict(source_run=run, source_elf=elf, source_stage=source_stage,
++                           events=[], host_en_pulses=0)
++        self.park_ns = None
++        self.wait_seen = False
++
++    def park(self):
++        self.park_ns = time.monotonic_ns()
++
++    def observe(self, raw):
++        if self.park_ns is None or self.wait_seen:
++            return
++        item = observe_line(raw, False)
++        if item is None:
++            return
++        self.wait_seen = item["event"] == "wait"
++        item["after_park_us"] = (time.monotonic_ns() - self.park_ns) // 1000
++        if len(self.record["events"]) < 24:
++            self.record["events"].append(item)
++        else:
++            self.record["overflow"] = True
++
++
++def control_duration(control, run, elf, require):
++    """Verify the unforced native preflight restart on the same run and app."""
++    return _control_duration(control, run, elf, require, ("nativeprep", "native"))
++
++
++def _control_duration(control, run, elf, require, stages):
++    step = "native-cold-control"
++    require(control.get("source_run") == control.get("matched_run") == run and
++            control.get("source_elf") == control.get("matched_elf") == elf and
++            (control.get("source_stage"), control.get("matched_stage")) == stages and
++            control.get("host_en_pulses") == 0 and
++            not control.get("overflow") and not control.get("interrupted"), step,
++            "missing uninterrupted same-image, same-run unforced fallback")
++    events = control["events"]
++    pattern = [e["event"] for e in events]
++    prefix = pattern[:-3]
++    require(pattern[-3:] == ["app-boot", "sdk", "wait"] and
++            prefix in ([], ["rom"], ["flash-mode"], ["rom", "flash-mode"]) and
++            events[-3].get("sdk") == events[-2].get("reason") == 3 and events[-3].get("wake") == 0,
++            step, "the unforced fallback did not reach a fresh software-reset application")
++    if "rom" in prefix:
++        require(events[0].get("code") in (3, 12) and events[0].get("mode") == "SPI_FAST_FLASH_BOOT",
++                step, "unexpected reset before the fallback software boot")
++    times = [e["after_park_us"] for e in events]
++    require(all(type(t) is int for t in times) and times == sorted(times) and
++            11_500_000 <= times[0] <= times[-1] <= 20_000_000 and times[-1] - times[-3] <= 250_000,
++            step, "unforced application fallback did not follow the measured twelve-second firmware park")
++    return times[-1]
++
++
+ def classify(record, run, elf, firmware_reason, require):
++    return _classify(record, run, elf, firmware_reason, require, 100_000, 2_000_000)
++
++
++def _classify(record, run, elf, firmware_reason, require, min_hold, max_hold):
+     step = "native-cold-reset"
+     require(record.get("source_run") == record.get("matched_run") == run and
+             record.get("source_elf") == record.get("matched_elf") == elf and
+-            record.get("park_to_en_us", 0) >= 4_000_000 and 100_000 <= record.get("en_hold_us", 0) <= 2_000_000 and
++            record.get("park_to_en_us", 0) >= 4_000_000 and min_hold <= record.get("en_hold_us", 0) <= max_hold and
+             not record.get("overflow"), step, "missing run-bound parked EN pulse or matching verified application")
+     events = record["events"]
+     times = [obj["after_en_us"] for obj in events]
+@@ -116,3 +230,134 @@
+             100_000 <= sdk["after_en_us"] - second["after_en_us"] <= 10_000_000 and
+             wait["after_en_us"] - sdk["after_en_us"] <= 250_000, step, "pre-application retry timing differs")
+     return "power-on-with-rom-flash-retry"
++
++
++def _quiet(sample, minimum, require):
++    interval = sample.get("span_us", 0)
++    reads = sample.get("reads", 0)
++    longest = sample.get("max_gap_us", 0)
++    require(all(type(x) is int for x in (interval, reads, longest)) and sample.get("bytes") == 0 and
++            minimum <= interval <= minimum + 2_000_000 and 0 < longest <= 1_000_000 and
++            reads >= minimum // 1_000_000 and interval <= reads * longest,
++            "native-cold-reset", "continuous bounded UART observation during hardware hold is unverified")
++    return interval
++
++
++def classify_physical(record, run, elf, firmware_reason, require):
++    """Qualify either an observed cold boot or a held reset against this native run's software control."""
++    if "software_control" not in record:
++        return classify(record, run, elf, firmware_reason, require)
++    fallback = control_duration(record["software_control"], run, elf, require)
++    return _classify_held(record, run, elf, firmware_reason, require, fallback, 22_000_000)
++
++
++def physical_observation(outcome):
++    rom, intervening = {
++        "external-en-inhibit-release-partial-rom": ("partial-rom-fields", "unclassified"),
++        "external-en-inhibit-release-rom-silent": ("silent", "unclassified"),
++        "power-on-with-rom-flash-retry": ("complete-flash-retry", "rtc-watchdog"),
++        "power-on": ("ordinary-cold-start", "none-observed"),
++        "external": ("ordinary-cold-start", "none-observed"),
++    }[outcome]
++    return dict(external_en="verified", rom_observation=rom, intervening_reset=intervening)
++
++
++def classify_cleanup_rehearsal(record, run, elf, firmware_reason, hold_s, require):
++    """Measure the two diagnostic cleanup resets independently of native release qualification."""
++    require(hold_s in (22, 26), "cold-rehearsal", "unrecognized diagnostic hold duration")
++    fallback = _control_duration(record["software_control"], run, elf, require, ("cleanup", "cleanup"))
++    return _classify_held(record, run, elf, firmware_reason, require, fallback, hold_s * 1_000_000)
++
++
++def _classify_held(record, run, elf, firmware_reason, require, fallback, minimum_hold):
++    """Verify uninterrupted inhibition past the unforced fallback, then correlate boot with EN release."""
++    step = "native-cold-reset"
++    quiet = _quiet(record.get("before_en", {}), 4_000_000, require)
++    held = _quiet(record.get("during_en", {}), minimum_hold, require)
++    duration = record.get("en_hold_us", 0)
++    park = record.get("park_to_en_us", 0)
++    require(held <= duration <= held + 250_000 and quiet <= park <= quiet + 250_000 and
++            park + held >= fallback + 3_000_000 and record.get("source_run") == record.get("matched_run") == run and
++            record.get("source_elf") == record.get("matched_elf") == elf and not record.get("overflow"), step,
++            "the same-image external reset did not inhibit the measured firmware fallback")
++    events = record["events"]
++    shape = [e["event"] for e in events]
++    app = ["app-boot", "sdk", "wait"]
++    retry = ["rom", "flash-read", "rom-flash-exit", "rom", "flash-mode"]
++    if record.get("uart_capture", {}).get("release_parser") == 2:
++        require(shape[-3:] == app and events[-3].get("wake") == 0, step,
++                "fresh application reported a wake or incomplete reset sequence")
++    if firmware_reason != "7" or shape[-3:] != app or shape[:-3] == retry:
++        # Retain the ordinary/stock-ROM sequence, strap, flash address and timing checks.
++        return _classify(record, run, elf, firmware_reason, require, minimum_hold, minimum_hold + 2_250_000)
++    capture = record.get("uart_capture", {})
++    times = [e["after_en_us"] for e in events]
++    startup = events[-3]
++    require(startup.get("sdk") == events[-2].get("reason") == 7 and startup.get("wake") == 0 and
++            all(type(x) is int for x in times) and times == sorted(times) and
++            1_500_000 <= times[-3] <= 4_000_000 and times[-1] - times[-3] <= 250_000 and
++            capture.get("discarded_during_en") == 0 and
++            type(capture.get("first_byte_us")) is int and 0 <= capture["first_byte_us"] <= times[0] and
++            all(type(capture.get(k)) is int for k in ("bytes_first_750ms", "bytes_first_2s", "bytes")) and
++            0 <= capture["bytes_first_750ms"] <= capture["bytes_first_2s"] <= capture["bytes"] and
++            capture["bytes"] >= 32, step,
++            "missing clean release-correlated application startup after board-level inhibition")
++    if shape[:-3]:
++        _partial_power_on(events[:-3], capture, require)
++        return "external-en-inhibit-release-partial-rom"
++    require(capture.get("unknown_pre_wait_lines") == 0, step, "unclassified text before a claimed silent ROM")
++    return "external-en-inhibit-release-rom-silent"
++
++
++def _partial_power_on(prefix, capture, require):
++    """Require a literal early POR field. Classify the physical reset while leaving missing ROM stages unknown."""
++    step = "native-cold-reset"
++    early = capture.get("early_lines", [])
++    require(capture.get("release_parser") == 2 and capture.get("early_lines_omitted") == 0 and
++            0 < len(early) <= 32 and type(capture.get("unknown_pre_wait_lines")) is int and
++            capture["unknown_pre_wait_lines"] >= 0 and capture["bytes_first_750ms"] > 0 and
++            all(type(row.get("length")) is int and 0 < row["length"] < 2048 and
++                type(row.get("nonprinting")) is int and 0 <= row["nonprinting"] <= row["length"] and
++                type(row.get("after_en_us")) is int and 0 <= row["after_en_us"] <= 750_000 for row in early),
++            step, "missing fresh bounded UART observations for a partial ROM banner")
++    positions = []
++    por_time = None
++    for row in prefix:
++        kind = row["event"]
++        stamp = row["after_en_us"]
++        require(0 <= stamp <= 1_500_000, step, "unexpected event between ROM and fresh application")
++        if kind in ("rom", "rom-fields"):
++            source = "uart-rom-banner" if kind == "rom" else "uart-rom-reset-field"
++            require(row.get("source") == source and all(type(row.get(k + "_valid")) is bool for k in
++                    ("code", "reason", "strap", "mode")) and
++                    (not row["strap_valid"] or row.get("strap") == 0x32) and
++                    (not row["mode_valid"] or row.get("mode") == "SPI_FAST_FLASH_BOOT"),
++                    step, "unexpected ROM source, boot strap, or boot mode")
++            code = row.get("code") if row["code_valid"] else None
++            reason = row.get("reason") if row["reason_valid"] else None
++            if code is None and reason is None:
++                continue  # Unreadable reset fields do not establish a cause.
++            if por_time is None:
++                require(code == 1 and reason in (None, "power-on") and stamp <= 250_000 and
++                        any(item.get("kind") == kind and 0 <= stamp - item["after_en_us"] <= 10_000 for item in early),
++                        step, "no correctly delimited early power-on reset code")
++                por_time = stamp
++                position = 0
++            else:
++                require(code in (None, 16) and reason in (None, "rtc-watchdog") and
++                        100_000 <= stamp - por_time <= 1_500_000, step, "contradictory ROM reset after power-on")
++                position = 3
++        elif kind == "flash-read":
++            require(por_time is not None and row.get("address") == 0x1000 and stamp - por_time <= 200_000,
++                    step, "unexpected flash read offset or time")
++            position = 1
++        elif kind == "rom-flash-exit":
++            position = 2
++        elif kind == "flash-mode":
++            require((row.get("mode"), row.get("div")) == ("DIO", 2), step, "unexpected stock flash mode")
++            position = 4
++        else:
++            require(False, step, "panic or intervening application during physical restart")
++        require(not positions or positions[-1] < position, step, "contradictory ROM stage ordering")
++        positions.append(position)
++    require(por_time is not None and positions[0] == 0, step, "partial ROM capture lacks observed power-on")
+--- a/tools/flash_and_test.py
++++ b/tools/flash_and_test.py
+@@ -140,10 +140,15 @@
+         self.unexpected_wait = None
+         self.recovery_saw_loop = False
+         self.native_cold = None
++        self.cold_uart_buffer = bytearray()
++        self.software_fallback = None
++        self.observing_fallback = False
+         self.native_handshake = None
+         self.native_panel_busy = False
+ 
+     def reconnect(self):
++        if self.software_fallback is not None:
++            self.software_fallback.record["interrupted"] = True
+         self.s.close()
+         deadline = time.monotonic() + 45
+         while True:
+@@ -167,23 +172,121 @@
+             raise Failure(self.stage or "serial", "USB serial write failed") from None
+ 
+     def pulse_reset(self):
+-        if self.native_cold is not None:
+-            self.native_cold.check_park(require)
++        cold = self.native_cold
++        if self.observing_fallback:
++            self.software_fallback.record["host_en_pulses"] += 1
++            raise Failure("native-cold-control", "unexpected EN pulse during unforced software fallback")
++        if cold is not None:
++            cold.check_park(require)
+         self.s.dtr = False
+         self.s.rts = True
+-        if self.native_cold is not None:
+-            self.native_cold.assert_en()
+-        time.sleep(.15)
+-        self.s.reset_input_buffer()
+-        self.s.rts = False
+-        if self.native_cold is not None:
+-            self.native_cold.release_en()
++        try:
++            if cold is None:
++                time.sleep(.15)
++                self.s.reset_input_buffer()
++            else:
++                cold.assert_en()
++                # Begin the purge with EN held low. Give the USB bridge the
++                # full hold interval before it can receive the new ROM banner.
++                if "software_control" in cold.record:
++                    require(self.s.in_waiting == 0, "native-cold-reset", "activity at hardware reset assertion")
++                self.s.reset_input_buffer()
++                self.cold_uart_buffer.clear()
++                if "software_control" in cold.record:
++                    cold.record["during_en"] = self.quiet_uart(22)
++                else:
++                    time.sleep(.15)
++                pending = self.s.in_waiting
++                require(0 <= pending <= 8192 and (not pending or len(self.s.read(pending)) == pending)
++                        and self.s.in_waiting == 0, "native-cold-reset", "UART did not quiesce while EN was asserted")
++                cold.record["uart_capture"] = dict(discarded_during_en=pending, bytes=0, unknown_pre_wait_lines=0,
++                                                   bytes_first_750ms=0, bytes_first_2s=0, release_parser=2,
++                                                   early_lines=[], early_lines_omitted=0)
++        finally:
++            self.s.rts = False
++        if cold is not None:
++            cold.release_en()
++
++    def quiet_uart(self, seconds):
++        """Observe the UART throughout an interval where the parked app or held board must remain quiet."""
++        start = previous = time.monotonic_ns()
++        deadline = start + seconds * 1_000_000_000
++        reads = longest = 0
++        while previous < deadline:
++            data = self.s.read(min(2048, max(1, self.s.in_waiting)))
++            now = time.monotonic_ns()
++            longest = max(longest, (now - previous + 999) // 1000)
++            reads += 1
++            require(not data and longest <= 1_000_000, "native-cold-reset",
++                    "unexpected activity or gap during UART inhibition check")
++            previous = now
++        return dict(span_us=(previous - start) // 1000, reads=reads, max_gap_us=longest, bytes=0)
++
++    def cold_uart_line(self):
++        """Capture short reads, CR-only ROM records and a coalesced application WAIT."""
++        cold, data = self.native_cold, self.cold_uart_buffer
++        while True:
++            boundary = re.search(br"[\r\n]", data)
++            if boundary:
++                end = boundary.start()
++                raw = bytes(data[:end])
++                del data[:end + 1]
++                if raw:
++                    if not cold.wait_seen:
++                        from cold_reset import release_line
++                        # Normal IDF application logs can follow a silent ROM. Bare
++                        # partial boot text can never contribute to the silent alternative.
++                        observation = release_line(raw, False)
++                        capture = cold.record["uart_capture"]
++                        elapsed = (time.monotonic_ns() - cold.release_ns) // 1000
++                        if elapsed <= 750_000:
++                            # Summaries help locate early receive damage without retaining ROM or application strings.
++                            if len(capture["early_lines"]) < 32:
++                                capture["early_lines"].append(dict(after_en_us=elapsed, length=len(raw),
++                                    nonprinting=sum(byte < 32 or byte > 126 for byte in raw),
++                                    kind=observation["event"] if observation else "unclassified"))
++                            else:
++                                capture["early_lines_omitted"] += 1
++                        if observation is None and not re.fullmatch(
++                                rb"(?:\x1b\[[0-9;]{1,12}m)?[IEWD] \([0-9]{1,10}\) [A-Za-z0-9_.-]{1,40}: [^\r\n]{0,1800}", raw):
++                            capture["unknown_pre_wait_lines"] += 1
++                    return raw
++                continue
++            if not data and cold.wait_seen:
++                return self.s.read_until(b"\n", 2048)
++            require(len(data) < 2048, "native-cold-reset", "unterminated UART record in cold boot")
++            count = min(2048 - len(data), max(1, self.s.in_waiting))
++            chunk = self.s.read(count)
++            if not chunk:
++                return b""  # Keep the partial record for the next read.
++            data.extend(chunk)
++            if not cold.wait_seen:
++                elapsed = (time.monotonic_ns() - cold.release_ns) // 1000
++                capture = cold.record["uart_capture"]
++                capture.setdefault("first_byte_us", elapsed)
++                capture["bytes"] += len(chunk)
++                if elapsed <= 750_000:
++                    capture["bytes_first_750ms"] += len(chunk)
++                if elapsed <= 2_000_000:
++                    capture["bytes_first_2s"] += len(chunk)
+ 
+     def boot(self, stage, elf, *, reset=None):
+         self.native_handshake = None
+         self.native_panel_busy = False
+         previous = self.stage
+         self.native_cold = None
++        self.cold_uart_buffer.clear()
++        self.observing_fallback = False
++        if stage == "native" and getattr(self, "defer_node_revocation", False):
++            require(previous == "nativeprep" and self.run == self.fixture_nonce and self.matched_elf == elf and
++                    reset is None and self.pending_reboot and not self.disconnected and not self.reopened and
++                    self.trace and self.trace[-1] == dict(boot="nativeprep", step="preflight-complete", status="PASS", value="-"),
++                    "native-cold-control", "unforced reset control requires a completed same-run preflight")
++            from cold_reset import SoftwareFallback
++            self.software_fallback = SoftwareFallback(self.fixture_nonce, elf)
++            self.observing_fallback = True
++            verification = self.report["native_qualification"]["download_verification"]
++            verification["software_reset_control"] = self.software_fallback.record
+         if stage == "nativeres":
+             require(previous == "native" and self.run == self.fixture_nonce and self.matched_elf == elf and
+                     reset is None and self.pending_reboot and not self.disconnected and not self.reopened and
+@@ -192,6 +295,10 @@
+                     "cold resume must follow the same reader's verified native download and saved passage")
+             from cold_reset import BootTrace
+             self.native_cold = BootTrace(self.fixture_nonce, elf)
++            if self.software_fallback is not None:
++                from cold_reset import control_duration
++                control_duration(self.software_fallback.record, self.fixture_nonce, elf, require)
++                self.native_cold.record["software_control"] = self.software_fallback.record
+             self.report["native_qualification"]["download_verification"]["cold_boot_evidence"] = self.native_cold.record
+         window, self.unexpected_wait = self.unexpected_wait, None
+         recovery = None
+@@ -266,12 +373,19 @@
+             self.delay_match = False
+         self.send(f"MATCH {self.run} {elf}{suffix}")
+         self.matched_elf = elf
++        if self.observing_fallback:
++            from cold_reset import control_duration
++            self.software_fallback.record.update(matched_run=self.run, matched_elf=elf, matched_stage=stage)
++            control_duration(self.software_fallback.record, self.run, elf, require)
++            self.observing_fallback = False
+         if self.native_cold is not None:
+             self.native_cold.record.update(matched_run=self.run, matched_elf=elf)
+         if recovery:
+             recovery.update(identity_verified=True, reused_boot=not self.hardware_reset_sent)
+ 
+     def diagnostic(self, raw, stage=None, step=None):
++        if self.observing_fallback:
++            self.software_fallback.observe(raw)
+         if self.native_cold is not None:
+             self.native_cold.observe(raw)
+         if self.stage == "native" and not stage:
+@@ -453,7 +567,11 @@
+         frame_step = "download-frames" if self.stage in ("network", "netstress", "downloaded") else "touch-frames"
+         while time.monotonic() < deadline:
+             try:
+-                raw = self.s.read_until(b"\n", 2048)
++                if self.native_cold is not None and self.native_cold.release_ns is not None and (
++                        not self.native_cold.wait_seen or self.cold_uart_buffer):
++                    raw = self.cold_uart_line()
++                else:
++                    raw = self.s.read_until(b"\n", 2048)
+             except OSError:
+                 self.disconnected = True
+                 raise Failure(step, "USB serial connection lost") from None
+@@ -512,6 +630,13 @@
+                     self.pending_reboot = True  # The firmware returns to owner on its bounded timer.
+                     raise Failure("reset-ready", "SD MISO RTC pad isolation failed before the external reset")
+                 if line == prefix + b"reset-ready READY -":
++                    if self.observing_fallback:
++                        require(parked_from == "nativeprep" and self.software_fallback.park_ns is None,
++                                "native-cold-control", "unforced fallback requires one matching park")
++                        self.software_fallback.park()
++                        self.trace.append(dict(boot=parked_from, step="reset-ready", status="READY", value="-"))
++                        parked_from = None
++                        continue
+                     if self.native_cold is not None:
+                         require(parked_from == "native" and self.run == self.fixture_nonce,
+                                 "native-cold-reset", "foreign fixture park")
+@@ -522,7 +647,10 @@
+                     # Original 6PLUS lab reader needed four seconds of panel/peripheral
+                     # quiescence after rendering before its next externally requested reset.
+                     # This wait belongs to the USB harness and never delays ordinary reading.
+-                    time.sleep(4)
++                    if self.native_cold is not None and "software_control" in self.native_cold.record:
++                        self.native_cold.record["before_en"] = self.quiet_uart(4)
++                    else:
++                        time.sleep(4)
+                     self.pulse_reset()
+                     self.hardware_reset_sent = True
+                     parked_from = None
+--- a/tools/native_activation.py
++++ b/tools/native_activation.py
+@@ -7,7 +7,7 @@
+ from provision_catalog import send_draft
+ 
+ 
+-def qualification_evidence(offline, lan, live, runner):
++def qualification_evidence(offline, lan, live, runner, *, split=None):
+     require = runner.require
+     for report in (offline, lan):
+         require(report.get("status") == "PASS" and report.get("owner_restored") is True and
+@@ -31,9 +31,13 @@
+             hashes["fixture_sha256"] == hashes.get("card_after_reset_sha256") == hashes.get("card_before_reset_sha256"),
+             "activation-lan", "complete LAN qualification is required")
+     native = live.get("native_qualification", {})
+-    require(live.get("native") == "PASS" and live.get("owner_restored") is True and
++    qualified="PASS" if split is None else "PENDING REVOCATION"
++    require(live.get("native") == qualified and live.get("owner_restored") is True and
+             live.get("flash_verified") is True and live.get("cleanup") == "PASS" and
+-            all(native.get("gates", {}).get(k) == "PASS" for k in REQUIRED_GATES) and
++            all(native.get("gates", {}).get(k) == ("DEFERRED" if split is not None and k=="node_revocation" else "PASS")
++                for k in REQUIRED_GATES) and (split is None or
++                split["core_run"]==live["run"] and split["primary_node"]==native.get("node") and
++                split["outcome"]=="same-keys-rejected") and
+             re.fullmatch("[0-9a-f]{16}", native.get("node", "")),
+             "activation-native", "reader-owned native qualification is incomplete")
+     return {"offline": "PASS", "network": "PASS", "touch_loop": "PASS",
+@@ -42,6 +46,7 @@
+ 
+ def activate(link, elf, args, runner):
+     saved = getattr(args, "activate_qualified_native", None)
++    split=None
+     if saved:
+         offline, lan, native = (json.loads(p.read_text()) for p in saved)
+         revocation_source = getattr(args, "native_revocation_report", None)
+@@ -53,13 +58,16 @@
+         if catalog_source is None and "catalog_key_evidence" in native.get("native_qualification", {}):
+             from catalog_key_evidence import archived_manifest_path
+             catalog_source = archived_manifest_path(saved[-1], native["native_qualification"]["catalog_key_evidence"], runner.require)
+-        check_saved_reports(link.report, (offline, lan, native), runner, revocation_source=revocation_source,
++        split=check_saved_reports(link.report, (offline, lan, native), runner, revocation_source=revocation_source,
+                             revocation_sha256=getattr(args, "native_revocation_sha256", None),
+-                            catalog_source=catalog_source, catalog_sha256=getattr(args,"catalog_key_evidence_sha256",None))
++                            catalog_source=catalog_source, catalog_sha256=getattr(args,"catalog_key_evidence_sha256",None),
++                            core_path=saved[-1],node_source=getattr(args,"native_node_receipt",None),
++                            node_sha256=getattr(args,"native_node_receipt_sha256",None))
+     else:
+         offline, lan = (json.loads(p.read_text()) for p in args.activate_with)
+         native = link.report
+-    evidence = qualification_evidence(offline, lan, native, runner)
++    evidence = qualification_evidence(offline, lan, native, runner,split=split)
++    if split is not None: evidence["node_revocation"]=split
+     if saved:
+         evidence.update(native="PASS", native_run=native["run"])
+     profile = load_native_profile(args.native_profile)
+@@ -86,7 +94,7 @@
+ 
+ 
+ def check_saved_reports(installed, reports, runner, *, revocation_source=None, revocation_sha256=None,
+-                        catalog_source=None, catalog_sha256=None):
++                        catalog_source=None, catalog_sha256=None,core_path=None,node_source=None,node_sha256=None):
+     reference = installed.get("owner_reference", {})
+     runner.require(installed.get("flash_verified") is True and installed.get("owner_restored") is True and
+                    re.fullmatch(r"[0-9a-f]{24}", reference.get("reference_run", "")) and
+@@ -101,35 +109,77 @@
+                        owner.get("expected_context") == reference["expected_context"],
+                        "activation-reader", "completed reports must match the installed image and registered reader")
+     native = reports[-1].get("native_qualification", {})
+-    from revocation_continuation import verify_saved
+-    verify_saved(reports[-1], revocation_source, revocation_sha256, runner.require)
++    split=None
++    if reports[-1].get("native")=="PENDING REVOCATION" or node_source is not None:
++        from node_qualification import paired,verified_file
++        runner.require(node_source is not None and node_sha256 is not None and core_path is not None and
++                       reports[-1].get("native")=="PENDING REVOCATION" and revocation_source is None and catalog_source is None,
++                       "activation-native","separate core and scoped expiry must both be reverified")
++        split=paired(core_path,node_source,node_sha256,installed,runner)
++        runner.require(verified_file(core_path,split["core_sha256"],runner.require)==reports[-1] and
++                       split["core_run"]==reports[-1]["run"] and split["primary_node"]==native.get("node"),
++                       "activation-native","saved core does not match the scoped expiry")
++    else:
++        from revocation_continuation import verify_saved
++        verify_saved(reports[-1], revocation_source, revocation_sha256, runner.require)
+     from catalog_key_evidence import verify_saved as verify_catalog_key
+     verify_catalog_key(reports[-1],catalog_source,catalog_sha256,runner.require)
++    if any(e.get("boot")=="native" and e.get("step")=="native-key-revocation" and
++           e.get("value")=="revoked-original-works" for e in reports[-1].get("events",[])):
++        from native_qualification import catalog_http
++        runner.require(native.get("catalog_http")==catalog_http(reports[-1]["events"],runner.require),
++                       "catalog-key-http","stored HTTP credential proof differs from physical observations")
++    check_acquisitions(reports[-1],runner.require)
++    return split
++
++
++def check_acquisitions(report,require):
++    native=report["native_qualification"]
+     cycles = native.get("cycles", [])
+-    runner.require([c.get("cycle") for c in cycles] == list(range(1, 11)), "activation-native",
++    require([c.get("cycle") for c in cycles] == list(range(1, 11)), "activation-native",
+                    "ten observed acquisition cycles are required")
+     size = FIXTURE.stat().st_size
+     for cycle in cycles:
+         deltas = [cycle.get("tunnel_bytes", {}).get(direction) for direction in DIRECTIONS]
+-        runner.require(cycle.get("card_sha256") == KNOWN_SHA256 and cycle.get("radio_off") is True and
++        require(cycle.get("card_sha256") == KNOWN_SHA256 and cycle.get("radio_off") is True and
+                        all(type(n) is int and 0 <= n < 2**64 for n in deltas), "activation-native",
+                        "native card, radio or tunnel evidence is missing")
+-        route, _ = acquisition_route([0, 0, 0, 0], deltas, cycle["cycle"], size, runner.require)
++        route, _ = acquisition_route([0, 0, 0, 0], deltas, cycle["cycle"], size, require)
+         forced = cycle["cycle"] == 2
+-        runner.require(route == cycle.get("route") and cycle.get("relay_forced") is forced,
++        require(route == cycle.get("route") and cycle.get("relay_forced") is forced,
+                        "activation-native", "saved route differs from observed tunnel counters")
+     verification = native.get("download_verification", {})
+-    runner.require(any(c["route"] == "direct" for c in cycles) and
++    require(any(c["route"] == "direct" for c in cycles) and
+                    verification.get("card_before_reset_sha256") == verification.get("card_after_reset_sha256") == KNOWN_SHA256 and
+                    verification.get("library_reopen") == "same-passage-radio-off", "activation-native",
+                    "direct acquisition and offline reopen must belong to this reader")
+     frames = verification.get("passage_frames", {})
+     source = frames.get("download-source", {})
+-    runner.require(verification.get("offline_passage") == "PASS" and source == frames.get("download-restored") and
++    require(verification.get("offline_passage") == "PASS" and source == frames.get("download-restored") and
+                    re.fullmatch(r"[0-9a-f]{64}", source.get("sha256", "")), "activation-native",
+                    "matching pre-reset and post-reset display captures are required")
+-    from cold_reset import classify
+-    result = classify(verification.get("cold_boot_evidence", {}), reports[-1]["run"], installed["elf_sha256"],
+-                      str(verification.get("isolated_sdk_reason")), runner.require)
+-    runner.require(result == verification.get("cold_reset"), "activation-native",
++    from cold_reset import classify_physical, physical_observation
++    reset_evidence = verification.get("cold_boot_evidence", {})
++    if "software_control" in reset_evidence or "software_reset_control" in verification:
++        require(verification.get("software_reset_control") == reset_evidence.get("software_control") and
++                isinstance(reset_evidence.get("software_control"), dict), "activation-native",
++                "unforced fallback evidence differs between phases")
++        elf = report["elf_sha256"]
++        last = -1
++        for stage, step, status, value in (
++                ("nativeprep", "preflight-complete", "PASS", "-"), ("nativeprep", "reset-ready", "READY", "-"),
++                ("native", "identity", "PASS", elf), ("native", "download-save", "PASS", None),
++                ("native", "reset-ready", "READY", "-"), ("nativeres", "identity", "PASS", elf)):
++            indices = [i for i, row in enumerate(report["events"]) if
++                       (row["boot"], row["step"], row["status"]) == (stage, step, status) and
++                       (value is None or row["value"] == value)]
++            require(len(indices) == 1 and last < indices[0], "activation-native",
++                    "software control and physical reset must follow their own parked fixture operations")
++            last = indices[0]
++    result = classify_physical(reset_evidence, report["run"], report["elf_sha256"],
++                               str(verification.get("isolated_sdk_reason")), require)
++    require(result == verification.get("cold_reset"), "activation-native",
+                    "saved cold-start outcome differs from the measured reset sequence")
++    if reset_evidence.get("uart_capture", {}).get("release_parser") == 2:
++        require(verification.get("physical_reset") == physical_observation(result), "activation-native",
++                "measured hardware reset and reported ROM diagnosis differ")
+--- a/tools/native_qualification.py
++++ b/tools/native_qualification.py
+@@ -385,10 +385,11 @@
+             set(verification.get("passage_frames", {})) == {"download-source", "download-restored"},
+             "native-resume", "missing independently verified post-reset card bytes or passage pixels")
+     verification["offline_passage"] = "PASS"
+-    from cold_reset import classify
++    from cold_reset import classify_physical, physical_observation
+     evidence = verification.get("cold_boot_evidence", {})
+     require(link.hardware_reset_sent, "native-cold-reset", "registered external EN pulse missing")
+-    verification["cold_reset"] = classify(evidence, link.run, elf, reset, require)
++    verification["cold_reset"] = classify_physical(evidence, link.run, elf, reset, require)
++    verification["physical_reset"] = physical_observation(verification["cold_reset"])
+     gates["offline_resume"] = "PASS"
+     link.boot("nativesleep", elf)
+     link.ready()
+--- /dev/null
++++ b/tools/node_qualification.py
+@@ -0,0 +1,213 @@
++"""Join one complete reader-native core with a later independent on-reader node self-expiry."""
++import hashlib
++import json
++from pathlib import Path
++import re
++import time
++
++from native_qualification import (CATALOG_HTTP, FIXTURE, KNOWN_SHA256, REQUIRED_GATES, acquisition_route,
++                                  catalog_http, counters, inputs, read_auth_key)
++from revocation_continuation import one, owner_binding, revocation, wrong_certificate
++
++PENDING = "PENDING REVOCATION"
++STAGE = "nativenode"
++
++
++def check(value, require):
++    require(value,"native-node-receipt","standalone node or native core physical evidence differs")
++
++
++def verified_file(path, digest, require):
++    raw=Path(path).read_bytes()
++    check(isinstance(digest,str) and re.fullmatch("[0-9a-f]{64}",digest) and
++          hashlib.sha256(raw).hexdigest()==digest,require)
++    report=json.loads(raw)
++    run=report.get("run","")
++    check(re.fullmatch("[0-9a-f]{24}",run) and Path(path).name==run+".json",require)
++    return report
++
++
++def same_reader(report, installed, require):
++    check(report.get("operation")=="verify-installed" and report.get("status")=="PASS" and
++          report.get("flash_verified") is True and installed.get("flash_verified") is True and
++          report.get("owner_restored") is True and report.get("cleanup")=="PASS" and
++          re.fullmatch("[0-9a-f]{24}",installed.get("run","")) and report["run"]!=installed["run"] and
++          all(re.fullmatch("[0-9a-f]{64}",report[key]) and report[key]==installed[key]
++              for key in ("app_sha256","elf_sha256")) and report["build"]==installed["build"] and
++          report["owner_reference"].get("status")=="PASS" and
++          owner_binding(report,require,complete=False)==owner_binding(installed,require,complete=False),require)
++
++
++def check_core_cycles(core,require):
++    result=core["native_qualification"]
++    primary=result["node"]
++    events=[e for e in core["events"] if e["boot"]=="native"]
++    starts=[i for i,e in enumerate(events) if e["step"]=="native-cycle"]
++    cycles=result["cycles"]
++    check(len(starts)==len(cycles)==10,require)
++    for i,(start,end,cycle) in enumerate(zip(starts,starts[1:]+[len(events)],cycles,strict=True),1):
++        block=events[start:end]
++        names=(("native-cycle",str(i)),("native-underlay","err-rte"),("native-node",primary),
++               ("native-before",None),("native-after",None),("native-worker",None),
++               ("native-off","radio-and-tunnel-off"),("native-card",KNOWN_SHA256))
++        points=[one(block,name,"PASS",require,value) for name,value in names]
++        check(all(a[0]<b[0] for a,b in zip(points,points[1:])) and points[5][1].isdecimal() and
++              int(points[5][1])==cycle["worker_stack_low_water_bytes"]>0,require)
++        route,delta=acquisition_route(counters(points[3][1],require),counters(points[4][1],require),
++                                      i,FIXTURE.stat().st_size,require)
++        check(cycle["route"]==route and cycle["tunnel_bytes"]==delta,require)
++        samples=[s for s in core["resources"] if s.get("boot")=="native" and s.get("native_cycle")==i]
++        needed={"native-station","native-map","native-tls","native-body","native-validate","native-index","native-stopped"}
++        check(needed<={s["sample"] for s in samples} and all(s.get("node_fingerprint")==primary
++              for s in samples if s["sample"]=="native-map") and
++              all(all(type(s.get(k)) is int and s[k]>0 for k in
++                      ("internal_low_water","internal_largest","psram_low_water","stack_low_water")) for s in samples),require)
++        if i==1:
++            key=one(block,"native-key-revocation","OBSERVED",require,"revoked-original-works")[0]
++            req=[one(block,name,"OBSERVED",require)[0] for name in CATALOG_HTTP]
++            check(points[1][0]<req[0] and req[-1]<key<points[2][0] and
++                  one(block,"native-duplicate","PASS",require,KNOWN_SHA256)[0]>points[-1][0],require)
++    from native_activation import check_acquisitions
++    check_acquisitions(core,require)
++
++
++def core_contents(core,installed,runner):
++    req=runner.require
++    same_reader(core,installed,req)
++    owner_binding(core,req,complete=True)
++    result=core["native_qualification"]
++    expected={k:"PASS" for k in REQUIRED_GATES}
++    expected["node_revocation"]="DEFERRED"
++    check(core.get("native")==PENDING and not core.get("private_approval_displays") and result.get("gates")==expected and
++          result.get("outstanding_gates")==["node_revocation"] and result.get("revocation_test")=={"outcome":"deferred"} and
++          not ({"revocation_continuation","catalog_key_evidence"} & result.keys()) and
++          type(result.get("core_completed_unix_ns")) is int and 0<result["core_completed_unix_ns"]<2**63 and
++          result.get("embedded_catalog_revocation")=="revoked-original-works" and
++          result.get("catalog_http")==catalog_http(core["events"],req),req)
++    primary,post=wrong_certificate(core,req)
++    check(primary==result.get("node") and one(post,"revoke-result","OBSERVED",req,"deferred")[0]==0 and
++          not any(e["step"] in ("revoke-node","revoke-before","revoke-after") for e in post) and
++          [e["value"] for e in post if e["step"]=="native-fault" and e["status"]=="PASS"]==["cancel","interruption"],req)
++    challenges=[e["value"] for e in core["events"] if e["boot"]=="nativeprep" and
++                e["step"]=="preflight-result" and e["status"]=="PASS"]
++    check(challenges==["real-challenge-cancel-radio-off","reader-ttl-expired-radio-off"] and
++          core["native_preflight"].get("status")=="PASS" and core["native_preflight"].get("scenarios")==challenges,req)
++    check_core_cycles(core,req)
++    order=[]
++    for stage,name,value in (("native","download-save",None),("nativeres","identity",core["elf_sha256"]),
++            ("nativeres","download-resume-sha256",KNOWN_SHA256),("nativeres","native-shelf-reopen","same-passage-radio-off"),
++            ("nativeres","download-resume",None),("nativesleep","identity",core["elf_sha256"]),
++            ("nativesleep","native-sleep-live",primary),("nativesleep","native-sleep-quiet","radio-and-tunnel-off"),
++            ("nativewake","identity",core["elf_sha256"]),("nativewake","native-sleep-wake","timer-radio-off"),
++            ("cleanup","cleanup","-")):
++        matches=[i for i,e in enumerate(core["events"]) if e["boot"]==stage and e["step"]==name and
++                 e["status"]==("OBSERVED" if name=="download-resume-sha256" else "PASS") and
++                 (value is None or e["value"]==value)]
++        check(len(matches)==1,req)
++        order.append(matches[0])
++    check(all(a<b for a,b in zip(order,order[1:])),req)
++    return primary
++
++
++def read_core(path,digest,installed,runner):
++    try:
++        core=verified_file(path,digest,runner.require)
++        core_contents(core,installed,runner)
++        return core
++    except (OSError,TypeError,KeyError,ValueError,IndexError,AttributeError):
++        check(False,runner.require)
++
++
++def qualify_node(link,elf,args,runner):
++    req=runner.require
++    core=read_core(args.native_node_revocation,args.native_core_sha256,link.report,runner)
++    primary=core["native_qualification"]["node"]
++    out={"status":"IN PROGRESS","core_run":core["run"],"core_sha256":args.native_core_sha256,
++         "primary_node":primary,"authorization":"private-display" if args.private_login_display else "scoped-key"}
++    link.report["native_node_revocation"]=out
++    profile,nas,station=inputs(args,runner)
++    key=read_auth_key(args.native_revocation_key_file)
++    link.private_login_display=args.private_login_display
++    check(bool(args.private_login_display)==(key=="-"),req)
++    link.native_cycle=0
++    link.overall+=650
++    link.boot(STAGE,elf)
++    link.ready()
++    link.wait("native-params",status="READY")
++    for field in (str(int(time.time())),profile.url,profile.peer,str(nas),station.get("ssid","").encode().hex() or "-",
++                  station.get("password","").encode().hex() or "-","-",key,"1" if args.private_login_display else "0"):
++        link.send(field)
++    del profile,station,key
++    check(link.wait("node-primary",timeout=240)==primary and link.wait("node-primary-off")=="radio-and-tunnel-off",req)
++    link.native_cycle=1
++    link.node_authorized=True
++    try:
++        link.send("NODE "+link.run+" "+primary)
++        check(link.wait("node-disposable-underlay")=="err-rte",req)
++        outcome=link.wait("revoke-result",status="OBSERVED",timeout=600)
++    finally:
++        link.node_authorized=False
++    data=out.setdefault("revocation_test",{})
++    data["outcome"]=outcome
++    check(outcome=="same-keys-rejected" and {"node","before","after"}<=data.keys(),req)
++    _,data["tunnel_bytes"]=acquisition_route(data["before"],data["after"],0,1,req)
++    check(link.wait("node-complete")=="radio-and-tunnel-off",req)
++    evidence(node_report=link.report,core=core,require=req,finished=False)
++    out.update(status="PASS",completed_unix_ns=time.time_ns())
++
++
++def evidence(*,node_report,core,require,finished):
++    out=node_report["native_node_revocation"]
++    primary=core["native_qualification"]["node"]
++    events=[e for e in node_report["events"] if e["boot"]==STAGE]
++    ordered=[one(events,name,status,require,value)[0] for name,status,value in
++             (("identity","PASS",core["elf_sha256"]),("node-primary","PASS",primary),
++              ("node-primary-off","PASS","radio-and-tunnel-off"),("node-disposable-underlay","PASS","err-rte"),
++              ("revoke-result","OBSERVED","same-keys-rejected"),("node-complete","PASS","radio-and-tunnel-off"))]
++    check(all(a<b for a,b in zip(ordered,ordered[1:])) and out["primary_node"]==primary,require)
++    proof=revocation(events[ordered[3]+1:ordered[-1]],out["revocation_test"],primary,require)
++    for phase,chunk,node in ((0,events[:ordered[1]],primary),(1,events[ordered[3]+1:ordered[4]],proof["node"])):
++        maps=[i for i,e in enumerate(chunk) if e["step"]=="native-map" and e["status"]=="METRIC"]
++        nodes=[i for i,e in enumerate(chunk) if e["step"]=="native-map-node" and e["status"]=="OBSERVED"]
++        starts=[i for i,e in enumerate(chunk) if e["step"]=="native-tls-start" and e["status"]=="METRIC"]
++        verified=[i for i,e in enumerate(chunk) if e["step"]=="native-tls" and e["status"]=="METRIC"]
++        check(len(maps)==len(nodes)==1 and starts and verified and maps[0]<nodes[0]<starts[0]<verified[0] and
++              chunk[nodes[0]]["value"]==node,require)
++        for idx in (maps[0],starts[0],verified[0]):
++            e=chunk[idx]
++            values=e["value"].split(",")
++            check(len(values)==8 and all(v.isdecimal() and len(v)<=12 for v in values),require)
++            matches=[s for s in node_report["resources"] if s.get("boot")==STAGE and s.get("native_cycle")==phase and
++                     s["sample"]==e["step"] and s["boot_ms"]==int(values[-1])]
++            check(len(matches)==1 and (idx!=maps[0] or matches[0].get("node_fingerprint")==node),require)
++    if finished:
++        check(out["status"]=="PASS" and type(out.get("completed_unix_ns")) is int and
++              core["native_qualification"]["core_completed_unix_ns"]<out["completed_unix_ns"]<2**63,require)
++        all_events=node_report["events"]
++        owner=[i for i,e in enumerate(all_events) if e["boot"]=="owner" and e["step"]=="owner-context" and e["status"]=="PASS"]
++        cleanup=[i for i,e in enumerate(all_events) if e["boot"]=="cleanup" and e["step"]=="cleanup" and e["status"]=="PASS"]
++        displays=node_report.get("private_approval_displays",[])
++        check(len(owner)>=2 and len(cleanup)==1 and owner[0]<all_events.index(events[ordered[0]]) and
++              isinstance(displays,list) and len(displays)<=1 and all(d in ("desktop and reader","reader") for d in displays) and
++              out.get("authorization") in ("scoped-key","private-display") and
++              (out["authorization"]=="private-display" or not displays),require)
++        park=one(events,"reset-ready","READY",require,"-")[0]
++        check(park==ordered[-1]+1 and all_events.index(events[park])<cleanup[0]<owner[-1],require)
++    return proof
++
++
++def paired(core_path,node_path,node_sha,installed,runner):
++    req=runner.require
++    try:
++        node=verified_file(node_path,node_sha,req)
++        same_reader(node,installed,req)
++        stored=node["native_node_revocation"]
++        core=read_core(core_path,stored["core_sha256"],installed,runner)
++        check(core["run"]==stored["core_run"] and node["run"]!=core["run"] and
++              owner_binding(node,req,complete=False)==owner_binding(core,req,complete=True),req)
++        proof=evidence(node_report=node,core=core,require=req,finished=True)
++        return {"core_run":core["run"],"core_sha256":stored["core_sha256"],"node_run":node["run"],
++                "node_report_sha256":node_sha,"primary_node":stored["primary_node"],"expired_node":proof["node"],
++                "tunnel_bytes":proof["tunnel_bytes"],"outcome":proof["outcome"]}
++    except (OSError,StopIteration,TypeError,KeyError,ValueError,IndexError,AttributeError):
++        check(False,req)

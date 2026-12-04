@@ -30,10 +30,15 @@ def lamp_record(target, *, full=1, partial=0, **changes):
 
 
 def feedback_events():
+    review = lamp_record(46, full=0, partial=1)
     gray = lamp_record(55)
     mono = lamp_record(63, full=0, partial=1)
     return [
-        ("slider-drawer", "20,24,24,0,1"), ("refresh-input", "18,0,1"), ("grayscale-input", "18,0,1"),
+        ("slider-drawer", "20,24,24,0,1"), ("refresh-input", "18,0,1"), ("slider-menu-46", "24,46,24,0,1"),
+        ("menu-light-46-all", review), ("menu-light-46-power", lamp_record(46)),
+        ("menu-light-46-power-back", review), ("menu-light-46-library", review),
+        ("menu-light-46-drawer", review), ("menu-light-46-display", review),
+        ("slider-menu-restore", "46,24,24,0,1"), ("grayscale-input", "18,0,1"),
         ("slider-display", "24,55,24,0,1"), ("menu-light-control", lamp_record(55, full=0, min=20)),
         ("menu-light-gray-back", gray), ("menu-light-gray-library", lamp_record(55, full=2)),
         ("menu-light-gray-drawer", gray), ("menu-light-gray-display", gray), ("slider-gray-drop", "55,32,24,0,1"),
@@ -212,7 +217,8 @@ class PostFlashProtocol(unittest.TestCase):
         result = self.report["interaction_checks"]
         self.assertEqual(result["status"], "PASS")
         observed = result["frontlight_observations"]
-        self.assertEqual(len(observed), 11)
+        self.assertEqual(len(observed), 17)
+        self.assertEqual([s["target"] for name, s in observed.items() if name.startswith("menu-light-46-")], [46] * 6)
         self.assertEqual(observed["menu-light-control"]["min"], 20)
         self.assertEqual(observed["menu-light-mono-library"]["rail_windows"], 2)
         self.assertEqual(observed["guard-gray-drop"]["target"], 32)
@@ -220,6 +226,9 @@ class PostFlashProtocol(unittest.TestCase):
 
         bad = [
             ("slider-display", "24,27,24,3,1"), ("slider-drawer", "99,24,24,0,1"),
+            ("slider-menu-46", "24,45,24,0,1"), ("slider-menu-restore", "46,25,24,0,1"),
+            ("menu-light-46-all", lamp_record(46, min=12)), ("menu-light-46-power", lamp_record(45)),
+            ("menu-light-46-power-back", lamp_record(46, full=0)), ("menu-light-46-drawer", lamp_record(46, disabled_reads=1)),
             ("menu-light-control", lamp_record(55, full=0)), ("menu-light-control", lamp_record(55, min=20)),
             ("menu-light-control", lamp_record(55, full=0, min=20, reads=4)),
             ("menu-light-control", lamp_record(55, full=0, min=20, shortest_window_reads=1)),
@@ -369,7 +378,7 @@ class PostFlashProtocol(unittest.TestCase):
             if saved != 55:
                 settings.append(("review", 55))
             for setting, level in settings + [("max", 63)]:
-                for temperature, gap in (("cold", 10012), ("warm", 5)):
+                for temperature, gap in (("cold", 60000 if setting == "max" else 10012), ("warm", 5)):
                     step = "owner-panel-" + setting + "-" + temperature
                     lamp = f"1,{63-level}" if level else "0,-1"
                     start = f"{level},{3 if gray else 1},{gap},{lamp}"
@@ -392,7 +401,10 @@ class PostFlashProtocol(unittest.TestCase):
             return link
 
         link = make_link()
-        runner.qualify_owner_panel(link)
+        with patch.object(link, "wait", wraps=link.wait) as wait:
+            runner.qualify_owner_panel(link)
+        self.assertIn(call("owner-panel-max-cold", status="READY", timeout=95), wait.call_args_list)
+        self.assertIn(call("owner-panel-saved-cold", status="READY", timeout=36), wait.call_args_list)
         result = link.report["owner_display_check"]
         self.assertEqual((result["status"], result["saved_light"], result["restored_light"]), ("PASS", 55, 55))
         self.assertEqual([(c["light"], c["start"], c["full"], c["partial"]) for c in result["cycles"]],
@@ -407,6 +419,7 @@ class PostFlashProtocol(unittest.TestCase):
         self.assertEqual(result["restored_lamp"], {"enabled": True, "dac_raw": 8})
         for failure in (("owner-panel-saved-cold", "READY", "55,1,9999,1,8"),
                         ("owner-panel-max-cold", "READY", "63,1,300,1,0"),
+                        ("owner-panel-max-cold", "READY", "63,1,59999,1,0"),
                         ("owner-panel-max-warm", "READY", "55,1,5,1,8"),
                         ("owner-panel-saved-warm", "READY", "55,1,10000,1,8"),
                         ("owner-panel-saved-cold", "PASS", "0,0,250,1,8"),

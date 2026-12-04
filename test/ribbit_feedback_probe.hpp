@@ -103,13 +103,23 @@ void menuLightControl() {
   vTaskDelay(pdMS_TO_TICKS(2000));
 }
 
-void menuLightNavigation(const char *modeName, unsigned target) {
-  enum class View { Drawer, Library, Display };
-  struct Visit { const char *name; int x,y; View destination; };
-  constexpr Visit route[]={
-    {"back",48,75,View::Drawer}, {"library",48,75,View::Library},
-    {"drawer",665,976,View::Drawer}, {"display",600,310,View::Display}
-  };
+enum class LampMenu { Drawer, Library, Display, All, Power };
+struct LampMenuVisit { const char *name; int x, y; LampMenu destination; };
+
+constexpr LampMenuVisit displayRoute[] = {
+  {"back",48,75,LampMenu::Drawer}, {"library",48,75,LampMenu::Library},
+  {"drawer",665,976,LampMenu::Drawer}, {"display",600,310,LampMenu::Display}
+};
+constexpr LampMenuVisit powerRoute[] = {
+  {"all",400,890,LampMenu::All}, {"power",400,375,LampMenu::Power},
+  {"power-back",48,75,LampMenu::All}, {"library",48,75,LampMenu::Library},
+  {"drawer",665,976,LampMenu::Drawer}, {"display",600,310,LampMenu::Display}
+};
+
+template <size_t N>
+void menuLightNavigation(const char *modeName, unsigned target, const LampMenuVisit (&route)[N]) {
+  uint32_t allSettingsPage = 0;
+  const auto resolution = screen.getPixelResolution();
   for (const auto &visit : route) {
     char step[36];
     snprintf(step,sizeof(step),"menu-light-%s-%s",modeName,visit.name);
@@ -119,12 +129,26 @@ void menuLightNavigation(const char *modeName, unsigned target) {
     feedbackTap(visit.x,visit.y); // Real touch worker, event loop and controller transitions.
     monitor.finish();
     const auto view=appController.current();
-    bool destination;
-    if (visit.destination==View::Library) destination=view==AppController::Ctrl::DIR && booksDirController.showingShelf();
-    else if (visit.destination==View::Display) destination=view==AppController::Ctrl::SETTINGS &&
-                                             readerSettings.wantsSlider(ReaderShell::x(225),ReaderShell::y(225));
-    else destination=view==AppController::Ctrl::SETTINGS && readerSettings.showingDrawer();
-    const bool valid=destination && screen.lastUpdateSucceeded() && savedFixtureLight(target) && radioOff();
+    const bool settings = view == AppController::Ctrl::SETTINGS;
+    bool destination = false;
+    switch (visit.destination) {
+    case LampMenu::Library: destination = view == AppController::Ctrl::DIR && booksDirController.showingShelf(); break;
+    case LampMenu::Drawer: destination = settings && readerSettings.showingDrawer(); break;
+    case LampMenu::Display:
+      destination = settings && readerSettings.wantsSlider(ReaderShell::x(225),ReaderShell::y(225));
+      break;
+    case LampMenu::Power: destination = view == AppController::Ctrl::SYSTEM && devicePages.powerPage(); break;
+    case LampMenu::All: {
+      // Only All Settings opens Power from this row. Its Back destination must
+      // reproduce the first rendered menu body, excluding the clock and battery.
+      const auto body = screen.pageFingerprint();
+      if (!allSettingsPage) allSettingsPage = body;
+      destination = settings && !readerSettings.showingDrawer() && body && body == allSettingsPage;
+      break;
+    }
+    }
+    const bool valid = destination && screen.getPixelResolution() == resolution && screen.lastUpdateSucceeded() &&
+                       savedFixtureLight(target) && radioOff();
     if (!qualifyLampWave(step,monitor,target,screen.completedFullUpdates()-full,
                          screen.completedPartialUpdates()-partial,valid)) returnToOwner();
   }
@@ -224,19 +248,24 @@ void qualifyFeedback() {
     bootFailure("feedback-wait-frame");
   ReaderTrace::captureFixtureScreen("busy-wait",waitFrame);
   heap_caps_free(waitFrame);waitFrame=nullptr;
-  feedbackTap(665,976);feedbackTap(600,310);
+  feedbackTap(665,976);
+  if (!readerSettings.showingDrawer() || screen.getPixelResolution()!=Screen::PixelResolution::ONE_BIT)
+    bootFailure("feedback-level46-setup");
+  sliderTrial("slider-menu-46",327,486,311,46);
+  menuLightNavigation("46",46,powerRoute);
+  sliderTrial("slider-menu-restore",28,225,701,24);
   if (!readerSettings.wantsSlider(225,225)) bootFailure("feedback-display");
   busyTrial("grayscale-input",ReaderBusy::Action::Display,550,638);
   if (screen.getPixelResolution()!=Screen::PixelResolution::THREE_BITS || !readerSettings.wantsSlider(225,225))
     bootFailure("feedback-grayscale");
   sliderTrial("slider-display",28,225,701,55);
   menuLightControl();
-  menuLightNavigation("gray",55);
+  menuLightNavigation("gray",55,displayRoute);
   sliderTrial("slider-gray-drop",28,225,701,32,"guard-gray-drop");
   sliderTrial("slider-peak",28,225,701,63);
   busyTrial("mono-input",ReaderBusy::Action::Display,176,638);
   if (screen.getPixelResolution()!=Screen::PixelResolution::ONE_BIT) bootFailure("feedback-mono");
-  menuLightNavigation("mono",63);
+  menuLightNavigation("mono",63,displayRoute);
   feedbackTap(48,75);
   if (!readerSettings.showingDrawer() || backLit.requestedLevel()!=63) bootFailure("feedback-display-back");
   feedbackTap(48,75);

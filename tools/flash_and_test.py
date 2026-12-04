@@ -915,11 +915,14 @@ def qualify_interactions(link, elf):
     link.boot("feedback", elf)
     link.ready()
     visits = ("back", "library", "drawer", "display")
+    owner_level = {f"menu-light-46-{visit}": dict(target=46)
+                   for visit in ("all", "power", "power-back", "library", "drawer", "display")}
     gray = {f"menu-light-gray-{visit}": dict(target=55, full_only=True) for visit in visits}
     mono = {f"menu-light-mono-{visit}": dict(target=63) for visit in visits}
-    lamps = {"menu-light-control": dict(target=55, idle_dip=20), **gray, **mono,
+    lamps = {**owner_level, "menu-light-control": dict(target=55, idle_dip=20), **gray, **mono,
              "guard-gray-drop": dict(target=32, waves=(1, 0)), "guard-mono-drop": dict(target=20, waves=(0, 1))}
-    steps = ("slider-drawer", "refresh-input", "grayscale-input", "slider-display", "menu-light-control", *gray,
+    steps = ("slider-drawer", "refresh-input", "slider-menu-46", *owner_level, "slider-menu-restore",
+             "grayscale-input", "slider-display", "menu-light-control", *gray,
              "slider-gray-drop", "guard-gray-drop", "slider-peak", "mono-input", *mono,
              "slider-reader", "guard-mono-drop", "feedback-fresh-back")
     for step in steps:
@@ -932,7 +935,8 @@ def qualify_interactions(link, elf):
             match = re.fullmatch(r"([0-9]{1,2}),([0-9]{1,2}),24,0,1", value)
             require(match, step, "stationary input redrew the panel or release did not settle exactly once")
             before, after = map(int, match.groups())
-            expected = {"slider-display": (24, 55), "slider-gray-drop": (55, 32),
+            expected = {"slider-menu-46": (24, 46), "slider-menu-restore": (46, 24),
+                        "slider-display": (24, 55), "slider-gray-drop": (55, 32),
                         "slider-peak": (32, 63), "slider-reader": (63, 20)}
             require(before <= 63 and before != after and (before, after) == expected.get(step, (before, 24)),
                     step, "slider did not cross the required levels")
@@ -1222,6 +1226,7 @@ def exercise(link, elf, args):
 
 
 def qualify_owner_panel(link):
+    link.overall += 50  # The maximum-level cold trial now waits a full minute.
     result = {"status": "INCOMPLETE", "cycles": []}
     link.report["owner_display_check"] = result
     def lamp_sample(step, light, enabled, raw):
@@ -1243,7 +1248,8 @@ def qualify_owner_panel(link):
     for setting, target in settings:
         for temperature in ("cold", "warm"):
             step = f"owner-panel-{setting}-{temperature}"
-            value = link.wait(step, status="READY", timeout=36)
+            long_idle = setting == "max" and temperature == "cold"
+            value = link.wait(step, status="READY", timeout=95 if long_idle else 36)
             match = re.fullmatch(r"(\d{1,2}),([13]),(\d{1,8}),([01]),(-1|\d{1,3})", value)
             require(match, step, "missing brightness, display mode, idle interval or physical lamp reading")
             light, bits, gap, enabled, raw = map(int, match.groups())
@@ -1252,7 +1258,8 @@ def qualify_owner_panel(link):
             warm = temperature == "warm"
             require(light == target and 0 <= light <= 63 and bits == result["pixel_bits"], step,
                     "display mode or requested owner brightness changed")
-            require(gap <= 1000 if warm else gap >= 10000, step, "panel idle interval does not qualify")
+            cold_minimum = 60000 if long_idle else 10000
+            require(gap <= 1000 if warm else gap >= cold_minimum, step, "panel idle interval does not qualify")
             cycle = {"setting": setting, "start": temperature, "light": light, "idle_ms": gap}
             result["cycles"].append(cycle)
             cycle["lamp_before"] = lamp_sample(step, light, enabled, raw)

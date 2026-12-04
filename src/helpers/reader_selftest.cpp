@@ -1385,6 +1385,7 @@ static void ownerPanelProbe() {
     const unsigned level = trial == 0 ? saved : (trial == 1 ? 55 : 63);
     backLit.setLevel(level); // Temporary hardware setting. Never commit a test level to the card or RTC.
     auto idleSince = esp_timer_get_time();
+    const unsigned coldMs = trial == 2 ? 60000 : 10000;
     for (bool warm : {false, true}) {
       const char *setting = trial == 0 ? "saved" : (trial == 1 ? "review" : "max");
       char step[36];
@@ -1392,11 +1393,11 @@ static void ownerPanelProbe() {
       const auto full = screen.completedFullUpdates();
       const auto partial = screen.completedPartialUpdates();
       if (e_ink.get_panel_state() != EInk::PanelState::OFF) fail(step, "panel-already-powered");
-      if (!warm) vTaskDelay(pdMS_TO_TICKS(10000) + 1);
+      if (!warm) vTaskDelay(pdMS_TO_TICKS(coldMs) + 1);
       const unsigned gapMs = static_cast<unsigned>((esp_timer_get_time() - idleSince) / 1000);
       if (backLit.requestedLevel() != level || e_ink.get_panel_state() != EInk::PanelState::OFF ||
           full != screen.completedFullUpdates() || partial != screen.completedPartialUpdates() ||
-          (!warm && gapMs < 10000) || (warm && gapMs > 1000)) fail(step, "unqualified-idle");
+          (!warm && gapMs < coldMs) || (warm && gapMs > 1000)) fail(step, "unqualified-idle");
 
       char value[48];
       const auto before = verifyLamp(step, "lamp-before", level);

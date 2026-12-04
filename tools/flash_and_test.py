@@ -860,30 +860,82 @@ def exercise_controls(link, elf, args, saved):
     link.wait("display-ui",timeout=120)
     link.report["display"]="Portrait, landscape, grayscale full refresh, mono restore and manual clean passed"
 
+LAMP_FIELDS = ("target", "first", "last", "min", "max", "reads", "powered_reads", "rail_windows",
+               "shortest_window_reads", "max_gap_us", "read_errors", "disabled_reads", "full", "partial")
+
+
+def lamp_metrics(value):
+    # A failed sampler reports -1 for an unobserved level. Keep it for diagnostics.
+    if len(value) > 80 or not re.fullmatch(r"[0-9]{1,2},(?:(?:-1|[0-9]{1,2}),){4}(?:[0-9]{1,10},){8}[0-9]{1,10}", value):
+        return None
+    return dict(zip(LAMP_FIELDS, map(int, value.split(","))))
+
+
+def qualify_lamp_observation(link, step, record, target, *, waves=None, full_only=False, idle_dip=None):
+    record.update(status="UNQUALIFIED", requested=target)
+    if idle_dip is not None:
+        record["expected_idle_dip"] = idle_dip
+    try:
+        value = link.wait(step, timeout=90)
+    except Failure as failure:
+        if failure.step == step and (sample := lamp_metrics(failure.reason)):
+            record.update(sample)
+        raise
+
+    sample = lamp_metrics(value)
+    require(sample is not None, step, "missing fourteen-field physical frontlight observation")
+    record.update(sample)
+    require(sample["target"] == target and sample["first"] == sample["last"] == sample["max"] == target,
+            step, "measured endpoints or peak differ from the requested lamp")
+    require(sample["read_errors"] == 0 and 0 < sample["max_gap_us"] <= 50000,
+            step, "lamp sampling failed or exceeded the 50 ms observation gap")
+    reads, powered, windows = sample["reads"], sample["powered_reads"], sample["rail_windows"]
+    shortest, full, partial = sample["shortest_window_reads"], sample["full"], sample["partial"]
+    require(sample["disabled_reads"] == (0 if target else reads), step, "lamp enable changed during observation")
+    if idle_dip is not None:
+        require(sample["min"] == idle_dip and idle_dip < target and reads >= 5 and
+                (powered, windows, shortest, full, partial) == (0, 0, 0, 0, 0), step,
+                "observer missed the deliberate idle dip or recorded a panel update during the control")
+    else:
+        require(sample["min"] == target, step, "measured lamp dipped during the refresh")
+        require(windows == full + partial and windows > 0 and shortest >= 3 and
+                powered >= shortest * windows and (windows > 1 or powered == shortest) and
+                reads >= powered + windows + 1, step, "incomplete readings before, during or after the rail windows")
+        require((waves is None or (full, partial) == waves) and (not full_only or partial == 0), step,
+                "sampled panel windows do not match the expected waveform")
+    record["status"] = "PASS"
+    return value
+
+
 def qualify_interactions(link, elf):
     link.overall += 660
+    results, observations = {}, {}
+    report = {"status": "INCOMPLETE", "results": results, "frontlight_observations": observations}
+    link.report["interaction_checks"] = report
     link.boot("feedback", elf)
     link.ready()
-    results = {}
-    steps = ("slider-drawer", "refresh-input", "grayscale-input", "slider-display", "slider-gray-drop",
-             "guard-gray-drop", "slider-peak", "mono-input", "slider-reader", "guard-mono-drop", "feedback-fresh-back")
+    visits = ("back", "library", "drawer", "display")
+    gray = {f"menu-light-gray-{visit}": dict(target=55, full_only=True) for visit in visits}
+    mono = {f"menu-light-mono-{visit}": dict(target=63) for visit in visits}
+    lamps = {"menu-light-control": dict(target=55, idle_dip=20), **gray, **mono,
+             "guard-gray-drop": dict(target=32, waves=(1, 0)), "guard-mono-drop": dict(target=20, waves=(0, 1))}
+    steps = ("slider-drawer", "refresh-input", "grayscale-input", "slider-display", "menu-light-control", *gray,
+             "slider-gray-drop", "guard-gray-drop", "slider-peak", "mono-input", *mono,
+             "slider-reader", "guard-mono-drop", "feedback-fresh-back")
     for step in steps:
+        if step in lamps:
+            observations[step] = {}
+            results[step] = qualify_lamp_observation(link, step, observations[step], **lamps[step])
+            continue
         value = link.wait(step, timeout=90)
         if step.startswith("slider-"):
-            fields = [int(v) for v in value.split(",")]
-            require(len(fields) == 5 and fields[0] != fields[1] and fields[2:] == [24, 0, 1],
-                    step, "stationary input redrew the panel or release did not settle exactly once")
+            match = re.fullmatch(r"([0-9]{1,2}),([0-9]{1,2}),24,0,1", value)
+            require(match, step, "stationary input redrew the panel or release did not settle exactly once")
+            before, after = map(int, match.groups())
             expected = {"slider-display": (24, 55), "slider-gray-drop": (55, 32),
                         "slider-peak": (32, 63), "slider-reader": (63, 20)}
-            if step in expected:
-                require(tuple(fields[:2]) == expected[step], step, "slider did not cross the required levels")
-        elif step.startswith("guard-"):
-            fields = value.split(",")
-            require(len(fields) == 7 and all(v.isdecimal() for v in fields), step, "invalid lamp guard readback")
-            before, after, cap, held_ms, full, partial, restored = map(int, fields)
-            expected = (55, 32, 1, 0) if step == "guard-gray-drop" else (63, 20, 0, 1)
-            require((before, after, full, partial) == expected and cap == 12 and held_ms >= 1600 and restored == 1,
-                    step, "requested lamp, measured low level, waveform or physical restore differs")
+            require(before <= 63 and before != after and (before, after) == expected.get(step, (before, 24)),
+                    step, "slider did not cross the required levels")
         elif step.endswith("-input"):
             require(value == "18,0,1", step, "busy touch or held release reached the destination")
         else:
@@ -896,7 +948,7 @@ def qualify_interactions(link, elf):
     match = re.fullmatch(r"(\d+),(\d+),(\d+),([a-f0-9]{8})", resume)
     require(match and int(match[1]) >= 18 and int(match[2]) == 2 and int(match[3]) >= 1 and int(match[4], 16),
             "resumeui-complete", "missing independent input, wait window or stable passage evidence")
-    link.report["interaction_checks"] = {"status": "PASS", "results": results, "wait_frame": "busy-wait", "dedicated_resume": resume}
+    report.update(status="PASS", wait_frame="busy-wait", dedicated_resume=resume)
 
 
 def qualify_publisher_font(link, elf):
@@ -1204,14 +1256,20 @@ def qualify_owner_panel(link):
             cycle = {"setting": setting, "start": temperature, "light": light, "idle_ms": gap}
             result["cycles"].append(cycle)
             cycle["lamp_before"] = lamp_sample(step, light, enabled, raw)
+            expected = (0, 1) if warm and bits == 1 else (1, 0)
+            during = cycle["lamp_during"] = {}
+            qualify_lamp_observation(link, f"owner-light-{setting}-{temperature}", during, light, waves=expected)
             value = link.wait(step, timeout=35)
             match = re.fullmatch(r"([01]),([01]),(\d{1,8}),([01]),(-1|\d{1,3})", value)
             require(match, step, "missing completed waveform counts, duration or physical lamp reading")
             full, partial, duration, enabled, raw = map(int, match.groups())
             cycle["lamp_after"] = lamp_sample(step, light, enabled, raw)
-            expected = (0, 1) if warm and bits == 1 else (1, 0)
             require((full, partial) == expected and duration > 0, step,
                     "power-good and completed production waveform were not verified")
+            # The fixture starts its sampler before the waveform timer and stops it afterwards.
+            if duration * 1000 > during["reads"] * during["max_gap_us"]:
+                during["status"] = "UNQUALIFIED"
+                raise Failure(step, "sample count and maximum gap cannot cover the reported waveform duration")
             cycle.update(full=full, partial=partial, waveform_ms=duration, power_good_verified=True)
     value = link.wait("owner-panel", timeout=15)
     link.pending_reboot = True  # The owner probe parks its peripherals before the next boot.

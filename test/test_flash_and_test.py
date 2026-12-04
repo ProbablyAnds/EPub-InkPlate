@@ -18,6 +18,33 @@ FIRST = "0,0,68868f50"
 SECOND = "1,0,8e5df274"
 
 
+def lamp_record(target, *, full=1, partial=0, **changes):
+    windows = full + partial
+    reads = 4 + 135 * full + 50 * partial if windows else 16
+    values = dict(target=target, first=target, last=target, min=target, max=target, reads=reads,
+                  powered_reads=85 * full + 27 * partial, rail_windows=windows,
+                  shortest_window_reads=27 if partial else 85 if full else 0, max_gap_us=12000,
+                  read_errors=0, disabled_reads=0 if target else reads, full=full, partial=partial)
+    values.update(changes)
+    return ",".join(str(number) for number in values.values())
+
+
+def feedback_events():
+    gray = lamp_record(55)
+    mono = lamp_record(63, full=0, partial=1)
+    return [
+        ("slider-drawer", "20,24,24,0,1"), ("refresh-input", "18,0,1"), ("grayscale-input", "18,0,1"),
+        ("slider-display", "24,55,24,0,1"), ("menu-light-control", lamp_record(55, full=0, min=20)),
+        ("menu-light-gray-back", gray), ("menu-light-gray-library", lamp_record(55, full=2)),
+        ("menu-light-gray-drawer", gray), ("menu-light-gray-display", gray), ("slider-gray-drop", "55,32,24,0,1"),
+        ("guard-gray-drop", lamp_record(32)), ("slider-peak", "32,63,24,0,1"), ("mono-input", "18,0,1"),
+        ("menu-light-mono-back", mono), ("menu-light-mono-library", lamp_record(63, full=1, partial=1)),
+        ("menu-light-mono-drawer", mono), ("menu-light-mono-display", mono), ("slider-reader", "63,20,24,0,1"),
+        ("guard-mono-drop", lamp_record(20, full=0, partial=1)), ("feedback-fresh-back", "3"),
+        ("resumeui-complete", "20,2,1,1234abcd"),
+    ]
+
+
 class SimulatedSerial:
     def __init__(self):
         self.lines = collections.deque()
@@ -168,33 +195,101 @@ class PostFlashProtocol(unittest.TestCase):
             with patch.object(runner.time, "sleep"), patch.object(runner, "upload", side_effect=upload_error, return_value={"state":"added","sha256":ELF}):
                 runner.exercise(link, ELF, args)
 
+    def run_feedback(self, events, *, frame=True, device_fail=None):
+        serial = SimulatedSerial()
+        self.report = {"events": []}
+        link = runner.Link(serial, RUN, self.report)
+        link.frames = SimpleNamespace(saved={"busy-wait"} if frame else set(), feed=lambda raw: False)
+        for name, value in events:
+            serial.offer(f"{name} {'FAIL' if name == device_fail else 'PASS'} {value}")
+        serial.lines.append(b"RR1 WAIT\n")
+        with patch.object(link, "boot", side_effect=lambda stage, elf: setattr(link, "stage", stage)), patch.object(link, "ready"):
+            runner.qualify_interactions(link, ELF)
+
     def test_feedback_requires_all_raw_transitions_and_a_real_wait_frame(self):
-        values = {"slider-drawer": "20,24,24,0,1", "slider-display": "24,55,24,0,1",
-                  "slider-gray-drop": "55,32,24,0,1", "guard-gray-drop": "55,32,12,1601,1,0,1",
-                  "slider-peak": "32,63,24,0,1", "slider-reader": "63,20,24,0,1",
-                  "guard-mono-drop": "63,20,12,1604,0,1,1", "feedback-fresh-back": "3",
-                  "refresh-input": "18,0,1", "grayscale-input": "18,0,1", "mono-input": "18,0,1",
-                  "resumeui-complete": "20,2,1,1234abcd"}
-        for bad, value in [(None, None), ("slider-display", "24,27,24,3,1"),
-                           ("guard-gray-drop", "55,32,12,1599,1,0,1"), ("guard-gray-drop", "55,32,12,1610,0,1,1"),
-                           ("guard-mono-drop", "63,20,20,1604,0,1,1"), ("guard-mono-drop", "63,20,12,1604,0,1,0"),
-                           ("refresh-input", "18,1,1"), ("resumeui-complete", "20,9,1,1234abcd"),
-                           ("resumeui-complete", "20,2,1,00000000"), ("frame", None)]:
-            with self.subTest(bad=bad, value=value):
-                observed = dict(values)
-                if bad in observed:
-                    observed[bad] = value
-                link = Mock()
-                link.overall = 0
-                link.frames.saved = set() if bad == "frame" else {"busy-wait"}
-                link.report = {}
-                link.wait.side_effect = lambda step, **_: observed[step]
-                if bad:
-                    with self.assertRaises(runner.Failure):
-                        runner.qualify_interactions(link, ELF)
+        events = feedback_events()
+        self.run_feedback(events)
+        result = self.report["interaction_checks"]
+        self.assertEqual(result["status"], "PASS")
+        observed = result["frontlight_observations"]
+        self.assertEqual(len(observed), 11)
+        self.assertEqual(observed["menu-light-control"]["min"], 20)
+        self.assertEqual(observed["menu-light-mono-library"]["rail_windows"], 2)
+        self.assertEqual(observed["guard-gray-drop"]["target"], 32)
+        self.assertTrue(all(sample["status"] == "PASS" for sample in observed.values()))
+
+        bad = [
+            ("slider-display", "24,27,24,3,1"), ("slider-drawer", "99,24,24,0,1"),
+            ("menu-light-control", lamp_record(55, full=0)), ("menu-light-control", lamp_record(55, min=20)),
+            ("menu-light-control", lamp_record(55, full=0, min=20, reads=4)),
+            ("menu-light-control", lamp_record(55, full=0, min=20, shortest_window_reads=1)),
+            ("menu-light-gray-library", lamp_record(55, partial=1)),
+            ("menu-light-gray-back", lamp_record(55, first=32)), ("menu-light-mono-drawer", lamp_record(55)),
+            ("guard-gray-drop", "55,32,12,1601,1,0,1"), ("guard-gray-drop", lamp_record(32, full=0, partial=1)),
+            ("guard-mono-drop", lamp_record(20, full=1, partial=1)),
+            ("refresh-input", "18,1,1"), ("feedback-fresh-back", "2"),
+            ("resumeui-complete", "20,9,1,1234abcd"), ("resumeui-complete", "20,2,1,00000000"),
+        ]
+        for name, payload in bad:
+            with self.subTest(name=name, payload=payload):
+                with self.assertRaises(runner.Failure) as error:
+                    self.run_feedback([(step, payload if step == name else value) for step, value in events])
+                self.assertEqual(error.exception.step, name)
+                self.assertEqual(self.report["interaction_checks"]["status"], "INCOMPLETE")
+        with self.assertRaises(runner.Failure) as error:
+            self.run_feedback(events, frame=False)
+        self.assertEqual(error.exception.step, "feedback-frame")
+
+    def test_feedback_rejects_missing_repeated_or_reordered_physical_observations(self):
+        events = feedback_events()
+        for index, (step, _) in enumerate(events):
+            if not step.startswith(("menu-light-", "guard-")):
+                continue
+            for modified in (events[:index] + events[index + 1:],
+                             events[:index] + [events[index], events[index]] + events[index + 1:],
+                             events[:index] + [events[index + 1], events[index]] + events[index + 2:]):
+                with self.subTest(step=step), self.assertRaises(runner.Failure):
+                    self.run_feedback(modified)
+                self.assertEqual(self.report["interaction_checks"]["status"], "INCOMPLETE")
+
+    def test_lamp_readings_reject_gaps_dips_and_impossible_rail_windows(self):
+        target = 55
+        valid = lamp_record(target, max_gap_us=50000)
+        for payload in [valid, lamp_record(target, min=12), lamp_record(target, max=63),
+                        lamp_record(target, last=5), lamp_record(target, read_errors=1),
+                        lamp_record(target, disabled_reads=1), lamp_record(target, max_gap_us=0),
+                        lamp_record(target, max_gap_us=50001), lamp_record(target, full=0),
+                        lamp_record(target, rail_windows=0), lamp_record(target, rail_windows=2),
+                        lamp_record(target, powered_reads=2, shortest_window_reads=2),
+                        lamp_record(target, powered_reads=85, shortest_window_reads=80),
+                        lamp_record(target, full=2, powered_reads=169, shortest_window_reads=85),
+                        lamp_record(target, full=2, powered_reads=170, reads=172),
+                        lamp_record(target, powered_reads=85, reads=86), valid + ",0", valid.rsplit(",", 1)[0],
+                        valid.replace("50000", "-1"), valid.replace("50000", "5e4")]:
+            with self.subTest(payload=payload):
+                link, record = Mock(), {}
+                link.wait.return_value = payload
+                if payload == valid:
+                    runner.qualify_lamp_observation(link, "sample", record, target)
+                    self.assertEqual(record["status"], "PASS")
                 else:
-                    runner.qualify_interactions(link, ELF)
-                    self.assertEqual(link.report["interaction_checks"]["status"], "PASS")
+                    with self.assertRaises(runner.Failure):
+                        runner.qualify_lamp_observation(link, "sample", record, target)
+                    self.assertEqual(record["status"], "UNQUALIFIED")
+
+    def test_device_reported_dip_preserves_measurements_and_fails_the_suite(self):
+        bad = "menu-light-gray-back"
+        for value, minimum in [(lamp_record(55, min=12), 12),
+                               (lamp_record(55, first=-1, last=-1, min=-1, max=-1, reads=0, read_errors=2), -1)]:
+            events = [(step, value if step == bad else payload) for step, payload in feedback_events()]
+            with self.subTest(minimum=minimum), self.assertRaises(runner.Failure) as error:
+                self.run_feedback(events, device_fail=bad)
+            self.assertEqual(error.exception.step, bad)
+            result = self.report["interaction_checks"]
+            self.assertEqual(result["status"], "INCOMPLETE")
+            sample = result["frontlight_observations"][bad]
+            self.assertEqual((sample["status"], sample["min"]), ("UNQUALIFIED", minimum))
+            self.assertNotIn("menu-light-gray-library", result["results"])
 
     def test_feedback_modes_wait_for_park_before_issuing_the_next_reset(self):
         for stage, step in (("feedback", "feedback-fresh-back"), ("resumeui", "resumeui-complete")):
@@ -278,12 +373,17 @@ class PostFlashProtocol(unittest.TestCase):
                     step = "owner-panel-" + setting + "-" + temperature
                     lamp = f"1,{63-level}" if level else "0,-1"
                     start = f"{level},{3 if gray else 1},{gap},{lamp}"
-                    wave = "1,0,1414" if gray or temperature == "cold" else "0,1,465"
-                    end = f"{wave},{lamp}"
-                    for status, value in (("READY", start), ("PASS", end)):
-                        if replacement and (step, status) == replacement[:2]:
+                    full = int(gray or temperature == "cold")
+                    partial = 1 - full
+                    end = f"{full},{partial},{1414 if full else 465},{lamp}"
+                    during = f"owner-light-{setting}-{temperature}"
+                    for name, status, value in ((step, "READY", start),
+                                                (during, "PASS", lamp_record(level, full=full, partial=partial)),
+                                                (step, "PASS", end)):
+                        if replacement and (name, status) == replacement[:2]:
                             value = replacement[2]
-                        serial.offer(f"{step} {status} {value}")
+                        if value is not None:
+                            serial.offer(f"{name} {status} {value}")
             restored_lamp = f"1,{63-saved}" if saved else "0,-1"
             restored = f"{saved},{saved},library,1,1,{restored_lamp}"
             if replacement and replacement[0] == "owner-panel":
@@ -302,6 +402,8 @@ class PostFlashProtocol(unittest.TestCase):
             sample = {"enabled": True, "dac_raw": 63 - c["light"]}
             self.assertEqual(c["lamp_before"], sample)
             self.assertEqual(c["lamp_after"], sample)
+            self.assertEqual(c["lamp_during"]["min"], c["light"])
+            self.assertEqual(c["lamp_during"]["status"], "PASS")
         self.assertEqual(result["restored_lamp"], {"enabled": True, "dac_raw": 8})
         for failure in (("owner-panel-saved-cold", "READY", "55,1,9999,1,8"),
                         ("owner-panel-max-cold", "READY", "63,1,300,1,0"),
@@ -314,6 +416,11 @@ class PostFlashProtocol(unittest.TestCase):
                         ("owner-panel-saved-warm", "PASS", "0,1,465,1,55"),
                         ("owner-panel-max-cold", "PASS", "1,0,1414,1,-1"),
                         ("owner-panel-max-warm", "READY", "63,1,5,1,8"),
+                        ("owner-light-saved-cold", "PASS", None),
+                        ("owner-light-saved-warm", "PASS", lamp_record(55, full=0, partial=1, min=12)),
+                        ("owner-light-max-warm", "PASS", lamp_record(63)),
+                        ("owner-light-max-cold", "PASS", lamp_record(55)),
+                        ("owner-panel-saved-cold", "PASS", "1,0,9000,1,8"),
                         ("owner-panel", "PASS", "55,63,library,1,1,1,8"),
                         ("owner-panel", "PASS", "55,55,book,1,0,1,8"),
                         ("owner-panel", "PASS", "55,55,library,1,1,1,0")):
@@ -335,6 +442,18 @@ class PostFlashProtocol(unittest.TestCase):
         self.assertEqual(result["restored_lamp"], off)
         self.assertEqual(result["cycles"][0]["lamp_before"], off)
         self.assertEqual(result["cycles"][1]["lamp_after"], off)
+        self.assertEqual(result["cycles"][0]["lamp_during"]["disabled_reads"], result["cycles"][0]["lamp_during"]["reads"])
+        for failure in (("owner-light-saved-cold", "PASS", lamp_record(0, disabled_reads=0)),
+                        ("owner-light-saved-warm", "PASS", lamp_record(0, full=0, partial=1, max=1))):
+            with self.subTest(failure=failure), self.assertRaises(runner.Failure) as error:
+                runner.qualify_owner_panel(make_link(failure, saved=0))
+            self.assertEqual(error.exception.step, failure[0])
+        for saved in (46, 63):
+            with self.subTest(saved=saved):
+                link = make_link(saved=saved)
+                runner.qualify_owner_panel(link)
+                levels = [c["lamp_during"]["target"] for c in link.report["owner_display_check"]["cycles"]]
+                self.assertEqual(levels, [saved, saved, 55, 55, 63, 63])
         for value in ("0,1,10012,1,63", "0,1,10012,0,0"):
             with self.subTest(off=value):
                 link = make_link(("owner-panel-saved-cold", "READY", value), saved=0)

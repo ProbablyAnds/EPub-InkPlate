@@ -1,4 +1,62 @@
-// Included in the authenticated, disposable original-6PLUS USB fixture.
+// Included in the authenticated original-6PLUS USB fixture.
+#include "ribbit_lamp_observation.hpp"
+
+class FixtureLampMonitor {
+  std::atomic_bool ready{}, stop{}, done{};
+
+  static void poll(void *arg) {
+    auto &monitor = *static_cast<FixtureLampMonitor *>(arg);
+    static WireDevice mcp(0x20), dac(0x2e);
+    for (;;) {
+      const bool final = monitor.stop.load();
+      uint8_t pins[2]{}, wiper{};
+      const auto begin = esp_timer_get_time();
+      // The vendor holds Wire::mutex throughout the raster. These independent,
+      // read-only, addressed transactions use the IDF master's own bus lock.
+      // GPIOA/B are consecutive; never read the PMIC's clear-on-read faults.
+      const bool valid = mcp.cmd_read(0x12, pins, 2, 20) &&
+                         (!(pins[1] & 0x08) || dac.cmd_read(0, &wiper, 1, 20));
+      monitor.observed.sample(begin, esp_timer_get_time(), valid, pins[0], pins[1], wiper);
+      monitor.ready.store(true);
+      if (final) break;
+      vTaskDelay(1); // 10 ms on this board; actual longest gap is verified independently.
+    }
+    monitor.done.store(true);
+    vTaskDelete(nullptr);
+  }
+
+public:
+  FixtureLampObservation observed;
+
+  bool start() {
+    const auto otherCore = xPortGetCoreID() == 0 ? 1 : 0;
+    if (xTaskCreatePinnedToCore(poll, "rr-lamp-sample", 3072, this, 4, nullptr, otherCore) != pdPASS) return false;
+    while (!ready.load()) vTaskDelay(1);
+    return true;
+  }
+
+  void finish() {
+    stop.store(true);
+    while (!done.load()) vTaskDelay(1);
+  }
+
+  void report(const char *step, bool pass, unsigned target, unsigned full, unsigned partial) const {
+    const auto &v = observed;
+    char values[80];
+    snprintf(values, sizeof(values), "%u,%d,%d,%d,%d,%u,%u,%u,%u,%lld,%u,%u,%u,%u",
+             target, v.first, v.last, v.minimum, v.maximum, v.reads, v.powered, v.windows,
+             v.shortest, static_cast<long long>(v.gapUs), v.errors, v.disabled, full, partial);
+    event(step, pass ? "PASS" : "FAIL", values);
+  }
+};
+
+bool qualifyLampWave(const char *step, const FixtureLampMonitor &monitor, unsigned target,
+                     unsigned full, unsigned partial, bool callerOK) {
+  const bool pass = callerOK && monitor.observed.stable(target, full, partial);
+  monitor.report(step, pass, target, full, partial);
+  return pass;
+}
+
 bool captureWait{};
 uint8_t *waitFrame{};
 
@@ -19,15 +77,66 @@ void feedbackTap(int x,int y) {
   deliverContact("feedback-fresh-tap");
 }
 
+bool savedFixtureLight(unsigned target) {
+  int8_t stored=-1, saved=0;
+  return config.get(Config::Ident::FRONT_LIGHT,&stored) && config.get(Config::Ident::FRONT_LIGHT_SAVED,&saved) &&
+         saved==1 && stored==int(target) && backLit.requestedLevel()==target;
+}
+
+void menuLightControl() {
+  constexpr unsigned target=55, low=20;
+  const auto full=screen.completedFullUpdates(), partial=screen.completedPartialUpdates();
+  FixtureLampMonitor monitor;
+  if (!ownsDirectory() || !savedFixtureLight(target) || !monitor.start()) bootFailure("menu-light-control");
+  // Calibrate the observer with an actual change between equal endpoints, at idle.
+  // This temporarily changes only the hardware. The saved fixture value stays at 55.
+  backLit.setLevel(low);
+  vTaskDelay(pdMS_TO_TICKS(100));
+  backLit.setLevel(target);
+  vTaskDelay(pdMS_TO_TICKS(50));
+  monitor.finish();
+  const unsigned newFull=screen.completedFullUpdates()-full, newPartial=screen.completedPartialUpdates()-partial;
+  const bool pass=monitor.observed.sawIdleDip(target,low) && !newFull && !newPartial && savedFixtureLight(target);
+  monitor.report("menu-light-control",pass,target,newFull,newPartial);
+  if (!pass) returnToOwner();
+  // Start the first menu with the selected high level settled after the control.
+  vTaskDelay(pdMS_TO_TICKS(2000));
+}
+
+void menuLightNavigation(const char *modeName, unsigned target) {
+  enum class View { Drawer, Library, Display };
+  struct Visit { const char *name; int x,y; View destination; };
+  constexpr Visit route[]={
+    {"back",48,75,View::Drawer}, {"library",48,75,View::Library},
+    {"drawer",665,976,View::Drawer}, {"display",600,310,View::Display}
+  };
+  for (const auto &visit : route) {
+    char step[36];
+    snprintf(step,sizeof(step),"menu-light-%s-%s",modeName,visit.name);
+    FixtureLampMonitor monitor;
+    const auto full=screen.completedFullUpdates(), partial=screen.completedPartialUpdates();
+    if (!savedFixtureLight(target) || !monitor.start()) bootFailure(step);
+    feedbackTap(visit.x,visit.y); // Real touch worker, event loop and controller transitions.
+    monitor.finish();
+    const auto view=appController.current();
+    bool destination;
+    if (visit.destination==View::Library) destination=view==AppController::Ctrl::DIR && booksDirController.showingShelf();
+    else if (visit.destination==View::Display) destination=view==AppController::Ctrl::SETTINGS &&
+                                             readerSettings.wantsSlider(ReaderShell::x(225),ReaderShell::y(225));
+    else destination=view==AppController::Ctrl::SETTINGS && readerSettings.showingDrawer();
+    const bool valid=destination && screen.lastUpdateSucceeded() && savedFixtureLight(target) && radioOff();
+    if (!qualifyLampWave(step,monitor,target,screen.completedFullUpdates()-full,
+                         screen.completedPartialUpdates()-partial,valid)) returnToOwner();
+  }
+}
+
 void sliderTrial(const char *step,int left,int y,int span,int desired,const char *guardStep=nullptr) {
   auto place=[&](int level) {return ReaderShell::x(left+(level*span+31)/63);};
   const auto sy=ReaderShell::y(y);
   const auto before=backLit.requestedLevel();
   if (before==desired) bootFailure("feedback-slider-baseline");
-  const auto guardBefore=PanelFrontlight::lastGuard.sequence;
   const auto fullBefore=screen.completedFullUpdates(), partialBefore=screen.completedPartialUpdates();
-  if (guardStep && (before<=PanelFrontlight::steadyLevel || desired>PanelFrontlight::steadyLevel ||
-                    !PanelFrontlight::matches(before))) bootFailure(guardStep);
+  if (guardStep && (before<=desired || !PanelFrontlight::matches(before))) bootFailure(guardStep);
   const auto updates=feedbackUpdates();
   if (!eventMgr.injectFixtureContact(1,place(before),sy)) bootFailure(step);
   deliverContact(step);
@@ -41,9 +150,11 @@ void sliderTrial(const char *step,int left,int y,int span,int desired,const char
     if (OriginalTouch::waiting()) deliverContact(step); else vTaskDelay(1);
   }
   if (backLit.requestedLevel()!=desired || feedbackUpdates()!=updates) bootFailure(step);
-  if (guardStep && !PanelFrontlight::matches(desired)) bootFailure(guardStep);
+  FixtureLampMonitor release;
+  if (guardStep && (!PanelFrontlight::matches(desired) || !release.start())) bootFailure(guardStep);
   if (!eventMgr.injectFixtureContact(0,0,0)) bootFailure(step);
   deliverContact(step);
+  if (guardStep) release.finish();
   int8_t stored=-1;
   if (!config.get(Config::Ident::FRONT_LIGHT,&stored) || stored!=desired ||
       backLit.requestedLevel()!=desired || feedbackUpdates()!=updates+1) bootFailure(step);
@@ -52,15 +163,10 @@ void sliderTrial(const char *step,int left,int y,int span,int desired,const char
   char value[40]; snprintf(value,sizeof(value),"%u,%d,24,0,1",unsigned(before),desired);
   event(step,"PASS",value);
   if (guardStep) {
-    const auto &guard=PanelFrontlight::lastGuard;
     const bool mono=screen.getPixelResolution()==Screen::PixelResolution::ONE_BIT;
     const unsigned full=screen.completedFullUpdates()-fullBefore, partial=screen.completedPartialUpdates()-partialBefore;
-    if (!screen.lastUpdateSucceeded() || guard.sequence!=guardBefore+1 || guard.level!=PanelFrontlight::refreshLevel ||
-        guard.heldMs<PanelFrontlight::settleMs || full!=unsigned(!mono) || partial!=unsigned(mono) ||
-        !PanelFrontlight::matches(desired)) bootFailure(guardStep);
-    snprintf(value,sizeof(value),"%u,%d,%u,%lu,%u,%u,1",unsigned(before),desired,unsigned(guard.level),
-             static_cast<unsigned long>(guard.heldMs),full,partial);
-    event(guardStep,"PASS",value);
+    const bool frame = screen.lastUpdateSucceeded() && full==unsigned(!mono) && partial==unsigned(mono);
+    if (!qualifyLampWave(guardStep,release,desired,full,partial,frame)) returnToOwner();
   }
 }
 
@@ -124,10 +230,13 @@ void qualifyFeedback() {
   if (screen.getPixelResolution()!=Screen::PixelResolution::THREE_BITS || !readerSettings.wantsSlider(225,225))
     bootFailure("feedback-grayscale");
   sliderTrial("slider-display",28,225,701,55);
+  menuLightControl();
+  menuLightNavigation("gray",55);
   sliderTrial("slider-gray-drop",28,225,701,32,"guard-gray-drop");
   sliderTrial("slider-peak",28,225,701,63);
   busyTrial("mono-input",ReaderBusy::Action::Display,176,638);
   if (screen.getPixelResolution()!=Screen::PixelResolution::ONE_BIT) bootFailure("feedback-mono");
+  menuLightNavigation("mono",63);
   feedbackTap(48,75);
   if (!readerSettings.showingDrawer() || backLit.requestedLevel()!=63) bootFailure("feedback-display-back");
   feedbackTap(48,75);

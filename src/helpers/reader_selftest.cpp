@@ -1402,10 +1402,13 @@ static void ownerPanelProbe() {
       const auto before = verifyLamp(step, "lamp-before", level);
       snprintf(value, sizeof(value), "%u,%u,%u,%d,%d", level, mono ? 1u : 3u, gapMs, before.enabled, before.dac);
       event(step, "READY", value);
+      FixtureLampMonitor monitor;
+      if (!monitor.start()) fail(step, "lamp-monitor");
       const auto start = esp_timer_get_time();
       if (!warm) screen.forceFullUpdate();
       screen.update(warm);
       idleSince = esp_timer_get_time();
+      monitor.finish();
       const auto after = verifyLamp(step, "lamp-after", level);
       const unsigned elapsedMs = static_cast<unsigned>((idleSince - start) / 1000);
       const unsigned completedFull = screen.completedFullUpdates() - full;
@@ -1414,6 +1417,10 @@ static void ownerPanelProbe() {
       if (completedFull != unsigned(!expectPartial) || completedPartial != unsigned(expectPartial) ||
           !elapsedMs || e_ink.get_panel_state() != EInk::PanelState::OFF || backLit.requestedLevel() != level)
         fail(step, "wave-incomplete");
+      char lampStep[36];
+      snprintf(lampStep, sizeof(lampStep), "owner-light-%s-%s", setting, warm ? "warm" : "cold");
+      if (!qualifyLampWave(lampStep, monitor, level, completedFull, completedPartial, screen.lastUpdateSucceeded()))
+        fail(step, "lamp-during-refresh");
       snprintf(value, sizeof(value), "%u,%u,%u,%d,%d", completedFull, completedPartial, elapsedMs, after.enabled, after.dac);
       event(step, "PASS", value);
     }

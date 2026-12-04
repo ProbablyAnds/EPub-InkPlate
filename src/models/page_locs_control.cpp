@@ -54,11 +54,6 @@ namespace {
  */
 auto PageLocsControl::setup(const HimemString &epubFilename, const EPub *source) -> bool {
 
-  if (!retrieverTask.setup(epubFilename, source)) {
-    LOG_E("Unable to setup retriever task");
-    return false;
-  }
-
   #if EPUB_LINUX_BUILD
     mq_unlink("/control_mgr");
     mq_unlink("/control_r2c");
@@ -75,7 +70,6 @@ auto PageLocsControl::setup(const HimemString &epubFilename, const EPub *source)
       return false;
     }
 
-    controlThread = std::thread(&PageLocsControl::task, this);
   #else
 
     if (managerQueue == nullptr) {
@@ -98,17 +92,32 @@ auto PageLocsControl::setup(const HimemString &epubFilename, const EPub *source)
       return false;
     }
 
+  #endif
+
+  if (!retrieverTask.setup(epubFilename, source)) {
+    LOG_E("Unable to setup retriever task");
+    return false;
+  }
+  #if EPUB_LINUX_BUILD
+    try {
+      controlThread = std::thread(&PageLocsControl::task, this);
+    } catch (const std::system_error &) {
+      stopRetriever();
+      return false;
+    }
+  #else
+    workerExited.store(false);
     if (pdPASS != xTaskCreatePinnedToCore([](void *param) {
-    auto *self = static_cast<PageLocsControl *>(param);
-    self->task();
-    vTaskDelete(nullptr);
-  }, "controlTask", 10 * 1024, this, (configMAX_PRIORITIES - 2) | portPRIVILEGE_BIT, nullptr, 1)) {
+          auto *self = static_cast<PageLocsControl *>(param);
+          self->task();
+          self->workerExited.store(true, std::memory_order_release); // Last access to this instance.
+          vTaskDelete(nullptr);
+        }, "controlTask", 10 * 1024, this, (configMAX_PRIORITIES - 2) | portPRIVILEGE_BIT, nullptr, 1)) {
+      workerExited.store(true);
+      stopRetriever();
       LOG_E("Unable to create control task");
       return false;
     }
-
-    controlTaskHandle = xTaskGetHandle("controlTask");
-
   #endif
 
   return true;
@@ -123,11 +132,14 @@ auto PageLocsControl::waitForExit() -> void {
       controlThread.join();
     }
   #else
-    // Signal the control task to stop and wait for it to exit before returning.
-    while (eTaskGetState(controlTaskHandle) != eDeleted) {
-      vTaskDelay(pdMS_TO_TICKS(10));
-    }
+    while (!workerExited.load(std::memory_order_acquire)) vTaskDelay(1);
   #endif
+}
+
+void PageLocsControl::stopRetriever() {
+  retrieverTask.requestStop();
+  sendToRetrieverChecked({ .req = PageLocsRetriever::Req::STOP }, "stopRetriever", true);
+  retrieverTask.waitForExit();
 }
 
 auto PageLocsControl::sendPendingAsapReplies(int16_t itemref, const char *ctx,
@@ -226,7 +238,10 @@ auto PageLocsControl::task() -> void {
         hasMessage = true;
       }
     #else
-      if (receiveFromManager(controlQueueData, 0) == pdTRUE) {
+      if (stopRequested.load()) {
+        controlQueueData.req = Req::STOP;
+        hasMessage = true;
+      } else if (receiveFromManager(controlQueueData, 0) == pdTRUE) {
         hasMessage = true;
       } else if (receiveFromRetriever(controlQueueData, 0) == pdTRUE) {
         hasMessage = true;
@@ -237,7 +252,7 @@ auto PageLocsControl::task() -> void {
       #if EPUB_LINUX_BUILD
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       #else
-        vTaskDelay(pdMS_TO_TICKS(1));
+        vTaskDelay(1);
       #endif
       continue;
     }
@@ -248,14 +263,10 @@ auto PageLocsControl::task() -> void {
 
     case Req::STOP:
       runningDown = true;
-      retrieverTask.requestStop();
-      SHOW_IT("STOP ->");
-      sendToRetrieverChecked({ .req = PageLocsRetriever::Req::STOP }, "task/STOP->retriever", true);
-
-      retrieverTask.waitForExit();
-
-      // SHOW_IT("Sending STOPPED to Mgr");
-      sendToMgrChecked({ .req = PageLocs::Req::STOPPED }, "task/STOPPED->mgr", true);
+      stopRetriever();
+      #if EPUB_LINUX_BUILD
+        sendToMgrChecked({ .req = PageLocs::Req::STOPPED }, "task/STOPPED->mgr", true);
+      #endif
       return;
 
     case Req::START_DOCUMENT:

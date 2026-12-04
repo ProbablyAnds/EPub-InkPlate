@@ -1,8 +1,12 @@
 #if INKPLATE_6PLUS && EPUB_INKPLATE_BUILD
 #include "controllers/catalog_transport.hpp"
 #include "controllers/clock.hpp"
+#include "controllers/native_catalog_target.hpp"
+#include "controllers/native_catalog_tls.hpp"
+#include "controllers/native_tunnel.hpp"
 #include "controllers/wifi.hpp"
 #include "screen.hpp"
+#include "himem.hpp"
 #include "models/books_dir.hpp"
 #include "models/card_writer.hpp"
 #include "models/card_storage.hpp"
@@ -34,7 +38,18 @@ using HttpClient =
     std::unique_ptr<std::remove_pointer_t<esp_http_client_handle_t>, decltype(&esp_http_client_cleanup)>;
 struct Diagnostic {
   int sdk = 0, tls = 0, flags = 0, socket = 0, http = 0;
+  const char *kind = nullptr;
 } last;
+#if RR_HAS_MICROLINK
+void captureNativeFailure(const Catalog::NativeHttps &overlay, int sdk) {
+  last.kind = overlay.failureKind();
+  last.sdk = sdk;
+  const int tls = overlay.tlsError();
+  last.tls = tls < 0 ? -tls : tls;
+  last.flags = overlay.certificateFlags();
+  last.socket = NativeTunnel::snapshot().socketError;
+}
+#endif
 #ifdef CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
 // The IDF 5.5.4 bundle verifier returns CERT_VERIFY_FAILED on an unknown
 // issuer. mbedTLS promotes a callback's error to X509_FATAL_ERROR and
@@ -89,7 +104,11 @@ esp_err_t header(esp_http_client_event_t *event) {
   return ESP_OK;
 }
 const char *openGet(esp_http_client_config_t &cfg, HttpClient &client, int64_t deadline,
-                    const Opds::Cancel &cancel, unsigned &additional, const std::string &host) {
+                    const Opds::Cancel &cancel, unsigned &additional, const std::string &host
+#if RR_HAS_MICROLINK
+                    , const Catalog::NativeHttps *overlay
+#endif
+                    ) {
   unsigned *retryReason = nullptr;
   for (;;) {
     if (cancel())
@@ -100,7 +119,12 @@ const char *openGet(esp_http_client_config_t &cfg, HttpClient &client, int64_t d
         ++retries.exhausted;
       return "Catalog transfer timed out.";
     }
-    cfg.timeout_ms = std::min<int64_t>(12000, remainingMs);
+    int connectMs = 12000;
+#if RR_HAS_MICROLINK
+    if (overlay)
+      connectMs = 30000;
+#endif
+    cfg.timeout_ms = std::min<int64_t>(connectMs, remainingMs);
     if (retryReason) {
       ++additional;
       ++retries.attempted;
@@ -108,13 +132,32 @@ const char *openGet(esp_http_client_config_t &cfg, HttpClient &client, int64_t d
     }
     last = {};
     client.reset(esp_http_client_init(&cfg));
-    if (!client)
+    if (!client) {
+      last.kind = "http_init";
       return "Cannot initialize HTTPS.";
-    if (esp_http_client_set_header(client.get(), "Host", host.c_str()) != ESP_OK)
+    }
+    auto headerError = esp_http_client_set_header(client.get(), "Host", host.c_str());
+    if (headerError != ESP_OK) {
+      last.sdk = headerError;
+      last.kind = "http_host";
       return "Cannot set catalog hostname.";
+    }
+#if RR_HAS_MICROLINK
+    if (overlay && ReaderPaths::fixtureProfile)
+      ReaderSelfTest::nativeResourceSample("http-ready");
+#endif
     auto error = esp_http_client_open(client.get(), 0);
     if (error == ESP_OK)
       return nullptr;
+#if RR_HAS_MICROLINK
+    if (overlay) {
+      captureNativeFailure(*overlay, error);
+      if (!last.kind)
+        last.kind = "http_open";
+      return cancel() ? "Download cancelled." :
+             overlay->failure() ? overlay->failure() : "Cannot reach the catalog over the private connection.";
+    }
+#endif
     last.socket = esp_http_client_get_errno(client.get());
     last.sdk = esp_http_client_get_and_clear_last_tls_error(client.get(), &last.tls, &last.flags);
     if (!last.sdk)
@@ -156,6 +199,8 @@ const char *openGet(esp_http_client_config_t &cfg, HttpClient &client, int64_t d
 } // namespace
 namespace Catalog {
 void phase(Phase step, int32_t total) {
+  if (step == Phase::Joining)
+    last = {};
   expected = total;
   stage = step;
 }
@@ -167,7 +212,23 @@ RetryCounts retryCounts() { return retries; }
 bool rejectedUntrustedIssuer() { return (last.flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) != 0; }
 const char *diagnostic(const char *step, const char *reason) {
   const char *kind = "response";
-  if (strstr(reason, "Wi-Fi"))
+#if RR_HAS_MICROLINK
+  const char *tunnelKind = NativeTunnel::diagnosticKind(reason);
+#endif
+  if (strstr(reason, "cancel"))
+    kind = "cancel";
+#if RR_HAS_MICROLINK
+  else if (tunnelKind)
+    kind = tunnelKind;
+#endif
+  else if (last.kind)
+    kind = last.kind;
+  else if (strstr(reason, "sign-in required"))
+    kind = "auth";
+  else if (strstr(reason, "enroll") || strstr(reason, "approval") || strstr(reason, "identity") ||
+           strstr(reason, "login") || strstr(reason, "authorization"))
+    kind = "enrollment";
+  else if (strstr(reason, "Wi-Fi"))
     kind = wifi.lastJoinStage();
   else if (strstr(reason, "memory"))
     kind = "heap";
@@ -179,7 +240,7 @@ const char *diagnostic(const char *step, const char *reason) {
     kind = "epub";
   else if (strstr(reason, "Certificate"))
     kind = "certificate";
-  else if (strstr(reason, "reach"))
+  else if (strstr(reason, "reach") || strstr(reason, "catalog peer") || strstr(reason, "tunnel"))
     kind = "connect";
   else if (strstr(reason, "clock"))
     kind = "clock";
@@ -233,7 +294,8 @@ void recoverPendingImports() {
     booksDir.refresh(nullptr, ignored);
   }
 }
-Opds::Transfer transport(const char *ca, Opds::Cancel cancel, Progress progress, const std::string &gateway) {
+Opds::Transfer transport(const char *ca, Opds::Cancel cancel, Progress progress, const std::string &gateway,
+                         const Profile *native) {
   return [=](const std::string &requested, size_t limit, bool book, const Opds::Sink &sink,
              std::string &final) -> const char * {
     last = {};
@@ -254,16 +316,14 @@ Opds::Transfer transport(const char *ca, Opds::Cancel cancel, Progress progress,
       if (!plausible(time(nullptr)))
         return "Set the reader clock before connecting.";
     }
-    int64_t deadline = esp_timer_get_time() + (book ? 180LL : 35LL) * 1000000;
+    const int64_t transferSeconds = book ? 180 : (native ? 55 : 35);
+    int64_t deadline = esp_timer_get_time() + transferSeconds * 1000000;
     unsigned additional = 0;
     std::vector<std::string> visited;
-    std::unique_ptr<char[]> buffer(new (std::nothrow) char[8192]);
-    if (!buffer)
-      return "Insufficient memory for transfer.";
     for (unsigned hop = 0; hop <= 3; ++hop) {
       if (cancel())
         return "Download cancelled.";
-      if (ReaderPaths::fixtureProfile && !wifi.fixtureDestination(url))
+      if (!native && ReaderPaths::fixtureProfile && !wifi.fixtureDestination(url))
         return "Fixture requires a directly attached LAN address.";
       if (std::find(visited.begin(), visited.end(), url) != visited.end())
         return "Catalog redirect loop.";
@@ -273,10 +333,30 @@ Opds::Transfer transport(const char *ca, Opds::Cancel cancel, Progress progress,
       phase(Phase::Resolving);
       std::string pinned, host, tlsName;
       bool routed = false;
-      if (auto err = wifi.pinCatalog(url, gateway, pinned, host, tlsName, routed))
+#if RR_HAS_MICROLINK
+      HimemUniquePtr<NativeHttps> overlay;
+#endif
+      if (native) {
+#if RR_HAS_MICROLINK
+        if (!native->native || !gateway.empty() || !overlayPeer(native->peer) ||
+            !NativeTunnel::matchesPeer(native->peer.c_str()) || (tlsName = nativeHostname(native->url, url)).empty())
+          return "Private catalog destination does not match the profile.";
+        host = tlsName;
+        // The custom transport receives this hostname, verifies it again, and
+        // opens only the current MicroLink peer's TCP stream. No DNS or LAN dial.
+        pinned = url;
+        overlay = makeUniqueHimem<NativeHttps>(tlsName, ca, cancel, deadline,
+            ReaderPaths::fixtureProfile ? ReaderSelfTest::nativeResourceSample : nullptr);
+        if (!overlay || !(cfg.transport = overlay->transport()))
+          return "Insufficient memory for private catalog TLS.";
+#else
+        return "Native Tailscale is unavailable on this image.";
+#endif
+      } else if (auto err = wifi.pinCatalog(url, gateway, pinned, host, tlsName, routed)) {
         return err;
+      }
       viaGateway = routed;
-      nameResolved = tlsName.find_first_not_of("0123456789.") != tlsName.npos;
+      nameResolved = !native && tlsName.find_first_not_of("0123456789.") != tlsName.npos;
       // The socket connects to the private IP just checked. SNI and certificate
       // verification use the original hostname, independently of the HTTP Host.
       cfg.url = pinned.c_str();
@@ -294,8 +374,16 @@ Opds::Transfer transport(const char *ca, Opds::Cancel cancel, Progress progress,
       phase(Phase::TLS);
       if (ReaderPaths::fixtureProfile)
         ReaderSelfTest::catalogStage("tls-start");
-      if (auto error = openGet(cfg, client, deadline, cancel, additional, host))
+      if (auto error = openGet(cfg, client, deadline, cancel, additional, host
+#if RR_HAS_MICROLINK
+                               , overlay.get()
+#endif
+                               ))
         return error;
+#if RR_HAS_MICROLINK
+      if (native && ReaderPaths::fixtureProfile)
+        ReaderSelfTest::nativeResourceSample("tls");
+#endif
       auto *raw = client.get();
       if (cancel())
         return "Download cancelled.";
@@ -313,7 +401,12 @@ Opds::Transfer transport(const char *ca, Opds::Cancel cancel, Progress progress,
       last.http = status;
       if (declared < 0) {
         last.sdk = (int)declared;
-        last.socket = esp_http_client_get_errno(raw);
+#if RR_HAS_MICROLINK
+        if (overlay)
+          captureNativeFailure(*overlay, static_cast<int>(declared));
+        else
+#endif
+          last.socket = esp_http_client_get_errno(raw);
         return "Cannot read catalog response.";
       }
       if (status >= 300 && status < 400) {
@@ -343,22 +436,47 @@ Opds::Transfer transport(const char *ca, Opds::Cancel cancel, Progress progress,
             declared > 0 && declared <= static_cast<int64_t>(limit) ? static_cast<int32_t>(declared) : -1);
       if (declared > static_cast<int64_t>(limit))
         return "Transfer exceeds available space or size limit.";
+      // Allocate only after verification and a usable response. The ESP32
+      // needs internal memory for the radio while the response is streamed.
+      constexpr size_t chunkBytes = 8192;
+      auto buffer = makeUniqueHimem<char[]>(chunkBytes);
+      if (!buffer)
+        return "Insufficient memory for transfer.";
       size_t total = 0;
       for (;;) {
         if (cancel())
           return "Download cancelled.";
         if (!readTimeout())
           return "Catalog transfer timed out.";
-        int n = esp_http_client_read(raw, buffer.get(), 8192);
+        int requestedBytes = chunkBytes;
+#if RR_HAS_MICROLINK
+        if (native && book && ReaderPaths::fixtureProfile)
+          requestedBytes = std::min<size_t>(chunkBytes, ReaderSelfTest::nativeFixtureReadSize(total, requestedBytes));
+#endif
+        int n = requestedBytes ? esp_http_client_read(raw, buffer.get(), requestedBytes) : 0;
         if (n < 0) {
+          if (cancel())
+            return "Download cancelled.";
           last.sdk = n;
-          last.socket = esp_http_client_get_errno(raw);
+#if RR_HAS_MICROLINK
+          if (overlay)
+            captureNativeFailure(*overlay, n);
+          else
+#endif
+            last.socket = esp_http_client_get_errno(raw);
           return "Network transfer interrupted.";
         }
         if (n == 0)
           break;
         if (static_cast<size_t>(n) > limit - total)
           return "Transfer exceeds available space or size limit.";
+#if RR_HAS_MICROLINK
+        if (native && book && total == 0 && ReaderPaths::fixtureProfile) {
+          ReaderSelfTest::nativeFixtureBody(cancel);
+          if (cancel())
+            return "Download cancelled.";
+        }
+#endif
         if (auto error = sink(buffer.get(), n))
           return error;
         total += n;

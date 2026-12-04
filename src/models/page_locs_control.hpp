@@ -64,7 +64,7 @@ public:
     wireData.correlationId = data.correlationId;
     return mq_send(managerQueue, (const char *)&wireData, sizeof(wireData), 1);
 #else
-    return xQueueSendToBack(managerQueue, &data, timeout);
+    return xQueueSendToBack(managerQueue, &data, timeout) == pdPASS ? 0 : -1;
 #endif
   }
 
@@ -81,12 +81,15 @@ public:
     wireData.correlationId = data.correlationId;
     return mq_send(retrieverQueue, (const char *)&wireData, sizeof(wireData), 1);
 #else
-    return xQueueSendToBack(retrieverQueue, &data, timeout);
+    return xQueueSendToBack(retrieverQueue, &data, timeout) == pdPASS ? 0 : -1;
 #endif
   }
 
   auto setup(const HimemString &epubFilename, const EPub *source = nullptr) -> bool;
   auto waitForExit() -> void;
+#if EPUB_INKPLATE_BUILD
+  void requestStop() { stopRequested.store(true); }
+#endif
 
   [[nodiscard]] inline auto percentDone() -> int {
     int16_t percent = (itemsDoneCount * 100) / itemrefCount;
@@ -180,10 +183,12 @@ private:
       -> void;
 
 #if EPUB_INKPLATE_BUILD
-  TaskHandle_t controlTaskHandle{nullptr};
+  std::atomic<bool> stopRequested{false};
+  std::atomic<bool> workerExited{true};
 #else
   std::thread controlThread;
 #endif
 
   auto task() -> void;
+  void stopRetriever();
 };

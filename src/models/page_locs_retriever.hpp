@@ -44,7 +44,7 @@ public:
     wireData.correlationId = data.correlationId;
     return mq_send(retrieverQueue, (const char *)&wireData, sizeof(wireData), 1);
 #else
-    return xQueueSendToBack(retrieverQueue, &data, timeout);
+    return xQueueSendToBack(retrieverQueue, &data, timeout) == pdPASS ? 0 : -1;
 #endif
   }
 
@@ -66,8 +66,8 @@ public:
    * Called before queueing STOP so long items do not have to run to completion.
    */
   inline auto requestStop() {
-    stopRequested.store(true, std::memory_order_relaxed);
-    abortCurrentItem.store(true, std::memory_order_relaxed);
+    stopRequested.store(true);
+    abortCurrentItem.store(true);
   }
 
 private:
@@ -94,7 +94,7 @@ private:
   }
 
 #if EPUB_INKPLATE_BUILD
-  TaskHandle_t retrieverTaskHandle{nullptr};
+  std::atomic<bool> workerExited{true};
 #else
   std::thread retrieverThread;
 #endif

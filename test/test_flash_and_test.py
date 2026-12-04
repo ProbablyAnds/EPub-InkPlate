@@ -274,7 +274,8 @@ class PostFlashProtocol(unittest.TestCase):
                 self.assertEqual(error.exception.step,step)
 
     def exercise(self, inject=None, network=True, upload_error=None, extended=True, reconnects=False, serial=None, idle_timers=False,
-                 publisher_font=False, idle_sample=False, offline_only=False, network_only=False, interaction_checks=False):
+                 publisher_font=False, idle_sample=False, offline_only=False, network_only=False, interaction_checks=False,
+                 resume_diagnostic=False):
         self.report = {"events": [], "offline": "NOT RUN", "network": "NOT RUN"}
         with tempfile.TemporaryDirectory() as temp:
             profile = Path(temp) / "public.json"
@@ -282,7 +283,7 @@ class PostFlashProtocol(unittest.TestCase):
             args = SimpleNamespace(inject=inject, lan_bind=None, lan_profile=profile if network else None,
                                    station_profile=None, extended=extended, reconnects=reconnects, cleanup_run=None, idle_timers=idle_timers,
                                    publisher_font=publisher_font, idle_sample=idle_sample, offline_only=offline_only,
-                                   network_only=network_only, interaction_checks=interaction_checks)
+                                   network_only=network_only, interaction_checks=interaction_checks, resume_diagnostic=resume_diagnostic)
             link = runner.Link(serial or SimulatedSerial(), RUN, self.report, mac="02:00:00:00:00:01")
             link.frames = SimpleNamespace(saved=runner.TOUCH_FRAMES, feed=lambda raw: False)
             with patch.object(runner.time, "sleep"), patch.object(runner, "upload", side_effect=upload_error, return_value={"state":"added","sha256":ELF}):
@@ -404,6 +405,38 @@ class PostFlashProtocol(unittest.TestCase):
                          address=32, register=18, esp_err_t=263, timeout_ms=40,
                          transfer_us=29991, coverage_us=43518)])
 
+    def test_sd_failure_records_the_driver_stage_and_code_without_serial_text(self):
+        link = runner.Link(SimulatedSerial(), RUN, {"events": []})
+        link.stage = "owner"
+        for line in (b"sdmmc_io: sdmmc_io_reset: unexpected return: 0x104 private-suffix",
+                     b"vfs_fat_sdmmc: sdmmc_card_init failed (0x104). private-suffix",
+                     b"SDCard: Failed to setup the SD card (ESP_ERR_INVALID_SIZE). private-suffix"):
+            link.diagnostic(line)
+        self.assertEqual(link.report["diagnostics"], [
+            {"boot": "owner", "sd_io_reset_code": 260},
+            {"boot": "owner", "sd_init_stage": "sdmmc_card_init failed", "sd_init_code": 260},
+            {"boot": "owner", "sd_mount": "ESP_ERR_INVALID_SIZE"},
+        ])
+
+    def test_mapped_tunnel_reports_panel_refreshes_inside_the_station_window(self):
+        serial = SimulatedSerial()
+        link = runner.Link(serial, RUN, {"events": []})
+        link.stage = "native"
+        link.native_cycle = 3
+        serial.lines.append(b"RRTRACE app 95,7,1,-1\n")
+        serial.offer("native-station METRIC 45000,40000,32000,900000,800000,600000,5000,100")
+        serial.lines.append(b"RRTRACE app 103,7,1,8\n")
+        serial.lines.append(b"RRTRACE app 110,7,1,-1\n")
+        serial.lines.append(b"RRTRACE app 121,7,1,11\n")
+        serial.offer("native-map METRIC 18000,13000,10000,700000,650000,600000,4500,130")
+        serial.lines.append(b"RRTRACE app 140,7,1,-1\n")
+        serial.offer("native-underlay PASS err-rte")
+        self.assertEqual(link.wait("native-underlay"), "err-rte")
+        self.assertEqual(link.report["native_handshake_display"], [
+            {"cycle": 3, "station_ms": 100, "map_ms": 130, "refresh_starts": 1,
+             "panel_active_at_station": True, "panel_active_at_map": False},
+        ])
+
     def test_sampler_diagnostics_only_allow_failed_fixture_registers_and_numeric_timings(self):
         link = runner.Link(SimulatedSerial(), RUN, {"events": []})
         valid = b"RRTRACE lamp-read 46,0,259,20,87,38140"
@@ -430,6 +463,208 @@ class PostFlashProtocol(unittest.TestCase):
                 with patch.object(runner.time, "sleep"):
                     link.boot("storage", ELF)
                 self.assertTrue(any(e["boot"] == stage and e["step"] == "reset-ready" for e in link.trace))
+
+    def test_failed_sd_pad_park_preserves_failure_without_pulsing_en_then_claims_fallback_owner(self):
+        serial = SimulatedSerial()
+        link = runner.Link(serial, RUN, {"events": []})
+        link.stage = "cleanup"
+        serial.offer("cleanup PASS -", "reset-ready FAIL sd-pad-isolation")
+        link.wait("cleanup")
+        with patch.object(link, "pulse_reset", side_effect=AssertionError("unverified pad park")):
+            with self.assertRaises(runner.Failure) as error:
+                link.boot("owner", ELF)
+            self.assertEqual(error.exception.step, "reset-ready")
+            self.assertTrue(link.pending_reboot)
+            self.assertEqual(link.trace[-1], {"boot": "cleanup", "step": "reset-ready",
+                                            "status": "FAIL", "value": "sd-pad-isolation"})
+            serial.lines.append(b"RR1 WAIT\n")
+            link.boot("owner", ELF)
+            link.ready()
+            self.assertEqual(link.wait("owner-context"), "9ebc7b12")
+            link.wait("dispatcher")
+        self.assertFalse(link.hardware_reset_sent)
+
+    def test_cleanup_can_claim_a_fresh_spontaneous_native_boot_without_masking_the_failure(self):
+        serial = SimulatedSerial()
+        link = runner.Link(serial, RUN, {"events": []})
+        link.stage, link.matched_elf = "native", ELF
+        serial.lines.extend([b"RR-RESET 1\n", b"RR1 WAIT\n"])
+        with self.assertRaises(runner.Failure) as failure:
+            link.wait("native-fault")
+        self.assertEqual((failure.exception.step, failure.exception.reason),
+                         ("native-fault", "reader restarted before the requested assertion"))
+        with (patch.object(link, "pulse_reset", side_effect=AssertionError("double reset")),
+              patch.object(serial, "write", wraps=serial.write) as writes, patch.object(runner.time, "sleep") as delay):
+            runner.cleanup_fixture(link, ELF)
+        self.assertEqual(writes.call_args_list, [call(f"RR1 {RUN} cleanup\n".encode()), call(f"MATCH {RUN} {ELF}\n".encode())])
+        delay.assert_called_once_with(4)
+        self.assertEqual(link.report["cleanup"], "PASS")
+        self.assertTrue(link.report["cleanup_recovery"]["reused_boot"])
+        self.assertEqual(link.report["diagnostics"][-1], {"boot": "native", "esp_reset_reason": 1})
+
+    def test_live_cleanup_never_matches_an_unverified_image_or_a_foreign_run(self):
+        link = runner.Link(SimulatedSerial(), RUN, {"events": []})
+        link.stage = "native"
+        link.unexpected_wait = ("native", RUN, "7" * 64, runner.time.monotonic())
+        with (patch.object(link, "pulse_reset", side_effect=AssertionError("double reset")),
+              patch.object(link.s, "write", wraps=link.s.write) as writes, self.assertRaises(runner.Failure) as failure):
+            link.boot("cleanup", "7" * 64)
+        self.assertEqual(failure.exception.step, "identity")
+        self.assertFalse(any(c.args[0].startswith(b"MATCH") for c in writes.call_args_list))
+
+        link = runner.Link(SimulatedSerial(), RUN, {"events": []})
+        link.stage = "native"
+        link.unexpected_wait = ("native", "f" * 24, ELF, runner.time.monotonic())
+        with patch.object(link, "pulse_reset", wraps=link.pulse_reset) as reset, patch.object(runner.time, "sleep"):
+            runner.cleanup_fixture(link, ELF)
+        reset.assert_called_once_with()
+        self.assertNotIn("cleanup_recovery", link.report)
+
+    def test_native_stage_metrics_separate_worker_from_tunnel_stack_and_preserve_verified_tls_rejection(self):
+        serial = SimulatedSerial()
+        link = runner.Link(serial, RUN, {"events": []})
+        link.stage = "nativeauto"
+        def metric(stage, ms):
+            serial.offer(f"{stage} METRIC 10000,9000,8000,400000,390000,380000,20736,{ms}")
+        metric("native-station", 100)
+        metric("native-map", 6200)
+        serial.offer("native-map-stack OBSERVED 3456", "native-map-node OBSERVED 0123456789abcdef")
+        metric("native-http-ready", 6300)
+        metric("native-tcp-ready", 7900)
+        metric("native-tls-start", 8100)
+        metric("native-tls-rejected", 9400)
+        serial.offer("native-path OBSERVED 2,1,4,6e", "native-operation FAIL native.relay_tls.h2")
+        with self.assertRaises(runner.Failure) as stopped:
+            link.wait("native-underlay")
+        self.assertEqual(stopped.exception.reason, "native.relay_tls.h2")
+        data = link.report["resources"]
+        self.assertEqual((data[1]["stack_low_water"], data[1]["tunnel_worker_stack_low_water_bytes"],
+                          data[1]["ms_since_station"], data[1]["node_fingerprint"]),
+                         (20736, 3456, 6100, "0123456789abcdef"))
+        self.assertEqual(data[-1]["ms_since_map"], 3200)
+        self.assertEqual(link.report["native_path_diagnostics"][-1],
+                         dict(boot="nativeauto", native_cycle=0, handshake_tx=2, handshake_rx=1, relay_stage="ready", socket_errno=110))
+        self.assertNotIn("bad_certificate", link.report)
+
+    def test_stale_native_wait_requires_a_live_ordinary_dispatcher_before_cleanup_reset(self):
+        link = runner.Link(SimulatedSerial(), RUN, {"events": []})
+        link.stage = "native"
+        link.unexpected_wait = ("native", RUN, ELF, runner.time.monotonic() - 1)
+        link.s.lines.extend([b"RRTRACE app 5,7,1,102\n", b"RRTRACE app 6002,10,1,0\n"])
+        pulse = link.pulse_reset
+        def reset():
+            self.assertTrue(link.recovery_saw_loop)
+            pulse()
+        with patch.object(link, "pulse_reset", side_effect=reset), patch.object(runner.time, "sleep"):
+            runner.cleanup_fixture(link, ELF)
+        self.assertFalse(link.report["cleanup_recovery"]["reused_boot"])
+        self.assertNotIn("dispatcher_ready", link.report)
+
+    def owner_reference_link(self):
+        from owner_reference import OwnerReference
+        baseline_nonce = "a" * 24
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "preflash.json"
+            path.write_text(json.dumps({"run": baseline_nonce, "build": "accepted", "status": "PASS",
+                                        "flash_verified": True, "owner_restored": True,
+                                        "events": [{"boot": "owner", "step": "owner-context", "status": "PASS",
+                                                    "value": "9ebc7b12"}]}))
+            reference = OwnerReference(path, runner.require)
+
+        class NonceSerial(SimulatedSerial):
+            def __init__(self):
+                super().__init__()
+                self.nonce, self.last_read, self.owner_context = RUN, b"", "9ebc7b12"
+                self.reset_after, self.boots = [], []
+
+            def offer(self, *events):
+                self.lines.extend(f"RR1 {self.nonce} {event}\n".encode() for event in events)
+
+            def reset_input_buffer(self):
+                self.reset_after.append(self.last_read)
+                super().reset_input_buffer()
+
+            def read_until(self, *args):
+                self.last_read = super().read_until(*args)
+                return self.last_read
+
+            def write(self, raw):
+                fields = raw.decode().split()
+                if fields[0] == "RR1":
+                    self.nonce = fields[1]
+                    self.boots.append((fields[2], self.nonce))
+                if fields[0] == "MATCH" and self.mode in ("owner", "nativeapply"):
+                    assert fields[1] == self.nonce
+                    self.lines.clear()
+                    self.offer("card-fonts PASS -", "ready-resources METRIC 180000,150000,62000,3150000,2900000,3000000,19000,5000",
+                               "app-ready PASS -", "owner-context PASS " + self.owner_context)
+                    if self.mode == "nativeapply":
+                        self.offer("native-activate READY -", "native-activate PASS -")
+                    self.lines.append(b"RRTRACE app 6320,10,1,0\n")
+                    return len(raw)
+                return super().write(raw)
+
+        report = {"events": [], "owner_restored": True, "native_qualification": {"node": "1" * 16}}
+        return runner.Link(NonceSerial(), RUN, report, mac="02:00:00:00:00:01", owner_reference=reference)
+
+    def test_reference_uses_previous_nonce_to_park_before_switching_and_finishes_without_reset(self):
+        link = self.owner_reference_link()
+        ref = link.owner_reference
+        with patch.object(runner.time, "sleep"):
+            link.boot("owner", ELF)
+            link.ready()
+            link.wait("owner-context")
+            link.wait("dispatcher")
+            link.boot("cleanup", ELF)
+            link.wait("cleanup")
+            link.s.lines.appendleft(f"RR1 {ref.nonce} reset-ready READY -\n".encode())
+            link.boot("demo", ELF)
+            self.assertEqual(link.s.reset_after[-1], f"RR1 {RUN} reset-ready READY -\n".encode())
+            link.ready()
+            link.wait("owner-context")
+            link.wait("demo-params", status="READY")
+            link.wait("demo")
+            with self.assertRaises(runner.Failure):
+                ref.finish(link, runner.require)
+            link.wait("dispatcher")
+            ref.finish(link, runner.require)
+        self.assertEqual(link.s.boots, [("owner", ref.nonce), ("cleanup", RUN), ("demo", ref.nonce)])
+        self.assertEqual(len(link.s.reset_after), 3)
+        self.assertEqual(ref.result["status"], "PASS")
+        self.assertEqual([boot["observed_context"] for boot in ref.result["boots"]], ["9ebc7b12"] * 2)
+        for fixture in ("start", "extstart", "ownerpanel", "legacy", "native", "nativeprep", "nativesleep", "nativeres", "cleanup"):
+            self.assertEqual(ref.begin(fixture, RUN), RUN)
+
+    def test_reference_uses_new_ordinary_owner_evidence_after_native_activation(self):
+        from native_activation import activate
+        for final_context in ("9ebc7b12", "01234567"):
+            with self.subTest(final_context=final_context), tempfile.TemporaryDirectory() as temp:
+                link = self.owner_reference_link()
+                ref = link.owner_reference
+                path = Path(temp) / "evidence.json"
+                path.write_text("{}")
+                args = SimpleNamespace(activate_with=(path, path), native_profile=path)
+                profile = SimpleNamespace(url="https://fixture.invalid/input", peer="100.64.0.1")
+                with (patch.object(runner.time, "sleep"), patch("native_activation.qualification_evidence", return_value={}),
+                      patch("native_activation.load_native_profile", return_value=profile),
+                      patch("native_activation.send_draft", side_effect=lambda *args: setattr(link.s, "owner_context", final_context))):
+                    link.boot("owner", ELF)
+                    link.ready()
+                    link.wait("owner-context")
+                    link.wait("dispatcher")
+                    if final_context == "9ebc7b12":
+                        activate(link, ELF, args, runner)
+                        ref.finish(link, runner.require)
+                        self.assertEqual(ref.result["status"], "PASS")
+                        self.assertTrue(all(boot["dispatcher"] == "library" for boot in ref.result["boots"]))
+                    else:
+                        with self.assertRaises(runner.Failure) as error:
+                            activate(link, ELF, args, runner)
+                        self.assertEqual(error.exception.step, "owner-reference")
+                        self.assertFalse(link.report["owner_restored"])
+                        self.assertEqual(ref.result["status"], "FAIL")
+                        self.assertFalse(ref.result["boots"][-1]["context_matches"])
+                self.assertEqual(link.s.boots, [(stage, ref.nonce) for stage in ("owner", "nativeapply", "owner")])
 
     def test_lan_diagnostics_keep_only_counts_even_on_failed_handshakes(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -465,6 +700,25 @@ class PostFlashProtocol(unittest.TestCase):
         saved = link.report["fixture_failure_events"][0]
         self.assertEqual((saved["stage"], saved["step"]), ("storage", "grayscale-refresh"))
         self.assertEqual(saved["app_events"], [[i, 7, 1, 477] for i in range(8, 40)])
+
+    def test_resume_timeout_keeps_only_the_observed_dispatcher_worker_and_sleep_data(self):
+        serial = SimulatedSerial()
+        link = runner.Link(serial, RUN, {"events": []})
+        link.stage = "resumeui"
+        link.diagnostic(b"RRTRACE light-enter 10", step="identity")
+        serial.lines.append(b"RRTRACE light-enter 10\n")
+        with patch.object(runner.time, "monotonic", side_effect=[10, 10, 10.125, 11.1]), self.assertRaises(runner.Failure):
+            link.wait("resumeui-complete", timeout=1)
+        self.assertEqual(link.report["resume_ui_trace"], [{"event": "light-enter", "args": [10], "host_ms": 125}])
+        for private in (b"RRTRACE unknown 12", b"RRTRACE touch-worker 2990,0,2 private",
+                        b"RRTRACE touch-event 4294967296", b"RRTRACE prior 20,5,1,0", b"RRTRACE app 42,2,0,0"):
+            link.diagnostic(private, step="resumeui-complete")
+        self.assertEqual(len(link.report["resume_ui_trace"]), 1)
+        for n in range(110):
+            link.diagnostic(f"RRTRACE touch-worker 2990,0,{n}".encode(), step="resumeui-complete")
+        records = link.report["resume_ui_trace"]
+        self.assertEqual((len(records), link.report["resume_ui_trace_omitted"]), (96, 15))
+        self.assertEqual((records[0]["event"], records[15]["args"][-1], records[-1]["args"][-1]), ("light-enter", 14, 109))
 
     def test_panel_recovery_distinguishes_latched_fault_and_live_power_good(self):
         link = runner.Link(SimulatedSerial(), RUN, {"events": []})
@@ -851,6 +1105,17 @@ class PostFlashProtocol(unittest.TestCase):
         with self.assertRaises(runner.Failure) as error:
             self.exercise(network_only=True, extended=False, network=False)
         self.assertEqual(error.exception.status, "BLOCKED")
+
+    def test_resume_diagnostic_uses_the_original_extended_setup_and_restores_owner_after_timeout(self):
+        with (patch.object(runner, "load_station", side_effect=AssertionError("opened network profile")),
+              patch.object(runner, "qualify_interactions", side_effect=runner.Failure("resumeui-complete", "timed out")),
+              self.assertRaises(runner.Failure)):
+            self.exercise(extended=False, offline_only=True, interaction_checks=True, resume_diagnostic=True)
+        boots = [e["boot"] for e in self.report["events"] if e["step"] == "identity"]
+        self.assertEqual(boots, ["owner", "extstart", "resume", "touchloop", "sleep", "wake", "storage", "cleanup", "owner"])
+        self.assertEqual(self.report["cleanup"], "PASS")
+        self.assertTrue(self.report["owner_restored"])
+        self.assertEqual(self.report["network"], "NOT RUN")
 
     def test_offline_cli_marks_network_not_run_even_when_qualification_fails(self):
         with tempfile.TemporaryDirectory() as temp:

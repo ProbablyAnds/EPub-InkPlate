@@ -41,15 +41,12 @@
 /**
  * Initialize manager-side computation state and queues for a new document run.
  */
-auto PageLocs::setupPagesComputation(EPubPtr &epub) -> void {
+auto PageLocs::setupPagesComputation(EPubPtr &epub) -> bool {
 
   completed                   = false;
   aborted                     = false;
   controlTaskReadyToBeStopped = false;
   computationDone.store(false);
-
-  controlTask = PageLocsControl::Make();
-  controlTask->setup(epub->getCurrentFilename(), epub.get());
 
   #if EPUB_LINUX_BUILD
     mq_unlink("/mgr");
@@ -57,7 +54,7 @@ auto PageLocs::setupPagesComputation(EPubPtr &epub) -> void {
     mgrQueue = mq_open("/mgr", O_RDWR | O_CREAT, S_IRWXU, &mgrAttr);
     if (mgrQueue == -1) {
       LOG_E("Unable to open mgrQueue: {}", errno);
-      return;
+      return false;
     }
 
   #else
@@ -65,11 +62,16 @@ auto PageLocs::setupPagesComputation(EPubPtr &epub) -> void {
 
     if (mgrQueue == nullptr) {
       mgrQueue = xQueueCreate(5, sizeof(QueueData));
+      if (!mgrQueue) return false;
     } else {
       xQueueReset(mgrQueue);
     }
 
   #endif
+  auto control = PageLocsControl::Make();
+  if (!control || !control->setup(epub->getCurrentFilename(), epub.get())) return false;
+  controlTask = std::move(control);
+  return true;
 }
 
 /**
@@ -79,6 +81,10 @@ auto PageLocs::stopControlTask() -> void {
 
   if (isRunning()) {
     LOG_D("Sending STOP");
+    #if EPUB_INKPLATE_BUILD
+    // Admission of STOP must not depend on a free slot in a work queue.
+    controlTask->requestStop();
+    #else
     if (PageLocsControl::send({ .req = PageLocsControl::Req::STOP }) < 0) {
       LOG_E("stopControlTask: failed to send STOP");
       telemetry.queueSendFailures.fetch_add(1);
@@ -134,12 +140,11 @@ auto PageLocs::stopControlTask() -> void {
       auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start_time)
                         .count();
-      LOG_E("Failed to receive STOPPED message after {} retries, {} ms elapsed - forcing cleanup",
+      LOG_E("Failed to receive STOPPED message after {} retries, {} ms elapsed; waiting for worker exit",
             STOP_MAX_RETRIES, elapsed_ms);
       telemetry.stopTaskFailures++;
-      // Fallback: Force exit without confirmation (recovery path)
     }
-    // Hardening #3: Bounded wait for task exit with timeout
+    #endif
     LOG_D("Waiting for task exit...");
     controlTask->waitForExit();
     controlTask.reset();
@@ -513,7 +518,10 @@ auto PageLocs::checkForFormatChanges(EPubPtr &epub, int16_t itemrefIndex, bool f
 
     epub->getFonts().clearGlyphCaches();
 
-    setupPagesComputation(epub);
+    if (!setupPagesComputation(epub)) {
+      computationAborted("Unable to start pagination workers");
+      return;
+    }
 
     currentFormatParams = *epub->getBookFormatParams();
 
@@ -531,6 +539,8 @@ auto PageLocs::checkForFormatChanges(EPubPtr &epub, int16_t itemrefIndex, bool f
                                 .itemrefCount = epub->getItemCount() }) < 0) {
       LOG_E("checkForFormatChanges: failed to send START_DOCUMENT");
       telemetry.queueSendFailures.fetch_add(1);
+      stopControlTask();
+      computationAborted("Unable to start document pagination");
       return;
     }
 

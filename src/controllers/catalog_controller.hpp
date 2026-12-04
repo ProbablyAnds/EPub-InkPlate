@@ -1,6 +1,7 @@
 #pragma once
 #if INKPLATE_6PLUS && EPUB_INKPLATE_BUILD
 #include "controllers/catalog_transport.hpp"
+#include "controllers/app_controller.hpp"
 #include "controllers/catalog_profile.hpp"
 #include "models/catalog_queue.hpp"
 #include "controllers/wifi.hpp"
@@ -17,6 +18,9 @@ public:
   const char *settingsProbe(bool beforeSleep);
   const char *selectFixtureTitle(const std::string &url, const std::string &pem);
   const char *saveFixtureTitle(std::string &basename);
+  void fixtureApproval(const char *url);
+  const char *selectNativeFixtureTitle(bool relayOnly);
+  const char *saveNativeFixtureTitle(std::string &name, bool &existingFile);
   void enter();
   void idle();
   void pollSession();
@@ -25,7 +29,7 @@ public:
   void showQueue();
   void disconnectSession();
   bool isConnected() const;
-  void leave(bool sleep = false);
+  bool leave(bool sleep = false, AppController::Ctrl next = AppController::Ctrl::NONE);
   void inputEvent(const EventMgr::Event &);
 
 private:
@@ -61,6 +65,7 @@ private:
     Join,
     Connect,
     Disconnect,
+    FinishDisconnect,
     Profile,
     EditName,
     EditAddress,
@@ -125,6 +130,13 @@ private:
   Field field = Field::SSID;
   KeyboardViewer keyboard;
   Catalog::Profile profile, draft;
+  bool fixtureRelay = false;
+  int64_t retryStopAt = 0;
+  AppController::Ctrl afterStop = AppController::Ctrl::NONE;
+  static constexpr const char *stoppingNotice = "Private connection is still stopping.";
+  void finishDisconnect();
+  bool stopTunnel();
+  bool stopNetwork();
   bool demo = false, remember = false, verified = false, verifiedAccess = false, ap = false, existing = false,
        fromSettings = false, showQueueActions = false, lastIndexed = false, retainForClock = false,
        retryBack = false, sleepAfterOperation = false;
@@ -160,7 +172,8 @@ private:
   void browse(Location, bool back = false, bool reconnect = false);
   void download(bool checkEdition = false, bool refreshEntry = false);
   const char *run(const char *label,
-                  const std::function<const char *(Opds::Transfer &, const Opds::Cancel &)> &operation);
+                  const std::function<const char *(Opds::Transfer &, const Opds::Cancel &)> &operation,
+                  bool usesCatalog = true);
 };
 extern CatalogController catalogController;
 #endif

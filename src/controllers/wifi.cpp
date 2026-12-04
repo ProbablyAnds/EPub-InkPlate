@@ -4,6 +4,7 @@
 #if EPUB_INKPLATE_BUILD
 #include <atomic>
 #include "models/private_route.hpp"
+#include "models/qualification_egress.hpp"
 #include <mutex>
 #include <algorithm>
 #include "esp_random.h"
@@ -16,6 +17,9 @@
 #include "nvs.h"
 #include "reader_paths.hpp"
 #include "controllers/settings_store.hpp"
+#if INKPLATE_6PLUS
+#include "controllers/native_tunnel.hpp"
+#endif
 #include "lwip/dns.h"
 #include "lwip/netdb.h"
 #include "lwip/inet.h"
@@ -41,6 +45,46 @@ struct Profile {
 };
 
 Profile temporary{}, demoProfile{}, sessionProfile{};
+#if INKPLATE_6PLUS
+uint32_t fixtureNas{}; // host-order, selected before the native fixture joins
+netif_output_fn fixtureOutput{};
+netif_input_fn fixtureInput{};
+uint32_t fixtureStation{}, fixtureMask{}, fixtureDns[DNS_MAX_SERVERS]{};
+
+bool fixtureIpAllowed(pbuf *packet, unsigned offset, bool inbound) {
+  uint8_t header[20]{}, ports[4]{};
+  if (!packet || pbuf_copy_partial(packet, header, sizeof(header), offset) != sizeof(header) ||
+      (header[0] >> 4) != 4 || (header[0] & 15) < 5) return false;
+  uint32_t remote;
+  memcpy(&remote, header + (inbound ? 12 : 16), sizeof(remote));
+  remote = lwip_ntohl(remote);
+  // Only the initial IPv4 fragment can authorize a DHCP/DNS port exception.
+  uint16_t source = 0, dest = 0;
+  if (!(header[6] & 0x1f) && !header[7] &&
+      pbuf_copy_partial(packet, ports, sizeof(ports), offset + (header[0] & 15) * 4) == sizeof(ports)) {
+    source = uint16_t(ports[0]) << 8 | ports[1];
+    dest = uint16_t(ports[2]) << 8 | ports[3];
+  }
+  bool dns = remote && std::find(std::begin(fixtureDns), std::end(fixtureDns), remote) != std::end(fixtureDns);
+  return QualificationEgress::allowed(remote, fixtureNas, fixtureStation, fixtureMask, dns, header[9],
+                                      inbound ? source : dest, inbound, dest);
+}
+err_t wanFixtureOutput(netif *iface, pbuf *packet, const ip4_addr_t *next) {
+  return next && fixtureOutput && fixtureIpAllowed(packet, 0, false) ? fixtureOutput(iface, packet, next) : ERR_RTE;
+}
+err_t wanFixtureInput(pbuf *packet, netif *iface) {
+  uint8_t eth[14]{};
+  if (!fixtureInput || !packet || pbuf_copy_partial(packet, eth, sizeof(eth), 0) != sizeof(eth)) return ERR_RTE;
+  const uint16_t type = uint16_t(eth[12]) << 8 | eth[13];
+  // ARP is required for the default gateway. Only matched IPv4 traffic may
+  // carry UDP/TCP. This excludes a peer sending WireGuard from the bench LAN.
+  if (type != 0x0806 && (type != 0x0800 || !fixtureIpAllowed(packet, sizeof(eth), true))) return ERR_RTE;
+  return fixtureInput(packet, iface);
+}
+#if LWIP_IPV6
+err_t wanFixtureNoIPv6(netif *, pbuf *, const ip6_addr_t *) { return ERR_RTE; }
+#endif
+#endif
 bool demoActive = false;
 bool readStation(nvs_handle_t handle, Profile &out, bool *claimed = nullptr) {
   size_t size = sizeof(out);
@@ -111,6 +155,50 @@ bool WIFI::saveStation(const std::string &ssid, const std::string &password) {
          !memcmp(&p, &check, sizeof(p));
 }
 #if INKPLATE_6PLUS
+bool WIFI::configureNativeFixtureEgress(const char *nasAddress) {
+  ip4_addr_t ip{};
+  if (!ReaderPaths::fixtureProfile || running() || !nasAddress || !ip4addr_aton(nasAddress, &ip) ||
+      !PrivateRoute::localAddress(lwip_ntohl(ip.addr))) return false;
+  fixtureNas = lwip_ntohl(ip.addr);
+  return true;
+}
+
+bool WIFI::verifyNativeFixtureEgress() const {
+  if (!ReaderPaths::fixtureProfile || !fixtureNas || !interface || !connected()) return false;
+  struct Probe { netif *iface; bool denied; } check{static_cast<netif *>(esp_netif_get_netif_impl(interface)), false};
+  if (!check.iface) return false;
+  // Submit an IPv4 header addressed to the NAS to the installed output path.
+  // The test checks the interface's own ERR_RTE with a non-empty packet. Test
+  // signals never go on the wire: this protocol has no transport payload.
+  return tcpip_callback_wait([](void *ctx) {
+    auto &p = *static_cast<Probe *>(ctx);
+    if (p.iface->output != wanFixtureOutput || p.iface->input != wanFixtureInput || !fixtureOutput || !fixtureInput)
+      return;
+#if LWIP_IPV6
+    if (p.iface->output_ip6 != wanFixtureNoIPv6) return;
+#endif
+    ip4_addr_t nas{lwip_htonl(fixtureNas)};
+    uint8_t sample[34]{};
+    sample[12] = 8; // Ethernet IPv4
+    sample[14] = 0x45;
+    sample[17] = 20;
+    sample[23] = 253; // no UDP/TCP payload
+    memcpy(sample + 26, &nas.addr, sizeof(nas.addr));
+    memcpy(sample + 30, &nas.addr, sizeof(nas.addr));
+    pbuf *tx = pbuf_alloc(PBUF_RAW, 20, PBUF_RAM);
+    if (!tx) return;
+    bool noTx = pbuf_take(tx, sample + 14, 20) == ERR_OK && p.iface->output(p.iface, tx, &nas) == ERR_RTE;
+    pbuf_free(tx);
+    if (!noTx) return;
+    pbuf *rx = pbuf_alloc(PBUF_RAW, sizeof(sample), PBUF_RAM);
+    if (!rx) return;
+    err_t code = ERR_BUF;
+    if (pbuf_take(rx, sample, sizeof(sample)) == ERR_OK) code = p.iface->input(rx, p.iface);
+    // As in wlanif_input, ownership transfers to lwIP only on ERR_OK.
+    if (code != ERR_OK) pbuf_free(rx);
+    p.denied = code == ERR_RTE;
+  }, &check) == ERR_OK && check.denied;
+}
 bool WIFI::fixtureStationMatches(const char *ssid, const char *password) {
   if (!ReaderPaths::fixtureProfile)
     return false;
@@ -252,6 +340,12 @@ bool WIFI::fixtureDestination(const std::string &url) const {
 #endif
 }
 bool WIFI::begin(bool asStation, wifi_config_t &cfg, const std::function<bool()> &cancel) {
+#if INKPLATE_6PLUS
+  if (NativeTunnel::active()) {
+    joinStage = "wifi_tunnel_busy";
+    return false;
+  }
+#endif
   esp_log_level_set("wifi", ESP_LOG_WARN);
   stopping = false;
   retries = 0;
@@ -310,7 +404,26 @@ bool WIFI::begin(bool asStation, wifi_config_t &cfg, const std::function<bool()>
       return false;
     staRunning = true;
 #if INKPLATE_6PLUS
-    if (ReaderPaths::fixtureProfile) {
+    if (ReaderPaths::fixtureProfile && fixtureNas) {
+      joinStage = "wifi_native_egress";
+      auto *net = static_cast<netif *>(esp_netif_get_netif_impl(interface));
+      if (!net || tcpip_callback_wait([](void *ctx) {
+            auto *n = static_cast<netif *>(ctx);
+            fixtureStation = lwip_ntohl(netif_ip4_addr(n)->addr);
+            fixtureMask = lwip_ntohl(netif_ip4_netmask(n)->addr);
+            for (unsigned i = 0; i < DNS_MAX_SERVERS; ++i) {
+              const auto *dns = dns_getserver(i);
+              fixtureDns[i] = dns && IP_IS_V4(dns) ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(dns))) : 0;
+            }
+            fixtureOutput = n->output;
+            fixtureInput = n->input;
+            n->output = wanFixtureOutput;
+            n->input = wanFixtureInput;
+#if LWIP_IPV6
+            n->output_ip6 = wanFixtureNoIPv6;
+#endif
+          }, net) != ERR_OK || !verifyNativeFixtureEgress()) return false;
+    } else if (ReaderPaths::fixtureProfile) {
       // DHCP stop sends RELEASE in this SDK. Retain the valid lease and clear
       // its off-link routing fields on the TCP/IP thread. Every test request
       // rechecks the effective gateway, DNS and numeric subnet.
@@ -526,6 +639,10 @@ bool WIFI::startAp() {
   return true;
 }
 void WIFI::stop() {
+#if INKPLATE_6PLUS
+  // Catalog/shutdown must quiesce the client before its Wi-Fi interface dies.
+  if (NativeTunnel::active()) return;
+#endif
   stopping = true;
   if (mdnsRunning) {
     mdns_free();

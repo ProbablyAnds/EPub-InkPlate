@@ -17,8 +17,13 @@
 #include "controllers/catalog_controller.hpp"
 #include "controllers/catalog_profile.hpp"
 #include "controllers/catalog_transport.hpp"
+#include "controllers/native_tunnel.hpp"
+#include "controllers/settings_store.hpp"
+#include "helpers/native_provision.hpp"
+#include "helpers/catalog_key_qualification.hpp"
 #include "models/opds_import.hpp"
 #include "config.hpp"
+#include "driver/rtc_io.h"
 #include "driver/uart.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
@@ -51,24 +56,32 @@
 #include <unistd.h>
 
 #include "../../test/ribbit_network_probe.hpp"
+#include "../../test/ribbit_fixture_ca.hpp"
 #include "../../test/ribbit_history_probe.hpp"
 #include "../../test/ribbit_resume_probe.hpp"
 
 namespace ReaderSelfTest {
 namespace {
-enum class Mode { Normal, Owner, OwnerPanel, Legacy, Demo, Start, Missing, Resume, TouchLoop, Network, Downloaded, Storage, Capacity, Sleep, Wake, IdleTimers, IdleWake, IdleSample, Feedback, ResumeUI, Publisher, FontResume, Cleanup };
+enum class Mode { Normal, Owner, OwnerPanel, Legacy, Demo, Start, Missing, Resume, TouchLoop, Network, Downloaded, Native, NativePrep, NativeResume, NativeSleep, NativeWake, Keyboard, Storage, Capacity, Sleep, Wake, IdleTimers, IdleWake, IdleSample, Feedback, ResumeUI, Publisher, FontResume, Cleanup };
 Mode mode = Mode::Normal;
 char runId[25]{};
 constexpr uart_port_t port = UART_NUM_0;
 bool readerUart = false;
 bool verifyDemoBoard = false;
+bool applyNativeProfile = false, privateLoginDisplay = false;
+bool deferNodeRevocation = false, standaloneNodeRevocation = false;
 bool stressNetwork = false, emptyShelfBoot = false;
+enum class ProbeRoute { None, Automatic, RelayOnly };
+ProbeRoute probeRoute = ProbeRoute::None;
 bool mounted = false, libraryReady = false;
 enum class IdlePhase { Inactive, AwaitingLight, Sleeping, TenExpired };
 IdlePhase idlePhase = IdlePhase::Inactive;
 int64_t idleSelectedUs = 0, idleStartedUs = 0;
 uint32_t idlePriorWakes = 0;
 const char *idleError = nullptr;
+std::string fixtureAuthKey;
+enum class NativeFault { None, Cancel, Short };
+NativeFault nativeFault = NativeFault::None;
 
 void event(const char *step, const char *status, const char *value = "-") {
   if (mode == Mode::Normal) return;
@@ -98,6 +111,7 @@ void releaseSerial() {
 
 [[noreturn]] void returnToOwner() {
   // Every boot starts in the owner profile unless a fresh USB request arrives.
+  bool sdPadParked = true;
   if (libraryReady && fixtureProfile()) {
     pageLocs.stopControlTask();
     booksDir.closeDb();
@@ -111,6 +125,9 @@ void releaseSerial() {
     front_light.disable();
     Original6Plus::tracePins("light-off");
     sd_card.deepSleep();
+    // Match InkPlatePlatform::restart() on the original 6PLUS. SD MISO is
+    // also the ESP32 MTDI strap. Board setup releases this pad before SD use.
+    sdPadParked = rtc_gpio_isolate(GPIO_NUM_12) == ESP_OK;
     Original6Plus::tracePins("card-idle");
     e_ink.turn_off();
     Original6Plus::tracePins("display-off");
@@ -118,7 +135,8 @@ void releaseSerial() {
   }
   // The host issues a single EN pulse only after file activity and peripherals are quiet.
   // A lost cable simply returns to normal reading. No test profile survives reset.
-  event("reset-ready", "READY");
+  if (sdPadParked) event("reset-ready", "READY");
+  else event("reset-ready", "FAIL", "sd-pad-isolation");
   vTaskDelay(pdMS_TO_TICKS(12000));
   esp_restart();
   __builtin_unreachable();
@@ -207,7 +225,7 @@ bool cleanup() {
     for (auto &n:own) if (!removeOptional(journal+"/"+n)) return false;
     if (rmdir(journal.c_str())) return false;
   } else if (errno!=ENOENT) return false;
-  for (const char *file : {"books_dir.db","new_dir.db","books_dir.db.previous","books_dir.db.previous.tmp","books_dir.db.swap","config.txt","config.txt.new","config.txt.bak","rr-queue-v1-a","rr-queue-v1-b","download.rr"})
+  for (const char *file : {"books_dir.db","new_dir.db","books_dir.db.previous","books_dir.db.previous.tmp","books_dir.db.swap","config.txt","config.txt.new","config.txt.bak","rr-queue-v1-a","rr-queue-v1-b","download.rr","native.rr"})
     if (!removeOptional(path(file))) return false;
   if (rmdir(ReaderPaths::books()) && errno != ENOENT) return false;
   DIR *dir = opendir(ReaderPaths::root());
@@ -439,7 +457,8 @@ void receiveNetwork(bool demo, std::string &url, std::string &digest, std::strin
 
 void emitDownloadedPage(const char *step,const char *label,const std::string &registeredDigest) {
   const auto book=bookController.activeBook();
-  if (!fixtureProfile() || !ownsDirectory() || (mode!=Mode::Network && mode!=Mode::Downloaded) ||
+  if (!fixtureProfile() || !ownsDirectory() ||
+      (mode!=Mode::Network && mode!=Mode::Downloaded && mode!=Mode::Native && mode!=Mode::NativeResume) ||
       !book || book->getEditionDigest()!=registeredDigest || !bookController.hasRenderedPassage())
     bootFailure("download-frame-scope");
   const auto *pixels=screen.fixturePortraitPixels();
@@ -454,6 +473,24 @@ void emitDownloadedPage(const char *step,const char *label,const std::string &re
   ReaderTrace::captureFixtureScreen(label,snapshot);
   heap_caps_free(snapshot);
   emitPage(step,id,fingerprint);
+}
+
+void saveDownloadedPassage(const std::string &name, const std::string &digest, const char *marker) {
+  const auto registered = name + '\n' + digest;
+  const auto filename = path(("books/" + name).c_str());
+  if (!radioOff() || !writeNew(marker, registered.data(), registered.size()) ||
+      !booksDirController.openShelfBook(name.c_str())) bootFailure("download-save");
+  appController.finishTransitions();
+  if (!waitPages() || appController.current()!=AppController::Ctrl::BOOK ||
+      bookController.currentFilename()!=filename || !BookController::shelfState(filename).recent)
+    bootFailure("download-save");
+  const auto firstDownloaded=bookController.logicalAnchor();
+  tap(screen.getWidth()-32,screen.getHeight()/2);
+  if (bookController.logicalAnchor()==firstDownloaded || !bookController.checkpoint())
+    bootFailure("download-passage-save");
+  booksDirController.saveLastBook(bookController.getCurrentPageId(), true);
+  emitDownloadedPage("download-save","download-source",digest);
+  returnToOwner();
 }
 
 void network() {
@@ -566,24 +603,18 @@ void network() {
   if (!radioOff() || UploadSession::status().active) bootFailure("temporary-ap-expiry");
   stopWebServer();
   event("temporary-ap-expiry","PASS");
-  const auto registered=name+'\n'+digest;
-  if (!radioOff() || !writeNew("download.rr", registered.data(), registered.size()) ||
-      !booksDirController.openShelfBook(name.c_str())) bootFailure("download-save");
-  appController.finishTransitions();
-  if (!waitPages() || appController.current()!=AppController::Ctrl::BOOK ||
-      bookController.currentFilename()!=filename || !BookController::shelfState(filename).recent)
-    bootFailure("download-save");
-  const auto firstDownloaded=bookController.logicalAnchor();
-  tap(screen.getWidth()-32,screen.getHeight()/2);
-  if (bookController.logicalAnchor()==firstDownloaded || !bookController.checkpoint())
-    bootFailure("download-passage-save");
-  booksDirController.saveLastBook(bookController.getCurrentPageId(), true);
-  emitDownloadedPage("download-save","download-source",digest);
-  returnToOwner();
+  saveDownloadedPassage(name, digest, "download.rr");
 }
 
 void downloaded() {
-  FILE *f = fopen(path("download.rr").c_str(), "rb");
+  if (mode == Mode::NativeResume) {
+    if (!radioOff() || NativeTunnel::active()) bootFailure("native-cold-reset");
+    // Only the USB observer sees EN and the ROM before this app starts.
+    char cause[12];
+    snprintf(cause, sizeof(cause), "%d", int(esp_reset_reason()));
+    event("native-reset-cause", "OBSERVED", cause);
+  }
+  FILE *f = fopen(path(mode == Mode::NativeResume ? "native.rr" : "download.rr").c_str(), "rb");
   if (!f) bootFailure("download-resume");
   char marker[194]{}; // Up to 128 basename bytes, newline, 64 hex digits, terminator.
   const size_t n=fread(marker,1,sizeof(marker),f);
@@ -604,9 +635,26 @@ void downloaded() {
   const auto cardDigest = Opds::fileDigest(bookController.currentFilename());
   if (cardDigest!=expected) bootFailure("download-resume-sha256");
   event("download-resume-sha256", "OBSERVED", cardDigest.c_str());
+  if (mode == Mode::NativeResume) {
+    const auto anchor = bookController.logicalAnchor();
+    const auto pixels = screen.pageFingerprint();
+    reachShelf();
+    if (!enterSearch("test") || !booksDirController.showingResults() || booksDirController.resultCount() != 1)
+      bootFailure("native-shelf-search");
+    tap(Screen::getWidth()/2,336);
+    if (!booksDirController.showingDetails()) bootFailure("native-shelf-detail");
+    tap(112,660);
+    if (!radioOff() || NativeTunnel::active() || appController.current() != AppController::Ctrl::BOOK ||
+        path(("books/" + name).c_str()) != bookController.currentFilename() || !waitPages() ||
+        !(bookController.logicalAnchor() == anchor) || screen.pageFingerprint() != pixels)
+      bootFailure("native-shelf-passage");
+    event("native-shelf-reopen", "PASS", "same-passage-radio-off");
+  }
   emitDownloadedPage("download-resume","download-restored",expected);
   returnToOwner();
 }
+
+#include "../../test/ribbit_native_probe.hpp"
 
 void receivePublisher() {
   constexpr unsigned maximum = 64 * 1024;
@@ -1082,6 +1130,72 @@ void catalogStage(const char *phase) {
   }
 }
 
+const char *nativeFixtureAuthKey() {
+  return mode == Mode::Native && !fixtureAuthKey.empty() ? fixtureAuthKey.c_str() : nullptr;
+}
+bool nativeRouteProbe() {
+  return mode == Mode::Native && (probeRoute != ProbeRoute::None || deferNodeRevocation || standaloneNodeRevocation);
+}
+void nativeFixtureLogin(const char *url) {
+  if (mode != Mode::Native || !privateLoginDisplay || !url) return;
+  constexpr std::string_view prefix = "https://login.tailscale.com/a/";
+  std::string_view challenge(url);
+  if (!challenge.starts_with(prefix) || challenge.size() > 320 ||
+      challenge.size() == prefix.size() ||
+      challenge.substr(prefix.size()).find_first_not_of(
+          "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-") != challenge.npos) return;
+  char length[12];
+  snprintf(length, sizeof(length), "%u", unsigned(challenge.size()));
+  event("native-login", "READY", length);
+  std::string ack;
+  if (!line(ack, 40, 5000) || ack != "PRIVATE " + std::string(runId)) return;
+  // Atomic UART frame sent only to the participating USB receiver. The public
+  // event and default/passive log streams contain no challenge.
+  std::string frame = "RRPRIVATE " + std::string(runId) + " " + url + "\n";
+  uart_write_bytes(port, frame.data(), frame.size());
+  std::fill(frame.begin(), frame.end(), '\0');
+}
+void nativeResourceSample(const char *stage) {
+  if (mode != Mode::Native) return;
+  if (!strcmp(stage, "station")) measurements("native-station");
+  if (!strcmp(stage, "map")) {
+    measurements("native-map");
+    const auto mapped = NativeTunnel::snapshot();
+    char stack[16];
+    snprintf(stack, sizeof(stack), "%lu", static_cast<unsigned long>(mapped.minTaskStack));
+    event("native-map-stack", "OBSERVED", stack);
+    if (mapped.active && mapped.policyReady && strnlen(mapped.node, sizeof(mapped.node)) == 16)
+      event("native-map-node", "OBSERVED", mapped.node);
+  }
+  if (!strcmp(stage, "http-ready")) measurements("native-http-ready");
+  if (!strcmp(stage, "tcp-ready")) measurements("native-tcp-ready");
+  if (!strcmp(stage, "tls-start")) measurements("native-tls-start");
+  if (!strcmp(stage, "tls-rejected")) measurements("native-tls-rejected");
+  if (!strcmp(stage, "tls")) measurements("native-tls");
+  if (!strcmp(stage, "validate")) measurements("native-validate");
+  if (!strcmp(stage, "index")) measurements("native-index");
+}
+void nativeFixtureBody(const std::function<bool()> &cancelled) {
+  if (mode != Mode::Native) return;
+  measurements("native-body");
+  if (nativeFault == NativeFault::Cancel && eventMgr.injectFixtureTap(379, 961)) {
+    // The foreground may still be painting the progress modal. Wait until the
+    // real tap has set the worker's cancel flag, with an independent deadline.
+    const auto deadline = esp_timer_get_time() + 6000000;
+    while (!cancelled() && esp_timer_get_time() < deadline) vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+void nativeSleepPrepared() {
+  if (mode != Mode::NativeSleep) return;
+  if (NativeTunnel::active() || !radioOff()) bootFailure("native-sleep-radio");
+  event("native-sleep-quiet", "PASS", "radio-and-tunnel-off");
+}
+size_t nativeFixtureReadSize(size_t delivered, size_t capacity) {
+  if (mode == Mode::Native && nativeFault == NativeFault::Short)
+    return delivered ? 0 : std::min(capacity, size_t(32));
+  return capacity;
+}
+
 void selectBootProfile() {
   if (uart_driver_install(port, 8192, 0, 0, nullptr, 0) != ESP_OK) return;
   readerUart = true;
@@ -1094,6 +1208,7 @@ void selectBootProfile() {
     if (sscanf(request.c_str(), "RR1 %24[0-9a-f] %11[a-z] %c", runId, command, &extra) == 2 &&
         strlen(runId) == 24) {
       if (!strcmp(command, "owner")) mode = Mode::Owner;
+      else if (!strcmp(command, "nativeapply")) { mode=Mode::Owner; verifyDemoBoard=true; applyNativeProfile=true; }
       else if (!strcmp(command, "ownerpanel")) {mode=Mode::OwnerPanel;verifyDemoBoard=true;}
       else if (!strcmp(command, "legacy")) { mode=Mode::Legacy; verifyDemoBoard=true; }
       else if (!strcmp(command, "demo")) mode = Mode::Demo;
@@ -1105,6 +1220,23 @@ void selectBootProfile() {
       else if (!strcmp(command, "touchloop")) mode = Mode::TouchLoop;
       else if (!strcmp(command, "network")) mode = Mode::Network;
       else if (!strcmp(command, "netstress")) { mode = Mode::Network; stressNetwork = true; }
+      else if (!strcmp(command, "native")) { mode = Mode::Native; verifyDemoBoard = true; }
+      else if (!strcmp(command, "nativecore") || !strcmp(command, "nativenode")) {
+        mode = Mode::Native;
+        verifyDemoBoard = true;
+        deferNodeRevocation = !strcmp(command, "nativecore");
+        standaloneNodeRevocation = !deferNodeRevocation;
+      }
+      else if (!strcmp(command, "nativeauto") || !strcmp(command, "nativederp")) {
+        mode = Mode::Native;
+        verifyDemoBoard = true;
+        probeRoute = !strcmp(command, "nativederp") ? ProbeRoute::RelayOnly : ProbeRoute::Automatic;
+      }
+      else if (!strcmp(command, "nativeprep")) { mode = Mode::NativePrep; verifyDemoBoard = true; }
+      else if (!strcmp(command, "nativesleep")) { mode = Mode::NativeSleep; verifyDemoBoard = true; }
+      else if (!strcmp(command, "nativewake")) mode = Mode::NativeWake;
+      else if (!strcmp(command, "nativeres")) mode = Mode::NativeResume;
+      else if (!strcmp(command, "keyshift")) mode = Mode::Keyboard;
       else if (!strcmp(command, "sleep")) mode = Mode::Sleep;
       else if (!strcmp(command, "wake")) mode = Mode::Wake;
       else if (!strcmp(command, "downloaded")) mode = Mode::Downloaded;
@@ -1516,6 +1648,9 @@ void ready() {
     char observed[16];
     snprintf(observed, sizeof(observed), "%08lx", static_cast<unsigned long>(hash));
     event("owner-context", "PASS", observed);
+    if (applyNativeProfile) {
+      if (auto error = NativeProvision::activate(runId)) bootFailure(error);
+    }
     if (mode == Mode::Demo) {
       std::string url, digest, pem;
       receiveNetwork(true, url, digest, pem);
@@ -1528,7 +1663,17 @@ void ready() {
   if (resetFixturePositions()) offline();
   if (mode == Mode::Resume) resume();
   if (mode == Mode::Network) network();
-  if (mode == Mode::Downloaded) downloaded();
+  if (mode == Mode::Native) qualifyNative();
+  if (mode == Mode::NativePrep) nativePreflight();
+  if (mode == Mode::NativeSleep) nativeSleep();
+  if (mode == Mode::NativeWake) {
+    if (esp_reset_reason() != ESP_RST_DEEPSLEEP || esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER ||
+        !radioOff() || NativeTunnel::active()) bootFailure("native-sleep-wake");
+    event("native-sleep-wake", "PASS", "timer-radio-off");
+    returnToOwner();
+  }
+  if (mode == Mode::Keyboard) qualifyKeyboardShift();
+  if (mode == Mode::Downloaded || mode == Mode::NativeResume) downloaded();
   if (mode == Mode::Publisher || mode == Mode::FontResume) qualifyPublisher();
   if (mode == Mode::Feedback) qualifyFeedback();
   if (mode == Mode::ResumeUI) {

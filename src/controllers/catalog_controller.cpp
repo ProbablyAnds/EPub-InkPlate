@@ -14,6 +14,10 @@
 #include "models/page_locs.hpp"
 #include "viewers/touch_controls.hpp"
 #include "controllers/catalog_profile.hpp"
+#include "controllers/catalog_worker.hpp"
+#include "controllers/native_tunnel.hpp"
+#include "controllers/native_tunnel_policy.hpp"
+#include "mbedtls/platform_util.h"
 #include "reader_paths.hpp"
 #include "reader_health.hpp"
 #include "helpers/reader_battery.hpp"
@@ -33,6 +37,10 @@ CatalogController catalogController;
 namespace {
 using namespace TouchControls;
 constexpr int TOP = 108;
+std::mutex operationGate;
+#if RR_HAS_MICROLINK
+Catalog::NativeCatalogWorker nativeWorker;
+#endif
 // The USB test protocol bounds the URL to 384 bytes and its CA to 2500.
 struct RetainedDemo {
   uint32_t magic;
@@ -61,7 +69,68 @@ const char *wifiFailure() {
     return "Connected, but the network could not be saved.";
   return "Wi-Fi association failed. Check signal and network.";
 }
-void displayBusy(const char *operation, size_t bytes, bool cancelled) {
+#if RR_HAS_MICROLINK
+// The catalog worker publishes this transient URL only to the foreground UI.
+// Neither USB tracing nor the fixture screenshot protocol reads this mailbox.
+struct ApprovalPrompt {
+  static constexpr size_t capacity = 321;
+  portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
+  char value[capacity]{};
+  unsigned revision = 0;
+  std::atomic<unsigned> painted{0};
+  unsigned update(const char *url) {
+    const size_t length = url ? strnlen(url, capacity) : 0;
+    const bool valid = length < capacity && NativeTunnel::trustedLogin(url);
+    portENTER_CRITICAL(&lock);
+    mbedtls_platform_zeroize(value, sizeof(value));
+    if (valid) memcpy(value, url, length);
+    const unsigned changed = ++revision;
+    portEXIT_CRITICAL(&lock);
+    return changed;
+  }
+  bool read(unsigned &previous, char (&copy)[capacity]) {
+    portENTER_CRITICAL(&lock);
+    const bool changed = revision != previous;
+    if (changed) {
+      memcpy(copy, value, sizeof(value));
+      previous = revision;
+    }
+    portEXIT_CRITICAL(&lock);
+    return changed;
+  }
+  ~ApprovalPrompt() { mbedtls_platform_zeroize(value, sizeof(value)); }
+};
+void displayApproval(const char *url, bool canCancel) {
+  auto page = Page::Make(appFonts);
+  page->start(Page::Format{});
+  ReaderShell::status(*page);
+  ReaderShell::text(*page, "Approve this reader", 24, 103, 710, 18);
+  ReaderShell::text(*page, "Open this private Tailscale link on your computer.", 34, 200, 690, 12);
+  int y = 285;
+  std::string_view link(url);
+  while (!link.empty()) {
+    const auto n = std::min<size_t>(36, link.size());
+    ReaderShell::text(*page, std::string(link.substr(0, n)), 34, y, 690, 12);
+    link.remove_prefix(n);
+    y += 48;
+  }
+  if (canCancel)
+    ReaderShell::button(*page, "Cancel", 24, 931, 710, 64);
+  page->paint();
+}
+#endif
+
+const char *routeName(const Catalog::Profile &p) {
+  return p.native ? "Native Tailscale" : p.gateway.empty() ? "Home LAN" : "Assisted gateway";
+}
+bool nativeAvailable() {
+#if RR_HAS_MICROLINK
+  return ReaderPaths::fixtureProfile || Catalog::nativeQualified();
+#else
+  return false;
+#endif
+}
+void displayBusy(const char *operation, size_t bytes, bool cancelled, Catalog::Phase phase) {
   namespace R = ReaderShell;
   auto page = Page::Make(appFonts);
   page->start(Page::Format{});
@@ -69,12 +138,15 @@ void displayBusy(const char *operation, size_t bytes, bool cancelled) {
   R::text(*page, operation, 24, 103, 710, 18);
   R::rule(*page, 24, 136, 710);
   const char *description = "Preparing";
-  switch (Catalog::phase()) {
+  switch (phase) {
   case Catalog::Phase::Preparing:
     break;
   case Catalog::Phase::Joining:
     description = std::string_view(wifi.lastJoinStage()) == "wifi_dhcp" ? "Waiting for DHCP address"
                                                                         : "Joining local Wi-Fi";
+    break;
+  case Catalog::Phase::Tunnel:
+    description = "Connecting this reader to Tailscale";
     break;
   case Catalog::Phase::Resolving:
     description = "Checking service address and private route";
@@ -108,6 +180,24 @@ void displayBusy(const char *operation, size_t bytes, bool cancelled) {
   page->paint();
 }
 } // namespace
+void CatalogController::fixtureApproval(const char *url) {
+#if RR_HAS_MICROLINK
+  if (!ReaderPaths::fixtureProfile)
+    return;
+  static bool visible = false;
+  if (url && strnlen(url, ApprovalPrompt::capacity) < ApprovalPrompt::capacity && NativeTunnel::trustedLogin(url)) {
+    displayApproval(url, false);
+    visible = true;
+  } else if (visible) {
+    auto page = Page::Make(appFonts);
+    page->start(Page::Format{});
+    ReaderShell::status(*page);
+    ReaderShell::text(*page, "Checking reader approval", 24, 103, 710, 18);
+    page->paint();
+    visible = false;
+  }
+#endif
+}
 bool CatalogController::setDemo(const std::string &url, const std::string &pem, const std::string &station,
                                 const std::string &password) {
   if (!fits(url, retained.url) || !fits(pem, retained.ca) || !fits(station, retained.station) ||
@@ -157,46 +247,94 @@ bool CatalogController::demoSleepProbe(bool beforeSleep) {
 }
 const char *
 CatalogController::run(const char *label,
-                       const std::function<const char *(Opds::Transfer &, const Opds::Cancel &)> &operation) {
+                       const std::function<const char *(Opds::Transfer &, const Opds::Cancel &)> &operation,
+                       bool usesCatalog) {
+  std::unique_lock dispatch(operationGate, std::try_to_lock);
+  if (!dispatch)
+    return "Another catalog operation is in progress.";
   if (!progressBoundary) progressBoundary.emplace(ReaderBusy::Action::Network);
   pageLocs.stopControlTask();
   eventMgr.setStayOn(true);
+  const auto &route = (view == View::PROFILE || view == View::PRIVATE) ? draft : profile;
+  const bool native = usesCatalog && !demo && route.native;
   Catalog::phase(Catalog::Phase::Preparing);
-  displayBusy(label, 0, false);
+  // The cancel target and private connection status must be fully painted
+  // before the worker starts Wi-Fi, the control handshake, or catalog TLS.
+  displayBusy(label, 0, false, native ? Catalog::Phase::Tunnel : Catalog::Phase::Preparing);
   wifi.useDemo(demo);
-  struct Job {
-    std::atomic<bool> cancel{}, done{};
-    std::atomic<size_t> bytes{};
+  struct Job : Catalog::NativeCatalogWorker::Job {
+    std::atomic<bool> cancel{};
+    Catalog::ProgressPaint progress;
     const char *error = nullptr;
-    std::function<void()> execute;
+#if RR_HAS_MICROLINK
+    ApprovalPrompt approval;
+#endif
   } job;
   job.execute = [&] {
     Opds::Cancel cancelled = [&] { return job.cancel.load(); };
-    auto https = Catalog::transport(
-        demo ? demoCa.c_str()
-             : ((view == View::PROFILE || view == View::PRIVATE) ? draft.ca : profile.ca).c_str(),
-        cancelled, [&](size_t n) { job.bytes = n; },
-        demo ? std::string{}
-             : ((view == View::PROFILE || view == View::PRIVATE) ? draft.gateway : profile.gateway));
+    auto https = Catalog::transport(demo ? demoCa.c_str() : route.ca.c_str(),
+                                    cancelled, [&](size_t n) { job.progress.received(n); },
+                                    demo ? std::string{} : route.gateway, native ? &route : nullptr);
     Opds::Transfer get = [&](const std::string &url, size_t limit, bool book, const Opds::Sink &sink,
                              std::string &final) -> const char * {
       // Verifying a previously imported file or reconciling its index uses only the card.
-      Catalog::phase(Catalog::Phase::Joining);
+      job.progress.beginRequest();
       const bool firstFixtureFeed = ReaderPaths::fixtureProfile && demo && view == View::HOME;
       if (firstFixtureFeed)
         ReaderSelfTest::catalogStage("wifi-start");
+#if RR_HAS_MICROLINK
+      if (NativeTunnel::active() && (!native || !wifi.connected()) && !stopTunnel())
+        return stoppingNotice;
+#endif
       if (!wifi.startSta(cancelled))
         return cancelled() ? "Download cancelled." : wifiFailure();
       if (firstFixtureFeed)
         ReaderSelfTest::catalogStage("wifi-ready");
+      if (native) {
+#if RR_HAS_MICROLINK
+        if (!nativeAvailable())
+          return "Native Tailscale is awaiting device qualification.";
+        const bool firstConnection = ReaderPaths::fixtureProfile && !NativeTunnel::active();
+        if (firstConnection)
+          ReaderSelfTest::nativeResourceSample("station");
+        Catalog::phase(Catalog::Phase::Tunnel);
+        NativeTunnel::Options opts{route.peer.c_str(), ReaderPaths::fixtureProfile,
+                                   ReaderPaths::fixtureProfile && fixtureRelay,
+                                   ReaderPaths::fixtureProfile ? ReaderSelfTest::nativeFixtureAuthKey() : nullptr};
+        if (auto error = NativeTunnel::start(opts, cancelled, [&](const char *link) {
+              if (link && ReaderPaths::fixtureProfile && ReaderSelfTest::nativeRouteProbe()) {
+                job.cancel = true;
+                return;
+              }
+              const unsigned changed = job.approval.update(link);
+              if (ReaderPaths::fixtureProfile)
+                ReaderSelfTest::nativeFixtureLogin(link);
+              if (!link) {
+                // Finish clearing the private link from the panel before
+                // opening the first catalog socket and its TLS handshake.
+                const auto deadline = esp_timer_get_time() + 6000000;
+                while (!cancelled() && job.approval.painted.load() < changed && esp_timer_get_time() < deadline)
+                  vTaskDelay(pdMS_TO_TICKS(20));
+                if (job.approval.painted.load() < changed)
+                  job.cancel = true;
+              }
+            }))
+          return error;
+        if (cancelled())
+          return "Download cancelled.";
+        if (firstConnection)
+          ReaderSelfTest::nativeResourceSample("map");
+#else
+        return "Native Tailscale is unavailable on this image.";
+#endif
+      }
       return https(url, limit, book, sink, final);
     };
     job.error = operation(get, cancelled);
-    if (job.error || job.cancel.load())
-      wifi.stop();
   };
-  bool powerDown = false;
+  bool powerDown = false, lowBattery = false;
   if (ReaderBattery::pollCritical()) {
+    stopNetwork();
     eventMgr.setStayOn(false);
     return "Transfer interrupted. Battery critically low.";
   }
@@ -206,33 +344,54 @@ CatalogController::run(const char *label,
     job.done.store(true);
     vTaskDelete(nullptr);
   };
-  // miniz archive extraction places an 11 KiB inflator on the caller's stack.
-  constexpr unsigned catalogStackBytes = 24 * 1024;
   if (ReaderPaths::fixtureProfile && demo && view == View::HOME)
     ReaderSelfTest::catalogStage("feed-selected");
-  if (xTaskCreate(task, "rr-catalog", catalogStackBytes, &job, 4, nullptr) != pdPASS)
+  bool submitted = false;
+#if RR_HAS_MICROLINK
+  if (native)
+    submitted = nativeWorker.submit(job);
+  else if (!stopTunnel())
+    job.error = stoppingNotice;
+  else
+#endif
+    submitted = xTaskCreate(task, "rr-catalog", 24 * 1024, &job, 4, nullptr) == pdPASS;
+  if (!submitted && !job.error)
     job.error = "Insufficient memory for catalog task.";
-  else {
+  if (submitted) {
     int64_t nextUpdate = esp_timer_get_time() + 2000000;
-    size_t shown = 0;
-    auto lastPhase = Catalog::phase();
+    bool showingLogin = false;
+#if RR_HAS_MICROLINK
+    unsigned approvalRevision = 0;
+#endif
     while (!job.done.load()) {
-      if (ReaderBattery::pollCritical() && !job.cancel.exchange(true))
-        displayBusy("Battery critically low. Stopping transfer",job.bytes.load(),true);
+#if RR_HAS_MICROLINK
+      char link[ApprovalPrompt::capacity]{};
+      if (job.approval.read(approvalRevision, link)) {
+        const bool show = *link && !job.cancel.load();
+        if (show)
+          displayApproval(link, true);
+        else if (showingLogin && !job.cancel.load())
+          displayBusy(label, job.progress.bytes(), false, Catalog::Phase::Tunnel);
+        showingLogin = show;
+        job.approval.painted.store(approvalRevision);
+      }
+      mbedtls_platform_zeroize(link, sizeof(link));
+#endif
+      if (ReaderBattery::pollCritical()) {
+        lowBattery = true;
+        if (!job.cancel.exchange(true) && !native)
+          displayBusy("Battery critically low. Stopping transfer",job.progress.bytes(),true,Catalog::phase());
+      }
       if (eventMgr.someEventWaiting()) {
         auto e = eventMgr.getEvent();
         powerDown |= e.kind == EventMgr::EventKind::WAKEUP_BUTTON;
         const bool cancelTap = e.kind == EventMgr::EventKind::TAP && ReaderShell::designY(e.y) >= 922;
-        if ((powerDown || cancelTap) && !job.cancel.exchange(true))
-          displayBusy(label, job.bytes.load(), true);
+        if ((powerDown || cancelTap) && !job.cancel.exchange(true) && !native)
+          displayBusy(label, job.progress.bytes(), true, Catalog::phase());
       }
-      auto bytes = job.bytes.load();
-      if (!job.cancel && (bytes != shown || lastPhase != Catalog::phase()) &&
-          esp_timer_get_time() >= nextUpdate) {
-        displayBusy(label, bytes, false);
+      if (!showingLogin && !job.cancel && esp_timer_get_time() >= nextUpdate &&
+          job.progress.update(native, [&](Catalog::Phase phase, size_t bytes) { displayBusy(label,bytes,false,phase); })) {
         nextUpdate = esp_timer_get_time() + 2000000;
-        shown = bytes;
-        lastPhase = Catalog::phase();
       }
       vTaskDelay(pdMS_TO_TICKS(40));
     }
@@ -240,8 +399,19 @@ CatalogController::run(const char *label,
   eventMgr.setStayOn(false);
   if (powerDown)
     sleepAfterOperation = true;
-  if (job.error || job.cancel)
+  if (job.error || job.cancel) {
+    if (job.error != stoppingNotice && !stopNetwork())
+      job.error = stoppingNotice;
+    else if (job.error != stoppingNotice && lowBattery)
+      job.error = "Transfer interrupted. Battery critically low.";
+    else if (!job.error)
+      job.error = "Download cancelled.";
     verified = verifiedAccess = false;
+  }
+#if RR_HAS_MICROLINK
+  if (!NativeTunnel::active())
+    nativeWorker.releaseIfIdle();
+#endif
   if (job.error && !job.cancel.load() && !ReaderPaths::fixtureProfile)
     ReaderHealth::record(ReaderHealth::Fault::Network);
   return job.error;
@@ -293,7 +463,7 @@ void CatalogController::enter() {
     retainForClock = false;
     return show(View::MESSAGE);
   }
-  profile = Catalog::homeProfile();
+  profile = Catalog::selectedProfile();
   draft = profile;
   demo = false;
   view = requested;
@@ -308,25 +478,53 @@ void CatalogController::enter() {
     return message("Cannot read saved queue.", View::HOME);
   draw();
 }
-void CatalogController::idle() {
-  if (view == View::UPLOAD || (view == View::CONFIRM && confirmation == Action::EndServer) || !wifi.running())
-    return;
+bool CatalogController::stopTunnel() {
+#if RR_HAS_MICROLINK
+  if (!NativeTunnel::stop()) {
+    retryStopAt = esp_timer_get_time() + 1000000;
+    return false;
+  }
+  nativeWorker.releaseIfIdle();
+  retryStopAt = 0;
+  return true;
+#else
+  return true;
+#endif
+}
+bool CatalogController::stopNetwork() {
+  if (!stopTunnel())
+    return false;
   wifi.stop();
+  return true;
+}
+void CatalogController::idle() {
+  if (retryStopAt || view == View::UPLOAD || (view == View::CONFIRM && confirmation == Action::EndServer) ||
+      (!wifi.running() && !NativeTunnel::active()))
+    return;
+  if (!stopNetwork())
+    return message(stoppingNotice, view);
   wifi.useDemo(false);
   verified = verifiedAccess = false;
   draw();
 }
-void CatalogController::leave(bool sleep) {
+bool CatalogController::leave(bool sleep, AppController::Ctrl next) {
+  if (!stopTunnel()) {
+    afterStop = next;
+    message(stoppingNotice, View::HOME);
+    return false;
+  }
+  afterStop = AppController::Ctrl::NONE;
   progressBoundary.reset();
   if (UploadSession::status().active || view == View::UPLOAD ||
       (view == View::CONFIRM && confirmation == Action::EndServer))
     stopWebServer();
-  wifi.stop();
+  else
+    wifi.stop();
   wifi.useDemo(false);
   eventMgr.setStayOn(false);
   verified = verifiedAccess = false;
   if (retainForClock && !sleep)
-    return;
+    return true;
   retainForClock = false;
   retryLocation = {};
   repairItem = {};
@@ -341,14 +539,48 @@ void CatalogController::leave(bool sleep) {
   ssid.clear();
   draft = {};
   profile = {};
+  fixtureRelay = false;
   sessionKey.clear();
   hits.clear();
+  return true;
+}
+void CatalogController::finishDisconnect() {
+#if RR_HAS_MICROLINK
+  nativeWorker.releaseIfIdle();
+#endif
+  if (UploadSession::status().active)
+    stopWebServer();
+  else
+    wifi.stop();
+  retryStopAt = 0;
+  verified = verifiedAccess = false;
+  eventMgr.setStayOn(false);
+  if (afterStop != AppController::Ctrl::NONE) {
+    appController.setController(afterStop);
+    afterStop = AppController::Ctrl::NONE;
+  } else {
+    show(View::HOME);
+  }
 }
 void CatalogController::pollSession() {
+#if RR_HAS_MICROLINK
+  if (retryStopAt) {
+    if (retryStopAt > 0 && esp_timer_get_time() >= retryStopAt) {
+      // One automatic retry; a still-live worker retains its netif until
+      // the user retries or the next explicit transition can complete.
+      retryStopAt = -1;
+      if (NativeTunnel::stop())
+        finishDisconnect();
+    }
+    return;
+  }
+#endif
   if (view != View::UPLOAD && !(view == View::CONFIRM && confirmation == Action::EndServer))
     return;
   auto s = UploadSession::status();
   if (!s.active) {
+    if (!stopTunnel())
+      return message(stoppingNotice, View::RECEIVE);
     stopWebServer();
     eventMgr.setStayOn(false);
     return message("Upload session ended.", View::RECEIVE);
@@ -361,7 +593,7 @@ void CatalogController::pollSession() {
   }
 }
 void CatalogController::message(const std::string &s, View v, Action retry) {
-  retryAction = retry;
+  retryAction = s == stoppingNotice ? Action::FinishDisconnect : retry;
   notice = s;
   returnTo = v;
   show(View::MESSAGE);
@@ -467,7 +699,7 @@ void CatalogController::draw() {
         : profile.url.empty() ? "Connect your Kavita library"
                               : "Saved / test and browse",
         Action::Browse);
-    row("Private access", profile.gateway.empty() ? "Home LAN" : "Assisted gateway selected", Action::Private);
+    row("Private access", routeName(profile), Action::Private);
     row("Receive from computer", "Upload EPUBs over a local network", Action::Receive);
     row("Transfers",
         queue.items.empty() ? "No queued transfers" : std::to_string(queue.items.size()) + " transfers",
@@ -529,9 +761,11 @@ void CatalogController::draw() {
     txt(std::string("Wi-Fi association     ") + (up ? "Joined" : "No connection"));
     txt(std::string("DHCP address     ") + (up ? addr : "Not tested"));
     txt(std::string("DNS resolution     ") +
-        (verified ? (Catalog::usedDns() ? "Hostname resolved" : "Numeric address / unused") : "Not tested"));
+        (verified ? (profile.native ? "Provisioned peer address" :
+                     Catalog::usedDns() ? "Hostname resolved" : "Numeric address / unused") : "Not tested"));
     txt(std::string("Private route     ") +
-        (verified ? (Catalog::usedGateway() ? "Reached through selected gateway" : "Direct local subnet")
+        (verified ? (profile.native ? "Reader Tailscale connection" :
+                     Catalog::usedGateway() ? "Reached through selected gateway" : "Direct local subnet")
                   : "Not tested"));
     txt(std::string("Date and time     ") +
         (time(nullptr) >= 1704067200 ? "Clock available" : "Set the clock"));
@@ -544,11 +778,12 @@ void CatalogController::draw() {
   case View::PROFILE:
     title("Catalog profile");
     row("Catalog display name", draft.label, Action::EditName);
-    row("Connection route", draft.gateway.empty() ? "Home LAN" : "Assisted gateway", Action::Private);
+    row("Connection route", routeName(draft), Action::Private);
     row("Private HTTPS OPDS URL", draft.url.empty() ? "Enter private address" : "Address entered / hidden",
         Action::EditAddress);
     row("Certificate trust", draft.ca.empty() ? "Built-in roots" : "Private CA / USB", Action::Roots);
-    row("Receive via USB", "Receive a private URL and optional CA", Action::USB);
+    row("Receive via USB", draft.native ? "Receive catalog address, peer and trust settings" :
+                                          "Receive a private URL and optional CA", Action::USB);
     footer("Cancel", Action::Back, "Test & save", Action::Verify);
     break;
   case View::VERIFY:
@@ -684,9 +919,10 @@ void CatalogController::draw() {
   }
   case View::PRIVATE:
     title("Private access");
-    box("Connection method", draft.gateway.empty() ? "Home LAN" : "Assisted gateway selected");
+    box("Connection method", routeName(draft));
     row("Home LAN", "Reach the private service on this Wi-Fi", Action::Direct);
-    row("Native Tailscale", "Device enrollment awaiting qualification", Action::Native);
+    row("Native Tailscale", nativeAvailable() ? "Connect using this reader identity" :
+                                                  "Device enrollment awaiting qualification", Action::Native);
     row("Assisted gateway", draft.gateway.empty() ? "Enter the trusted local gateway address" : draft.gateway,
         Action::Gateway);
     if (!draft.gateway.empty())
@@ -712,7 +948,8 @@ void CatalogController::draw() {
       remaining.erase(0, cut + 1);
     }
     if (retryAction != Action::Back)
-      button(retryAction == Action::RefreshDownload || retryAction == Action::RefreshCheck ? "Refresh and retry" : "Retry",
+      button(retryAction == Action::FinishDisconnect ? "Retry disconnect" :
+             retryAction == Action::RefreshDownload || retryAction == Action::RefreshCheck ? "Refresh and retry" : "Retry",
              Action::Retry, true);
     if (notice.find("clock") != notice.npos || notice.find("certificate validity") != notice.npos)
       button("Set date and time", Action::SetClock);

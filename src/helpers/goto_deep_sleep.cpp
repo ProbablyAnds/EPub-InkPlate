@@ -27,6 +27,7 @@
 
   #if INKPLATE_6PLUS
   #include "controllers/book_controller.hpp"
+  #include "controllers/native_tunnel.hpp"
   #include "controllers/web_server.hpp"
   #include "controllers/wifi.hpp"
   #include "models/card_writer.hpp"
@@ -35,6 +36,10 @@
   #include "config.hpp"
   #include "reader_paths.hpp"
   bool prepareReaderShutdown(bool sleep) {
+    // The catalog worker owns its sockets until a foreground operation finishes.
+    // Join the tunnel workers while the station interface still exists.
+    if (NativeTunnel::active() &&
+        (eventMgr.stayingOn() || CardWriter::busy() || !NativeTunnel::stop())) return false;
     // Stop admitting uploads first. The server waits for its admitted request.
     stopWebServer();
     if (CardWriter::busy()) return false;
@@ -52,7 +57,9 @@
       }
     }
     wifi.stop();
+    if (wifi.running() || NativeTunnel::active()) return false;
     appController.goingToDeepSleep();
+    if (sleep) ReaderSelfTest::nativeSleepPrepared();
     return true;
   }
   #endif

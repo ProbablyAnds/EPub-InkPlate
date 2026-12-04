@@ -32,7 +32,8 @@ NETWORK_CHECKS = {"ui-title", "isolation", "root", "redirect", "redirect-origin"
 FIXTURE = Path(__file__).resolve().parents[1] / "src/embed/rr-a.epub"
 TOUCH_FRAMES = {"book", "book-menu", "shelf", "find", "results"}
 FRAME_LABELS = {"touchloop": TOUCH_FRAMES, "feedback": {"busy-wait"}, "network": {"download-source"},
-                "netstress": {"download-source"}, "downloaded": {"download-restored"}}
+                "netstress": {"download-source"}, "downloaded": {"download-restored"},
+                "native": {"download-source"}, "nativeres": {"download-restored"}}
 
 
 class Failure(Exception):
@@ -116,8 +117,12 @@ def identify_and_flash(args, image, table):
 
 
 class Link:
-    def __init__(self, serial, run, report, live=False, mac=None, frame_dir=None):
+    def __init__(self, serial, run, report, live=False, mac=None, frame_dir=None, owner_reference=None):
         self.s, self.run, self.report = serial, run, report
+        self.fixture_nonce = run
+        self.owner_reference = owner_reference
+        if owner_reference is not None:
+            report["owner_reference"] = owner_reference.result
         self.overall = time.monotonic() + 720
         self.trace = report["events"]
         self.stage = ""
@@ -130,8 +135,20 @@ class Link:
         self.frame_dir = frame_dir
         self.frames = None
         self.recent_fixture_events = deque(maxlen=32)
+        self.resume_trace_start = 0.0
+        self.matched_elf = None
+        self.unexpected_wait = None
+        self.recovery_saw_loop = False
+        self.native_cold = None
+        self.cold_uart_buffer = bytearray()
+        self.software_fallback = None
+        self.observing_fallback = False
+        self.native_handshake = None
+        self.native_panel_busy = False
 
     def reconnect(self):
+        if self.software_fallback is not None:
+            self.software_fallback.record["interrupted"] = True
         self.s.close()
         deadline = time.monotonic() + 45
         while True:
@@ -155,48 +172,234 @@ class Link:
             raise Failure(self.stage or "serial", "USB serial write failed") from None
 
     def pulse_reset(self):
+        cold = self.native_cold
+        if self.observing_fallback:
+            self.software_fallback.record["host_en_pulses"] += 1
+            raise Failure("native-cold-control", "unexpected EN pulse during unforced software fallback")
+        if cold is not None:
+            cold.check_park(require)
         self.s.dtr = False
         self.s.rts = True
-        time.sleep(.15)
-        self.s.reset_input_buffer()
-        self.s.rts = False
+        try:
+            if cold is None:
+                time.sleep(.15)
+                self.s.reset_input_buffer()
+            else:
+                cold.assert_en()
+                # Begin the purge with EN held low. Give the USB bridge the
+                # full hold interval before it can receive the new ROM banner.
+                if "software_control" in cold.record:
+                    require(self.s.in_waiting == 0, "native-cold-reset", "activity at hardware reset assertion")
+                self.s.reset_input_buffer()
+                self.cold_uart_buffer.clear()
+                if "software_control" in cold.record:
+                    cold.record["during_en"] = self.quiet_uart(22)
+                else:
+                    time.sleep(.15)
+                pending = self.s.in_waiting
+                require(0 <= pending <= 8192 and (not pending or len(self.s.read(pending)) == pending)
+                        and self.s.in_waiting == 0, "native-cold-reset", "UART did not quiesce while EN was asserted")
+                cold.record["uart_capture"] = dict(discarded_during_en=pending, bytes=0, unknown_pre_wait_lines=0,
+                                                   bytes_first_750ms=0, bytes_first_2s=0, release_parser=2,
+                                                   early_lines=[], early_lines_omitted=0)
+        finally:
+            self.s.rts = False
+        if cold is not None:
+            cold.release_en()
+
+    def quiet_uart(self, seconds):
+        """Observe the UART throughout an interval where the parked app or held board must remain quiet."""
+        start = previous = time.monotonic_ns()
+        deadline = start + seconds * 1_000_000_000
+        reads = longest = 0
+        while previous < deadline:
+            data = self.s.read(min(2048, max(1, self.s.in_waiting)))
+            now = time.monotonic_ns()
+            longest = max(longest, (now - previous + 999) // 1000)
+            reads += 1
+            require(not data and longest <= 1_000_000, "native-cold-reset",
+                    "unexpected activity or gap during UART inhibition check")
+            previous = now
+        return dict(span_us=(previous - start) // 1000, reads=reads, max_gap_us=longest, bytes=0)
+
+    def cold_uart_line(self):
+        """Capture short reads, CR-only ROM records and a coalesced application WAIT."""
+        cold, data = self.native_cold, self.cold_uart_buffer
+        while True:
+            boundary = re.search(br"[\r\n]", data)
+            if boundary:
+                end = boundary.start()
+                raw = bytes(data[:end])
+                del data[:end + 1]
+                if raw:
+                    if not cold.wait_seen:
+                        from cold_reset import release_line
+                        # Normal IDF application logs can follow a silent ROM. Bare
+                        # partial boot text can never contribute to the silent alternative.
+                        observation = release_line(raw, False)
+                        capture = cold.record["uart_capture"]
+                        elapsed = (time.monotonic_ns() - cold.release_ns) // 1000
+                        if elapsed <= 750_000:
+                            # Summaries help locate early receive damage without retaining ROM or application strings.
+                            if len(capture["early_lines"]) < 32:
+                                capture["early_lines"].append(dict(after_en_us=elapsed, length=len(raw),
+                                    nonprinting=sum(byte < 32 or byte > 126 for byte in raw),
+                                    kind=observation["event"] if observation else "unclassified"))
+                            else:
+                                capture["early_lines_omitted"] += 1
+                        if observation is None and not re.fullmatch(
+                                rb"(?:\x1b\[[0-9;]{1,12}m)?[IEWD] \([0-9]{1,10}\) [A-Za-z0-9_.-]{1,40}: [^\r\n]{0,1800}", raw):
+                            capture["unknown_pre_wait_lines"] += 1
+                    return raw
+                continue
+            if not data and cold.wait_seen:
+                return self.s.read_until(b"\n", 2048)
+            require(len(data) < 2048, "native-cold-reset", "unterminated UART record in cold boot")
+            count = min(2048 - len(data), max(1, self.s.in_waiting))
+            chunk = self.s.read(count)
+            if not chunk:
+                return b""  # Keep the partial record for the next read.
+            data.extend(chunk)
+            if not cold.wait_seen:
+                elapsed = (time.monotonic_ns() - cold.release_ns) // 1000
+                capture = cold.record["uart_capture"]
+                capture.setdefault("first_byte_us", elapsed)
+                capture["bytes"] += len(chunk)
+                if elapsed <= 750_000:
+                    capture["bytes_first_750ms"] += len(chunk)
+                if elapsed <= 2_000_000:
+                    capture["bytes_first_2s"] += len(chunk)
 
     def boot(self, stage, elf, *, reset=None):
+        self.native_handshake = None
+        self.native_panel_busy = False
         previous = self.stage
+        self.native_cold = None
+        self.cold_uart_buffer.clear()
+        self.observing_fallback = False
+        if stage == "native" and getattr(self, "defer_node_revocation", False):
+            require(previous == "nativeprep" and self.run == self.fixture_nonce and self.matched_elf == elf and
+                    reset is None and self.pending_reboot and not self.disconnected and not self.reopened and
+                    self.trace and self.trace[-1] == dict(boot="nativeprep", step="preflight-complete", status="PASS", value="-"),
+                    "native-cold-control", "unforced reset control requires a completed same-run preflight")
+            from cold_reset import SoftwareFallback
+            self.software_fallback = SoftwareFallback(self.fixture_nonce, elf)
+            self.observing_fallback = True
+            verification = self.report["native_qualification"]["download_verification"]
+            verification["software_reset_control"] = self.software_fallback.record
+        if stage == "nativeres":
+            require(previous == "native" and self.run == self.fixture_nonce and self.matched_elf == elf and
+                    reset is None and self.pending_reboot and not self.disconnected and not self.reopened and
+                    self.trace and self.trace[-1]["boot"] == "native" and self.trace[-1]["step"] == "download-save" and
+                    self.trace[-1]["status"] == "PASS", "native-cold-reset",
+                    "cold resume must follow the same reader's verified native download and saved passage")
+            from cold_reset import BootTrace
+            self.native_cold = BootTrace(self.fixture_nonce, elf)
+            if self.software_fallback is not None:
+                from cold_reset import control_duration
+                control_duration(self.software_fallback.record, self.fixture_nonce, elf, require)
+                self.native_cold.record["software_control"] = self.software_fallback.record
+            self.report["native_qualification"]["download_verification"]["cold_boot_evidence"] = self.native_cold.record
+        window, self.unexpected_wait = self.unexpected_wait, None
+        recovery = None
+        if (stage == "cleanup" and reset is None and window is not None and not self.pending_reboot and
+                not self.disconnected and not self.reopened and
+                window[:3] == (previous, self.fixture_nonce, elf) and self.run == self.fixture_nonce):
+            age = time.monotonic() - window[3]
+            recovery = {"source_boot": previous, "window_age_ms": round(age * 1000), "action": "waiting-for-dispatcher"}
+            self.report["cleanup_recovery"] = recovery
+            # The firmware accepts RR1 for 750 ms, then verifies MATCH for 5 s.
+            # Reserve most of the first window for host scheduling and UART latency.
+            if 0 <= age <= .300:
+                recovery["action"] = "claim-live-window"
+        self.matched_elf = None
+        self.recovery_saw_loop = False
         planned = reset is None and self.pending_reboot
         if reset is None:
             reset = not planned
         self.pending_reboot = False
+        self.hardware_reset_sent = False
         self.stage = stage
         self.recent_fixture_events.clear()
         if stage in FRAME_LABELS and self.frame_dir is not None:
             from reader_trace import FixtureFrames
-            self.frames = FixtureFrames(self.frame_dir, self.run, FRAME_LABELS[stage])
-        if reset:
+            dest = self.frame_dir / "native" if stage in ("native", "nativeres") else self.frame_dir
+            self.frames = FixtureFrames(dest, self.fixture_nonce, FRAME_LABELS[stage])
+        if recovery and recovery["action"] == "waiting-for-dispatcher":
+            self.wait("recovery-dispatcher", timeout=45)
+        if reset and not (recovery and recovery["action"] == "claim-live-window"):
             if self.live:
                 print(f"{stage}: reset", flush=True)
             self.pulse_reset()
+            self.hardware_reset_sent = True
         elif stage == "rearm":
             print("Waiting for the reader to wake. Press Wake if it is sleeping.", flush=True)
         # A failed USB write during the browser stage leaves its bounded 60s
         # acknowledgement timeout running on the reader. Allow it to park itself.
         wait_seconds = 120 if stage == "rearm" else 90 if planned and previous in ("network", "netstress") else 45
-        self.wait("wait-window", wait_window=True, timeout=wait_seconds, parked_from=previous if planned else None)
-        self.send(f"RR1 {self.run} {stage}")
-        value = self.wait("identity", timeout=8)
+        claim = recovery is not None and recovery["action"] == "claim-live-window"
+        if not claim:
+            self.wait("wait-window", wait_window=True, timeout=wait_seconds, parked_from=previous if planned else None)
+        # Park/reset-ready belongs to the preceding boot's nonce. Switch only at
+        # the new boot's WAIT, immediately before its RR1 / MATCH handshake.
+        if self.owner_reference is not None:
+            self.run = self.owner_reference.begin(stage, self.fixture_nonce)
+        command = "nativecore" if stage == "native" and getattr(self,"defer_node_revocation",False) else stage
+        self.send(f"RR1 {self.run} {command}")
+        try:
+            value = self.wait("identity", timeout=2 if claim else 8)
+        except Failure as exc:
+            if not (claim and exc.step == "identity" and exc.reason == "serial deadline expired"):
+                raise
+            # A buffered WAIT can already have expired. A normal dispatcher mark
+            # proves startup finished before we issue an EN pulse for cleanup.
+            recovery["action"] = "expired-before-claim"
+            if not self.recovery_saw_loop:
+                self.wait("recovery-dispatcher", timeout=45)
+            self.pulse_reset()
+            self.hardware_reset_sent = True
+            self.wait("wait-window", wait_window=True, timeout=45)
+            self.send(f"RR1 {self.run} {command}")
+            value = self.wait("identity", timeout=8)
         if value != elf:
             # With no MATCH the bounded firmware handshake returns to ordinary boot.
             self.pending_reboot = True
             raise Failure("identity", "running ELF SHA-256 differs")
-        suffix = f" {self.mac.lower()}" if stage in ("rearm","legacy","ownerpanel") else ""
-        if self.delay_match:
+        suffix = f" {self.mac.lower()}" if stage in ("rearm","legacy","ownerpanel","native","nativeauto","nativederp","nativenode","nativeprep","nativesleep","nativeapply") else ""
+        if self.delay_match or recovery:
             # The USB bridge rebooted the board on re-open before the fixture could
             # park. Keep this verified boot in its five-second pre-I/O handshake.
             time.sleep(4)
             self.delay_match = False
         self.send(f"MATCH {self.run} {elf}{suffix}")
+        self.matched_elf = elf
+        if self.observing_fallback:
+            from cold_reset import control_duration
+            self.software_fallback.record.update(matched_run=self.run, matched_elf=elf, matched_stage=stage)
+            control_duration(self.software_fallback.record, self.run, elf, require)
+            self.observing_fallback = False
+        if self.native_cold is not None:
+            self.native_cold.record.update(matched_run=self.run, matched_elf=elf)
+        if recovery:
+            recovery.update(identity_verified=True, reused_boot=not self.hardware_reset_sent)
 
     def diagnostic(self, raw, stage=None, step=None):
+        if self.observing_fallback:
+            self.software_fallback.observe(raw)
+        if self.native_cold is not None:
+            self.native_cold.observe(raw)
+        if self.stage == "native" and not stage:
+            refresh = re.fullmatch(rb"RRTRACE app ([0-9]{1,12}),7,([0-9]{1,2}),(-[12]|[0-9]{1,8})", raw.strip())
+            if refresh:
+                uptime, mode, detail = map(int, refresh.groups())
+                self.native_panel_busy = detail == -1
+                if self.native_handshake is not None and self.native_panel_busy:
+                    self.native_handshake["refresh_starts"] += 1
+                timeline = self.report.setdefault("recent_native_refresh", [])
+                timeline.append(dict(boot_ms=uptime, mode=mode, detail=detail,
+                                     cycle=getattr(self, "native_cycle", 0)))
+                if len(timeline) > 8:
+                    del timeline[0]
         # Extract only ESP32 exception class, PC, backtrace program counters and ROM reset code.
         # Omit registers, stack/memory dumps, serial payloads and any text that follows these fields.
         sample = {}
@@ -232,6 +435,26 @@ class Link:
             marker = re.fullmatch(rb"RRTRACE app (\d{1,12}),([567]),(-?\d{1,7}),(-?\d{1,7})", raw.strip())
             if marker:
                 self.recent_fixture_events.append(list(map(int, marker.groups())))
+        if self.stage == "resumeui" and step == "resumeui-complete" and len(raw) <= 80 and raw.startswith(b"RRTRACE "):
+            from reader_trace import diagnostic
+            event = diagnostic(raw)
+            if event is not None:
+                widths = {"app": 4, "touch-worker": 3, "touch-event": 1, "touch-nonreport": 1,
+                          "touch-drop": 1, "touch-read-error": 2, "light-enter": 1, "light-wake": 1,
+                          "light-reject": 1, "resume-cleanup": 1}
+                values = event.get("args", [])
+                if (len(values) == widths.get(event["event"]) and
+                        all(-2147483648 <= value <= 4294967295 for value in values) and
+                        (event["event"] != "app" or values[1] in (5, 6, 7, 8, 10)) and
+                        (event["event"] != "resume-cleanup" or 1 <= values[0] <= 6)):
+                    event["host_ms"] = round((time.monotonic() - self.resume_trace_start) * 1000)
+                    trace = self.report.setdefault("resume_ui_trace", [])
+                    if len(trace) == 96:
+                        del trace[16]  # Preserve the first tap and the last 80 observations.
+                        self.report["resume_ui_trace_omitted"] = self.report.get("resume_ui_trace_omitted", 0) + 1
+                    trace.append(event)
+                    if self.live:
+                        print(f"resumeui: {event}", flush=True)
         lamp = re.fullmatch(rb"RRTRACE lamp-source (-?\d{1,3}),(-?\d{1,3}),(-?\d{1,3}),(\d{1,2})", raw.strip())
         if lamp:
             self.report.setdefault("owner_light_boots", []).append(dict(boot=stage or self.stage,
@@ -261,6 +484,21 @@ class Link:
             if driver + b" setup not completed!" in raw:
                 sample["platform_setup_failed"] = driver.decode()
                 break
+        sd_stage = re.search(rb"\b(host init failed|slot init failed|sdmmc_card_init failed|mount_to_vfs failed) \(0x([0-9a-fA-F]{1,8})\)\.", raw)
+        if sd_stage:
+            sample["sd_init_stage"] = sd_stage[1].decode("ascii")
+            sample["sd_init_code"] = int(sd_stage[2], 16)
+        sd_io = re.search(rb"\bsdmmc_io_reset: unexpected return: 0x([0-9a-fA-F]{1,8})\b", raw)
+        if sd_io:
+            sample["sd_io_reset_code"] = int(sd_io[1], 16)
+        if b"Failed to mount filesystem." in raw:
+            sample["sd_mount"] = "filesystem"
+        elif b"Failed to initialize SPI bus for SD Card." in raw:
+            sample["sd_mount"] = "spi-bus"
+        else:
+            sd_error = re.search(rb"Failed to setup the SD card \((ESP_(?:ERR_[A-Z_0-9]{1,40}|FAIL))\)\.", raw)
+            if sd_error:
+                sample["sd_mount"] = sd_error[1].decode("ascii")
         preflight = re.search(rb"RR-ELAN.*Readiness check failed on attempt ([12])", raw)
         elan = re.search(rb"RR-ELAN boot ((?:-?\d{1,6},){13}-?\d{1,6})\s*$", raw)
         bus = re.search(rb"RR-I2C (boot|settled|clear|wire|display|battery|touch-fail|park|touch-off|light-off|card-idle|display-off) ([01]),([01]),([0-9]{1,5}),([0-9])\s*$", raw)
@@ -322,21 +560,33 @@ class Link:
                 break
 
     def wait(self, step, *, wait_window=False, status="PASS", timeout=95, parked_from=None):
-        deadline = min(time.monotonic() + timeout, self.overall)
+        start = time.monotonic()
+        deadline = min(start + timeout, self.overall)
+        if self.stage == "resumeui" and step == "resumeui-complete":
+            self.resume_trace_start = start
         frame_step = "download-frames" if self.stage in ("network", "netstress", "downloaded") else "touch-frames"
         while time.monotonic() < deadline:
             try:
-                raw = self.s.read_until(b"\n", 2048)
+                if self.native_cold is not None and self.native_cold.release_ns is not None and (
+                        not self.native_cold.wait_seen or self.cold_uart_buffer):
+                    raw = self.cold_uart_line()
+                else:
+                    raw = self.s.read_until(b"\n", 2048)
             except OSError:
                 self.disconnected = True
                 raise Failure(step, "USB serial connection lost") from None
             if not raw:
                 continue
+            if raw.startswith(b"RRPRIVATE "):
+                raise Failure("native-login", "unexpected private frame outside the challenge exchange")
             if any(word in raw for word in (b"Guru Meditation", b"panic'ed", b"Task watchdog got triggered",
                                              b"Brownout detector was triggered", b"abort() was called")):
                 self.capture_panic(raw)
                 raise Failure(step, "reader panic, brownout or watchdog")
             line = raw.strip()
+            if self.stage in ("native", "nativeres") and line.startswith(b"RRFRAME "):
+                expected = "download-save" if self.stage == "native" else "download-resume"
+                require(step == expected, "native-frame-scope", "unexpected image outside the verified offline passage")
             if self.stage in FRAME_LABELS and self.frames is not None:
                 try:
                     if self.frames.feed(raw):
@@ -348,9 +598,16 @@ class Link:
             elif self.stage in FRAME_LABELS and line.startswith(f"RRFRAME {self.run} ".encode()):
                 raise Failure(frame_step, "fixture framebuffer destination unavailable")
             self.diagnostic(raw, parked_from, step)
-            if step == "dispatcher" and (mark := re.fullmatch(rb"RRTRACE app ([0-9]{1,12}),10,([13]),0", line)):
-                self.report.setdefault("dispatcher_ready", []).append({"boot": self.stage, "boot_ms": int(mark[1]),
-                    "controller": "library" if mark[2] == b"1" else "book"})
+            mark = re.fullmatch(rb"RRTRACE app ([0-9]{1,12}),10,([13]),0", line)
+            if mark and self.stage == "cleanup" and step in ("identity", "recovery-dispatcher"):
+                self.recovery_saw_loop = True
+                if step == "recovery-dispatcher":
+                    return
+            if step == "dispatcher" and mark:
+                observed = {"boot": self.stage, "boot_ms": int(mark[1]), "controller": "library" if mark[2] == b"1" else "book"}
+                self.report.setdefault("dispatcher_ready", []).append(observed)
+                if self.owner_reference is not None:
+                    self.owner_reference.dispatcher(observed, require)
                 return
             if line == b"RR1 WAIT":
                 if wait_window:
@@ -360,20 +617,42 @@ class Link:
                             self.report["usb_reopen_reset_before_park"] = True
                         self.reopened = False
                     return
+                if (self.stage in ("native", "nativeauto", "nativederp", "nativenode", "nativeprep", "nativeres", "nativesleep", "nativewake") and
+                        self.matched_elf is not None and self.run == self.fixture_nonce):
+                    self.unexpected_wait = (self.stage, self.run, self.matched_elf, time.monotonic())
                 raise Failure(step, "reader restarted before the requested assertion")
             prefix = f"RR1 {self.run} ".encode()
             if not line.startswith(prefix):
                 continue
             if wait_window and parked_from:
+                if line == prefix + b"reset-ready FAIL sd-pad-isolation":
+                    self.trace.append({"boot": parked_from, "step": "reset-ready", "status": "FAIL", "value": "sd-pad-isolation"})
+                    self.pending_reboot = True  # The firmware returns to owner on its bounded timer.
+                    raise Failure("reset-ready", "SD MISO RTC pad isolation failed before the external reset")
                 if line == prefix + b"reset-ready READY -":
+                    if self.observing_fallback:
+                        require(parked_from == "nativeprep" and self.software_fallback.park_ns is None,
+                                "native-cold-control", "unforced fallback requires one matching park")
+                        self.software_fallback.park()
+                        self.trace.append(dict(boot=parked_from, step="reset-ready", status="READY", value="-"))
+                        parked_from = None
+                        continue
+                    if self.native_cold is not None:
+                        require(parked_from == "native" and self.run == self.fixture_nonce,
+                                "native-cold-reset", "foreign fixture park")
+                        self.native_cold.park()
                     self.trace.append({"boot": parked_from, "step": "reset-ready", "status": "READY", "value": "-"})
                     if self.live:
                         print(f"{parked_from}: quiesced, USB reset for {self.stage}", flush=True)
                     # Original 6PLUS lab reader needed four seconds of panel/peripheral
                     # quiescence after rendering before its next externally requested reset.
                     # This wait belongs to the USB harness and never delays ordinary reading.
-                    time.sleep(4)
+                    if self.native_cold is not None and "software_control" in self.native_cold.record:
+                        self.native_cold.record["before_en"] = self.quiet_uart(4)
+                    else:
+                        time.sleep(4)
                     self.pulse_reset()
+                    self.hardware_reset_sent = True
                     parked_from = None
                 # A timed-out prior handshake can emit its terminal failure just before parking.
                 continue
@@ -381,12 +660,36 @@ class Link:
             require(len(fields) == 3 and re.fullmatch(r"[a-z0-9-]{1,40}", fields[0]),
                     step, "malformed serial test event")
             name, outcome, value = fields
+            if name == "native-login":
+                require(outcome == "READY", name, "invalid private display request")
+                from native_qualification import private_login
+                private_login(self, value, require)
+                continue
+            if self.stage.startswith("native"):
+                from native_qualification import RESOURCE_SAMPLES, public_observation
+                name, value = public_observation(name, outcome, value, step, require)
             # Keep only structured observations. Owner titles, endpoints and all raw logs are excluded.
             require(re.fullmatch(r"[A-Za-z0-9.,:_-]{1,80}", value), name, "malformed observation")
             self.trace.append({"boot": self.stage, "step": name, "status": outcome,
                                "value": "local endpoint" if name == "upload" and outcome == "READY" else value})
             if self.live:
                 print(f"{self.stage}: {name} {outcome} {self.trace[-1]['value']}", flush=True)
+            if self.stage.startswith("native") and outcome == "OBSERVED" and name == "native-path":
+                tx, rx, relay, err = (int(n, 16) for n in value.split(","))
+                self.report.setdefault("native_path_diagnostics", []).append(dict(
+                    boot=self.stage, native_cycle=getattr(self, "native_cycle", 0), handshake_tx=tx, handshake_rx=rx,
+                    relay_stage=("none", "dns-or-tcp", "tls", "authentication", "ready")[relay],
+                    socket_errno=err if err < 2**31 else err - 2**32))
+                continue
+            if self.stage.startswith("native") and outcome == "OBSERVED" and name in ("native-map-stack", "native-map-node"):
+                previous = self.report.get("resources", [])
+                require(previous and previous[-1]["boot"] == self.stage and previous[-1]["sample"] == "native-map",
+                        name, "observation sampled outside its control map")
+                if name == "native-map-stack":
+                    previous[-1]["tunnel_worker_stack_low_water_bytes"] = int(value)
+                else:
+                    previous[-1]["node_fingerprint"] = value
+                continue
             if outcome == "OBSERVED" and name == "touch-sensor-check":
                 require(re.fullmatch(r"[0-3],[0-3],[0-9]+", value), name, "invalid sensor response")
                 axes, irq, stack = map(int, value.split(","))
@@ -406,6 +709,14 @@ class Link:
                 require(value in NETWORK_CHECKS, name, "unknown catalog assertion")
                 self.report.setdefault("catalog_assertions", {})[value] = "PASS"
                 continue
+            if outcome == "OBSERVED" and name in ("revoke-node", "revoke-before", "revoke-after"):
+                require(self.stage in ("native","nativenode"), "revoke-evidence", "unexpected revocation observation")
+                from native_qualification import observe_revocation
+                store="native_qualification" if self.stage=="native" else "native_node_revocation"
+                observe_revocation(self.report[store], name, value, require)
+                continue
+            if self.stage=="native" and outcome=="OBSERVED" and name.startswith("catalog-key-"):
+                continue
             if outcome == "OBSERVED" and name == "catalog-stage":
                 require(value in ("params-accepted","shelf-ready","profile-validated","online-home",
                                   "feed-selected","wifi-start","wifi-ready","tls-start","root-feed",
@@ -415,7 +726,7 @@ class Link:
                 require(re.fullmatch(r"\d+,\d+,\d+,\d+,\d+",value),name,"invalid idle observation")
                 continue
             if outcome == "OBSERVED" and name in ("download-sha256", "download-resume-sha256"):
-                hashes = self.report["download_verification"]
+                hashes = download_verification(self)
                 key = "card_after_reset_sha256" if name == "download-resume-sha256" else "card_before_reset_sha256"
                 hashes[key] = value
                 require(value == hashes["fixture_sha256"], name, "on-card EPUB SHA-256 differs from source")
@@ -432,12 +743,31 @@ class Link:
             if outcome == "OBSERVED" and name in ("resume-nvs", "resume-render-position"):
                 require(re.fullmatch(r"-?[0-9]+,-?[0-9]+", value), name, "invalid fixture passage")
                 continue
-            if outcome == "METRIC" and name in ("ready-resources", "catalog-resources", "render-resources", "reconnect-1", "reconnect-10", "first-join", "first-get", "stress-failure"):
+            if outcome == "METRIC" and (name in ("ready-resources", "catalog-resources", "render-resources", "reconnect-1",
+                                                "reconnect-10", "first-join", "first-get", "stress-failure") or
+                                        (self.stage.startswith("native") and name in RESOURCE_SAMPLES)):
                 nums = value.split(",")
                 require(len(nums) == 8 and all(n.isdecimal() for n in nums), name, "invalid resource report")
                 labels = ("internal_free", "internal_low_water", "internal_largest", "psram_free",
                           "psram_low_water", "psram_largest", "stack_low_water", "boot_ms")
                 sample = dict(boot=self.stage, sample=name, **dict(zip(labels, map(int, nums))))
+                if self.stage == "native" and name == "native-station":
+                    self.native_handshake = dict(cycle=getattr(self, "native_cycle", 0),
+                                                 station_ms=sample["boot_ms"], refresh_starts=0,
+                                                 panel_active_at_station=self.native_panel_busy)
+                    self.report.setdefault("native_handshake_display", []).append(self.native_handshake)
+                elif self.stage == "native" and name == "native-map" and self.native_handshake is not None:
+                    self.native_handshake.update(map_ms=sample["boot_ms"], panel_active_at_map=self.native_panel_busy)
+                    self.native_handshake = None
+                if self.stage in ("native", "nativeauto", "nativederp", "nativenode") and name.startswith("native-"):
+                    sample["native_cycle"] = getattr(self, "native_cycle", 0)
+                    anchor = "native-station" if name == "native-map" else "native-map"
+                    if name != "native-station":
+                        preceding = next((r for r in reversed(self.report.get("resources", [])) if
+                                          r["boot"] == self.stage and r.get("native_cycle") == sample["native_cycle"]
+                                          and r["sample"] == anchor), None)
+                        if preceding and preceding["boot_ms"] <= sample["boot_ms"]:
+                            sample["ms_since_" + anchor.removeprefix("native-")] = sample["boot_ms"] - preceding["boot_ms"]
                 self.report.setdefault("resources", []).append(sample)
                 if self.stage in ("resume", "start", "extstart") and name in ("ready-resources", "render-resources"):
                     # Conservative margins below the measured original I6P's 137KiB internal
@@ -460,9 +790,12 @@ class Link:
             if name in ("save", "resume", "download-save", "download-resume", "capacity-cleanup",
                         "sleep-wake-page", "touch-complete", "cleanup", "legacy-bound", "display-ui",
                         "publisher-save", "publisher-resume", "feedback-fresh-back", "resumeui-complete",
-                        "idle-never-external-wake","idle-sample"):
+                        "idle-never-external-wake","idle-sample","keyshift-letters","preflight-complete","native-sleep-wake",
+                        "native-probe-complete","node-complete"):
                 self.pending_reboot = True
             require(name == step and outcome == status, step, "unexpected serial test event: " + name)
+            if name == "owner-context" and self.owner_reference is not None:
+                self.owner_reference.compare(value, require)
             required = {"app-ready": "ready-resources", "forward-page": "render-resources", "catalog": "catalog-resources"}.get(name)
             if required:
                 require(any(m["boot"] == self.stage and m["sample"] == required
@@ -1029,14 +1362,20 @@ def record_lan_fixture(report, stats_path):
     report["lan_fixture_counts"] = {key: stats[key] for key in counters if type(stats.get(key)) is int}
 
 
+def download_verification(link):
+    if getattr(link, "stage", "") in ("native", "nativeres"):
+        return link.report["native_qualification"]["download_verification"]
+    return link.report["download_verification"]
+
+
 def record_download_frame(link, label, page):
     body = getattr(link.frames, "passage_bodies", {}).get(label)
     if body is not None:
-        link.report["download_verification"].setdefault("passage_frames", {})[label] = {**body, "page": page}
+        download_verification(link).setdefault("passage_frames", {})[label] = {**body, "page": page}
 
 
 def verify_download_frames(link, saved, restored):
-    captures = link.report["download_verification"].get("passage_frames", {})
+    captures = download_verification(link).get("passage_frames", {})
     if captures:
         require(captures.keys() == {"download-source", "download-restored"}, "download-frames",
                 "one acquired-passage capture is missing")
@@ -1120,13 +1459,15 @@ def qualify_network(link, elf, args, station):
 
 def exercise(link, elf, args):
     offline_only = getattr(args, "offline_only", False)
+    node_only = getattr(args,"native_node_revocation",None)
+    route_probe = getattr(args, "native_probe", None) or node_only
     if getattr(args,"legacy_inventory",None) and not args.cleanup_run:
         bind_legacy(link,elf,args.legacy_inventory)
     link.boot("owner", elf)
     link.ready()
     prior = link.wait("owner-context")
     link.wait("dispatcher", timeout=12)
-    if getattr(args,"owner_check",False):
+    if getattr(args,"owner_check",False) or getattr(args, "activate_qualified_native", None):
         link.report["owner_restored"]=True
         return
     if args.cleanup_run:
@@ -1144,11 +1485,11 @@ def exercise(link, elf, args):
     installed_fixture = None
     station = {}
     try:
-        if not offline_only:
+        if not offline_only and not route_probe:
             station = load_station(args.station_profile)
         if args.inject == "image":
             link.boot("start", "0" * 64)
-        start = "extstart" if args.extended else "start"
+        start = "extstart" if args.extended or getattr(args, "resume_diagnostic", False) else "start"
         link.boot("missing" if args.inject == "missing" else start, elf)
         fixtures = True
         if args.inject == "serial":
@@ -1156,7 +1497,7 @@ def exercise(link, elf, args):
             link.s.close()
             link.wait("fixture-count")
         saved = offline(link)
-        if not getattr(args, "network_only", False):
+        if not route_probe and not getattr(args, "network_only", False) and not getattr(args, "native_only", False) and not getattr(args, "native_preflight", False):
             exercise_controls(link, elf, args, saved)
         if getattr(args, "interaction_checks", False):
             qualify_interactions(link, elf)
@@ -1185,8 +1526,22 @@ def exercise(link, elf, args):
                         bench["open_keyboard_type_and_submit_ms"] = int(total[0])
                     link.report.setdefault("card_benchmarks", []).append(bench)
             link.report["capacity"] = "PASS"
-        if not offline_only:
+        if not route_probe and (getattr(args, "phase2_checks", False) or getattr(args, "native_profile", None)):
+            link.boot("keyshift", elf)
+            link.ready()
+            require(link.wait("keyshift-letters") == "26", "keyshift-letters", "Shift glyphs differ")
+            link.report["keyboard_shift"] = "PASS"
+        if not route_probe and not offline_only and not getattr(args, "native_only", False) and not getattr(args, "native_preflight", False):
             installed_fixture = qualify_network(link, elf, args, station)
+        if getattr(args, "native_profile", None):
+            from native_qualification import qualify, qualify_preflight
+            if not route_probe:
+                qualify_preflight(link, elf, args, sys.modules[__name__])
+            if node_only:
+                from node_qualification import qualify_node
+                qualify_node(link,elf,args,sys.modules[__name__])
+            elif not getattr(args, "native_preflight", False):
+                qualify(link, elf, args, sys.modules[__name__])
         if getattr(args, "publisher_font", False):
             qualify_publisher_font(link, elf)
         if getattr(args, "idle_timers", False):
@@ -1356,8 +1711,16 @@ def start_review(serial, report, log_path):
     offline_only = report.get("qualification_scope") == "offline-only"
     expected_network = "NOT RUN" if offline_only else "PASS"
     final_boots = ("owner",) if offline_only else ("demo", "owner")
-    require(report.get("offline") == "PASS" and report.get("network") == expected_network and
-            report.get("touch_loop", {}).get("status") == "PASS" and report.get("owner_restored") and
+    scopes_passed = (report.get("offline") == "PASS" and report.get("network") == expected_network and
+                     report.get("touch_loop", {}).get("status") == "PASS")
+    if report.get("owner_activation") == "PASS":
+        evidence = report.get("activation_evidence", {})
+        native_passed = report.get("native") == "PASS" or (evidence.get("native") == "PASS" and
+                        re.fullmatch(r"[0-9a-f]{24}", evidence.get("native_run", "")))
+        scopes_passed = native_passed and all(
+            evidence.get(k) == "PASS" for k in ("offline", "network", "touch_loop"))
+        final_boots = ("owner",)
+    require(scopes_passed and report.get("owner_restored") and
             report.get("dispatcher_ready") and report["dispatcher_ready"][-1]["boot"] in final_boots,
             "review-listener", "completed tests and a live owner dispatcher are required")
     from reader_trace import start_review_listener
@@ -1373,11 +1736,42 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--build-dir", type=Path, required=True)
     scope = p.add_mutually_exclusive_group()
+    scope.add_argument("--native-preflight", action="store_true", help="exercise fresh private challenges, cancel, expiry and radio-off without owner interaction")
+    scope.add_argument("--native-only", action="store_true", help="verify the installed image and run the native device suite with isolated reading state")
+    scope.add_argument("--native-node-revocation", type=Path, metavar="CORE", help="verify one separate ephemeral node against a completed native core report")
+    p.add_argument("--native-core-sha256", help="SHA-256 of the unmodified native core report")
+    p.add_argument("--defer-node-revocation", action="store_true", help="run all native checks except disposable-node enrollment")
+    p.add_argument("--native-node-receipt",type=Path,help="completed standalone node-expiry receipt for saved-report activation")
+    p.add_argument("--native-node-receipt-sha256",help="SHA-256 of the standalone receipt")
     scope.add_argument("--network-only", action="store_true",
                        help="after qualifying the disposable two-book shelf, run only acquisition and intake")
+    scope.add_argument("--native-probe", choices=("automatic", "derp", "revoked"),
+                       help="diagnose one trusted EPUB acquisition with the existing reader identity on the installed image")
     scope.add_argument("--offline-only", action="store_true",
                        help="run the selected offline checks and restore the owner profile without using a LAN fixture")
+    scope.add_argument("--resume-diagnostic", action="store_true",
+                       help="repeat the extended fixture setup, settings and dedicated Library Resume on the installed image")
+    scope.add_argument("--activate-qualified-native", nargs=3, type=Path,
+                       metavar=("OFFLINE_REPORT", "LAN_REPORT", "NATIVE_REPORT"),
+                       help="apply a previously qualified reader identity after all three physical suites pass on the installed image")
     p.add_argument("--interaction-checks", action="store_true", help="replay contacts during full refresh, grayscale, brightness drags and dedicated Library Resume")
+    p.add_argument("--phase2-checks", action="store_true", help="also compare all 26 Shift glyphs on the physical reader")
+    p.add_argument("--native-profile", type=Path, help="0600 restricted catalog profile for the physical reader's own tunnel")
+    p.add_argument("--travel-station", type=Path, help="0600 temporary native test station credentials; otherwise use the reader's configured station")
+    p.add_argument("--nas-lan-address", help="known NAS LAN IPv4 to block and verify at the reader's Wi-Fi interface")
+    p.add_argument("--native-auth-key-file", type=Path, help="optional mode-0600 single-use tagged reader enrollment key")
+    p.add_argument("--native-revocation-key-file", type=Path, help="optional separate single-use tagged enrollment key for the sacrificial RAM-only node")
+    p.add_argument("--native-revocation-report", type=Path,
+                   help="revalidate a completed physical node expiry from the authorized interrupted same-image run")
+    p.add_argument("--native-revocation-sha256", type=str.lower,
+                   help="expected SHA-256 of the original public revocation report bytes")
+    p.add_argument("--catalog-binding-file", type=Path, help="owner-only 32-byte HMAC key for on-reader catalog credential receipts")
+    p.add_argument("--catalog-key-evidence", type=Path, help="public manifest of five independent physical catalog key receipts")
+    p.add_argument("--catalog-key-evidence-sha256", type=str.lower, help="expected SHA-256 of the catalog key manifest")
+    p.add_argument("--activate-with", nargs=2, type=Path, metavar=("OFFLINE_REPORT", "LAN_REPORT"),
+                   help="after live native qualification, verify both same-image reports and activate the handoff identity")
+    p.add_argument("--owner-reference", type=Path, help="compare normal owner state against a registered preflash report")
+    p.add_argument("--private-login-display", action="store_true", help="allow a local private desktop display during reader enrollment")
     p.add_argument("--publisher-font", action="store_true", help="stream a compact IDPF-obfuscated EPUB and verify its rendered face and offline resume")
     p.add_argument("--idle-sample",action="store_true",help="characterize a separate three-second fixture timer before the full idle test")
     p.add_argument("--idle-timers", action="store_true", help="measure the real ten-minute timeout and externally wake Never")
@@ -1403,6 +1797,68 @@ def main():
     p.add_argument("--reports", type=Path, help="local report directory (default build-dir/test-reports)")
     p.add_argument("--review-log", type=Path, help="keep a passive redacted trace of the final review on the same USB session")
     args = p.parse_args()
+    if (bool(args.catalog_key_evidence) != bool(args.catalog_key_evidence_sha256) or
+            (args.catalog_key_evidence_sha256 and not re.fullmatch("[0-9a-f]{64}", args.catalog_key_evidence_sha256))):
+        p.error("--catalog-key-evidence requires its --catalog-key-evidence-sha256")
+    if args.defer_node_revocation and (not (args.native_only and args.test_only and args.owner_reference) or
+            args.native_auth_key_file or args.native_revocation_key_file or args.private_login_display or
+            args.native_revocation_report or args.catalog_key_evidence or args.activate_with):
+        p.error("--defer-node-revocation requires unattended --native-only --test-only --owner-reference")
+    if (bool(args.native_node_revocation)!=bool(args.native_core_sha256) or
+            args.native_core_sha256 and not re.fullmatch("[0-9a-f]{64}",args.native_core_sha256)):
+        p.error("--native-node-revocation requires its exact --native-core-sha256")
+    if args.native_node_revocation and (not (args.test_only and args.native_profile and args.owner_reference) or
+            args.native_auth_key_file or bool(args.private_login_display)==bool(args.native_revocation_key_file) or
+            args.inject or args.extended or args.publisher_font or args.reconnects or args.review_log):
+        p.error("--native-node-revocation requires installed firmware, owner reference, and one disposable authorization method")
+    if (bool(args.native_node_receipt)!=bool(args.native_node_receipt_sha256) or
+            args.native_node_receipt_sha256 and not re.fullmatch("[0-9a-f]{64}",args.native_node_receipt_sha256) or
+            args.native_node_receipt and (not args.activate_qualified_native or args.native_revocation_report or args.catalog_key_evidence)):
+        p.error("--native-node-receipt requires its SHA-256 and --activate-qualified-native with the matching core")
+    if args.native_probe == "revoked" and not args.catalog_binding_file:
+        p.error("--native-probe revoked requires --catalog-binding-file")
+    if args.catalog_binding_file and not (args.test_only and args.owner_reference and
+            (args.native_probe in ("automatic","revoked") or args.native_only and args.catalog_key_evidence)):
+        p.error("--catalog-binding-file requires an installed-image catalog key probe or native qualification with --owner-reference")
+    if args.catalog_key_evidence and not (args.test_only and args.owner_reference and
+            (args.native_only and args.catalog_binding_file or args.activate_qualified_native)):
+        p.error("--catalog-key-evidence requires full installed native qualification and catalog binding, or saved-report activation")
+    if (bool(args.native_revocation_report) != bool(args.native_revocation_sha256) or
+            (args.native_revocation_sha256 and not re.fullmatch("[0-9a-f]{64}", args.native_revocation_sha256))):
+        p.error("--native-revocation-report requires its --native-revocation-sha256")
+    if args.native_revocation_report and (not args.test_only or not args.owner_reference or
+            not (args.native_only or args.activate_qualified_native) or args.activate_with or args.inject or
+            args.private_login_display or args.native_auth_key_file or args.native_revocation_key_file):
+        p.error("--native-revocation-report requires an unattended installed-image native run or saved-report activation with --owner-reference")
+    if args.activate_qualified_native and (not args.test_only or not args.native_profile or not args.owner_reference or
+            args.activate_with or args.owner_check or args.demo_only or args.cleanup_run or args.inject or args.extended or
+            args.private_login_display or args.native_auth_key_file or args.native_revocation_key_file):
+        p.error("saved-report activation requires --test-only, --native-profile and --owner-reference")
+    if args.resume_diagnostic:
+        if (not args.test_only or args.inject or args.review_log or args.extended or args.publisher_font or
+                args.phase2_checks or args.idle_timers or args.idle_sample):
+            p.error("--resume-diagnostic requires --test-only and targets the settings, feedback and resume checks")
+        args.offline_only = True
+        args.interaction_checks = True
+    if args.activate_with and not (args.native_only and args.test_only and args.native_profile and
+                                   not args.inject and not args.cleanup_run):
+        p.error("--activate-with requires --native-only --test-only --native-profile and a successful full native run")
+    if args.native_only and (not args.native_profile or not args.test_only):
+        p.error("--native-only requires --native-profile and --test-only")
+    if args.native_probe and (not args.test_only or not args.native_profile or args.native_auth_key_file or
+                              args.native_revocation_key_file or args.private_login_display or args.review_log or
+                              args.interaction_checks or args.extended or args.publisher_font or args.idle_timers or
+                              args.idle_sample or args.phase2_checks or args.reconnects):
+        p.error("--native-probe requires --test-only, --native-profile and an existing identity; it runs one acquisition")
+    if args.native_preflight and (not args.native_profile or args.native_auth_key_file or
+                                  args.native_revocation_key_file or args.private_login_display):
+        p.error("--native-preflight requires --native-profile and automatic, unapproved challenges")
+    if not args.activate_qualified_native and bool(args.native_profile) != bool(args.nas_lan_address):
+        p.error("--native-profile and --nas-lan-address are required together")
+    if args.native_profile and (args.demo_only or args.owner_check or args.cleanup_run or args.inject or args.offline_only):
+        p.error("native qualification requires a complete fixture run")
+    if (args.travel_station or args.native_auth_key_file or args.native_revocation_key_file or args.private_login_display) and not args.native_profile:
+        p.error("native provisioning arguments require --native-profile")
     if args.offline_only and (args.demo_only or args.cleanup_run or args.owner_check or args.reconnects):
         p.error("--offline-only is incompatible with --demo-only, --cleanup-run, --owner-check and --reconnects")
     if args.review_log is not None and (args.demo_only or args.cleanup_run or args.inject):
@@ -1418,6 +1874,8 @@ def main():
     if args.cleanup_run and (not args.test_only or args.inject or not re.fullmatch("[a-f0-9]{24}", args.cleanup_run)):
         p.error("--cleanup-run requires a 24-digit hex run ID, --test-only and no injected fault")
     run = args.cleanup_run or secrets.token_hex(12)
+    if args.live:
+        print(f"Registered fixture run {run}", flush=True)
     reports = args.reports or args.build_dir / "test-reports"
     reports.mkdir(parents=True, exist_ok=True)
     operation = "cleanup" if args.cleanup_run else ("verify-installed" if args.test_only else "flash-and-test")
@@ -1425,12 +1883,19 @@ def main():
         operation = "demo-rearm"
     if args.owner_check:
         operation="owner-check"
-    report = {"run": run, "operation": operation, "offline": "NOT RUN", "network": "NOT RUN", "owner_restored": False, "events": []}
+    if args.activate_qualified_native:
+        operation = "activate-qualified-native"
+    report = {"run": run, "operation": operation, "offline": "NOT RUN", "network": "NOT RUN", "native": "NOT RUN", "owner_restored": False, "events": []}
     if args.offline_only:
-        report["qualification_scope"] = "offline-only"
+        report["qualification_scope"] = "resume-diagnostic" if args.resume_diagnostic else "offline-only"
     try:
         image, table, elf, digest, build = build_image(args.build_dir)
-        report.update({"build": build, "app_sha256": digest, "elf_sha256": elf, "app_bytes": image.stat().st_size})
+        report.update({"build": build, "app_sha256": digest, "elf_sha256": elf, "app_bytes": image.stat().st_size,
+                       "factory_slot_bytes": SLOT, "factory_free_bytes": SLOT - image.stat().st_size})
+        reference = None
+        if args.owner_reference and not args.demo_only:
+            from owner_reference import OwnerReference
+            reference = OwnerReference(args.owner_reference, require)
         import serial
         # Coordinate repeated runners by resolved character device identity, including aliases.
         dev = Path(args.port).resolve(strict=True)
@@ -1446,22 +1911,41 @@ def main():
             s.dtr = s.rts = False
             s.port = args.port
             with s:
-                link = Link(s, run, report, args.live, args.expected_mac, reports / "frames" / run)
+                link = Link(s, run, report, args.live, args.expected_mac, reports / "frames" / run, reference)
                 if args.demo_only:
                     rearm_demo(link, elf, args)
                 else:
                     exercise(link, elf, args)
+                    if args.activate_with or args.activate_qualified_native:
+                        from native_activation import activate
+                        activate(link, elf, args, sys.modules[__name__])
+                    if reference is not None:
+                        reference.finish(link, require)
                     if args.review_log is not None:
                         start_review(s, report, args.review_log)
         report["status"] = "PASS"
     except Failure as e:
         report.update(status=e.status, first_failing_step=e.step, reason=e.reason)
+        if "native_route_probe" in report:
+            report["native_route_probe"]["status"] = e.status
+        if report.get("native_preflight", {}).get("status") == "IN PROGRESS":
+            report["native_preflight"]["status"] = e.status
+            if not args.native_preflight:
+                report["native"] = "BLOCKED"
+        if report["native"] == "IN PROGRESS": report["native"] = e.status
         if not args.offline_only and (report["network"] == "IN PROGRESS" or e.step == "catalog"):
             report["network"] = e.status
-        elif report["offline"] == "NOT RUN" and any(x["boot"] in ("start", "extstart", "missing") for x in report["events"]):
+        elif not args.native_probe and report["offline"] == "NOT RUN" and any(x["boot"] in ("start", "extstart", "missing") for x in report["events"]):
             report["offline"] = e.status
     except (OSError, ValueError, KeyError, ImportError, http.client.HTTPException) as e:
         report.update(status="FAIL", first_failing_step="runner", reason=f"{type(e).__name__}: runner dependency, input or I/O error")
+        if "native_route_probe" in report:
+            report["native_route_probe"]["status"] = "FAIL"
+        if report.get("native_preflight", {}).get("status") == "IN PROGRESS":
+            report["native_preflight"]["status"] = "FAIL"
+        if report["native"] == "IN PROGRESS": report["native"] = "FAIL"
+        if report.get("native_node_revocation",{}).get("status") == "IN PROGRESS":
+            report["native_node_revocation"]["status"] = "FAIL"
         if report["network"] == "IN PROGRESS":
             report["network"] = "FAIL"
     path = reports / ((run + "-cleanup-" + secrets.token_hex(4) if args.cleanup_run else run) + ".json")

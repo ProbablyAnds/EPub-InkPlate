@@ -1,6 +1,8 @@
 #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
 #include "controllers/catalog_profile.hpp"
 #include "models/opds.hpp"
+#include "controllers/native_catalog_target.hpp"
+#include "esp_app_desc.h"
 #include "models/edition_digest.hpp"
 #include "driver/uart.h"
 #include "esp_random.h"
@@ -81,7 +83,7 @@ bool clearFixture() {
   if (err != ESP_OK || open(nullptr, NVS_READWRITE, &h) != ESP_OK)
     return false;
   // Remove the claim last. A reset halfway through leaves cleanup retryable.
-  for (const char *key : {"station", "forget", "catalog_label", "profile", "run"}) {
+  for (const char *key : {"station", "forget", "catalog_label", "profile", "native_profile", "native_selected", "run"}) {
     err = nvs_erase_key(h, key);
     if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND)
       break;
@@ -124,15 +126,35 @@ bool validCa(const std::string &pem) {
   return valid;
 }
 bool clearFixtureSettings() { return SettingsStore::clearFixture(); }
-Profile homeProfile() {
-  Profile result;
+static Profile emptyProfile(bool native) {
+  Profile profile;
+  profile.native = native;
+  if (native)
+    profile.label = "Private catalog";
+  return profile;
+}
+static Profile readProfile(bool native) {
+  Profile result = emptyProfile(native);
   nvs_handle_t h;
   if (SettingsStore::open("rr_catalog_v1", NVS_READONLY, &h) != ESP_OK)
     return result;
   size_t n = 0;
-  if (nvs_get_blob(h, "profile", nullptr, &n) == ESP_OK && n > 0 && n <= PROFILE_LIMIT) {
+  if (nvs_get_blob(h, native ? "native_profile" : "profile", nullptr, &n) == ESP_OK && n > 0 && n <= PROFILE_LIMIT) {
     std::string s(n, '\0');
-    if (nvs_get_blob(h, "profile", s.data(), &n) == ESP_OK) {
+    if (nvs_get_blob(h, native ? "native_profile" : "profile", s.data(), &n) == ESP_OK) {
+      const bool overlay = s.starts_with("RRN1\n");
+      if (native != overlay) {
+        nvs_close(h);
+        return result;
+      }
+      if (overlay) {
+        s.erase(0, 5);
+        const auto split = s.find('\n');
+        if (split != s.npos) {
+          result.peer = s.substr(0, split);
+          s.erase(0, split + 1);
+        }
+      }
       bool keyed = s.starts_with("RR3\n");
       if (keyed || s.starts_with("RR2\n")) {
         s.erase(0, 4);
@@ -166,10 +188,74 @@ Profile homeProfile() {
     result.key = Opds::digestText(result.url);
   if (!result.url.empty() &&
       (result.key.size() != 64 || result.key.find_first_not_of("0123456789abcdef") != result.key.npos))
-    return {};
+    return emptyProfile(native);
+  if (native && !result.url.empty() &&
+      (!overlayPeer(result.peer) || !result.gateway.empty() || nativeHostname(result.url, "").empty()))
+    return emptyProfile(true);
   return result;
 }
-bool saveHome(const Profile &profile) {
+Profile homeProfile() { return readProfile(false); }
+Profile nativeProfile() { return readProfile(true); }
+
+static constexpr const char *qualifiedKey = "qualified_elf";
+bool nativeQualified() {
+#if RR_HAS_MICROLINK
+  if (ReaderPaths::fixtureProfile)
+    return false;
+  nvs_handle_t h;
+  if (nvs_open("rr_catalog_v1", NVS_READONLY, &h) != ESP_OK)
+    return false;
+  const auto *app = esp_app_get_description();
+  uint8_t recorded[sizeof(app->app_elf_sha256)]{};
+  size_t len = sizeof(recorded);
+  const uint8_t unset[sizeof(recorded)]{};
+  const bool match = nvs_get_blob(h, qualifiedKey, recorded, &len) == ESP_OK &&
+                     len == sizeof(recorded) && memcmp(recorded, unset, len) != 0 &&
+                     !memcmp(recorded, app->app_elf_sha256, len);
+  nvs_close(h);
+  return match;
+#else
+  return false;
+#endif
+}
+bool qualifyNativeImage() {
+#if RR_HAS_MICROLINK
+  if (ReaderPaths::fixtureProfile)
+    return false;
+  nvs_handle_t h;
+  if (nvs_open("rr_catalog_v1", NVS_READWRITE, &h) != ESP_OK)
+    return false;
+  const auto &digest = esp_app_get_description()->app_elf_sha256;
+  const bool saved = nvs_set_blob(h, qualifiedKey, digest, sizeof(digest)) == ESP_OK && nvs_commit(h) == ESP_OK;
+  nvs_close(h);
+  return saved && nativeQualified();
+#else
+  return false;
+#endif
+}
+Profile selectedProfile() {
+  nvs_handle_t h;
+  if ((!ReaderPaths::fixtureProfile && !nativeQualified()) ||
+      SettingsStore::open("rr_catalog_v1", NVS_READONLY, &h) != ESP_OK)
+    return homeProfile();
+  uint8_t selected = 0;
+  nvs_get_u8(h, "native_selected", &selected);
+  nvs_close(h);
+  return selected == 1 ? nativeProfile() : homeProfile();
+}
+bool selectNative(bool selected) {
+  nvs_handle_t h;
+  if ((selected && !ReaderPaths::fixtureProfile && !nativeQualified()) ||
+      SettingsStore::open("rr_catalog_v1", NVS_READWRITE, &h) != ESP_OK)
+    return false;
+  bool ok = nvs_set_u8(h, "native_selected", selected) == ESP_OK && nvs_commit(h) == ESP_OK;
+  nvs_close(h);
+  return ok;
+}
+static bool saveProfile(const Profile &profile, bool native) {
+  if (native && !profile.url.empty() &&
+      (!overlayPeer(profile.peer) || !profile.gateway.empty() || nativeHostname(profile.url, "").empty()))
+    return false;
   if (profile.label.empty() || profile.label.size() > 56 || profile.label.find("://") != profile.label.npos ||
       profile.label.find_first_of("\n\r\t") != profile.label.npos || profile.gateway.size() > 15 ||
       profile.gateway.find_first_not_of("0123456789.") != profile.gateway.npos ||
@@ -180,7 +266,7 @@ bool saveHome(const Profile &profile) {
   nvs_handle_t h;
   if (SettingsStore::open("rr_catalog_v1", NVS_READWRITE, &h) != ESP_OK)
     return false;
-  auto previous = homeProfile();
+  auto previous = readProfile(native);
   std::string key;
   if (!previous.url.empty() && !Opds::resolve(previous.url, profile.url).empty())
     key = previous.key;
@@ -192,25 +278,35 @@ bool saveHome(const Profile &profile) {
   }
   std::string encoded =
       "RR3\n" + profile.label + "\n" + profile.gateway + "\n" + key + "\n" + profile.url + "\n" + profile.ca;
-  auto err = profile.url.empty() ? nvs_erase_key(h, "profile")
-                                 : nvs_set_blob(h, "profile", encoded.data(), encoded.size());
+  if (native)
+    encoded.insert(0, "RRN1\n" + profile.peer + "\n");
+  const char *blob = native ? "native_profile" : "profile";
+  auto err = profile.url.empty() ? nvs_erase_key(h, blob)
+                                 : nvs_set_blob(h, blob, encoded.data(), encoded.size());
   bool ok = (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(h) == ESP_OK;
   nvs_close(h);
   if (!ok)
     return false;
-  auto readback = homeProfile();
+  auto readback = readProfile(native);
   return readback.url == profile.url &&
          (profile.url.empty() || (readback.ca == profile.ca && readback.label == profile.label &&
-                                  readback.gateway == profile.gateway && readback.key == key));
+                                  readback.gateway == profile.gateway && readback.key == key &&
+                                  (!native || readback.peer == profile.peer)));
 }
-const char *receiveHomeProfile(Profile &draft) {
-  if (ReaderPaths::fixtureProfile || uart_driver_install(PORT, 8192, 0, 0, nullptr, 0) != ESP_OK)
+bool saveHome(const Profile &profile) { return !profile.native && saveProfile(profile, false); }
+bool saveNative(const Profile &profile) { return saveProfile(profile, true); }
+const char *receiveHomeProfile(Profile &draft, bool uartAlreadyOpen) {
+  if (ReaderPaths::fixtureProfile ||
+      (uartAlreadyOpen ? !uart_is_driver_installed(PORT) :
+                         uart_driver_install(PORT, 8192, 0, 0, nullptr, 0) != ESP_OK))
     return "USB setup is unavailable.";
   struct Close {
-    ~Close() { uart_driver_delete(PORT); }
-  } close;
+    bool ownsDriver;
+    ~Close() { if (ownsDriver) uart_driver_delete(PORT); }
+  } close{!uartAlreadyOpen};
   uint32_t nonce = esp_random();
-  printf("\nRR-CA1 READY %08lx\n", (unsigned long)nonce);
+  const char *protocol = draft.native ? "RR-CA2" : "RR-CA1";
+  printf("\n%s READY %08lx\n", protocol, (unsigned long)nonce);
   fflush(stdout);
   const int64_t deadline = esp_timer_get_time() + 20000000;
   std::string header;
@@ -221,20 +317,28 @@ const char *receiveHomeProfile(Profile &draft) {
     header += c;
   }
   unsigned long check = 0;
-  size_t urlBytes = 0, caBytes = 0;
+  size_t urlBytes = 0, caBytes = 0, peerBytes = 0;
   char extra;
-  if (c != '\n' || sscanf(header.c_str(), "RR-CA1 %lx %zu %zu %c", &check, &urlBytes, &caBytes, &extra) != 3 ||
+  const bool validHeader = draft.native
+      ? (sscanf(header.c_str(), "RR-CA2 %lx %zu %zu %zu %c", &check, &urlBytes, &caBytes, &peerBytes, &extra) == 4 &&
+         peerBytes > 0 && peerBytes <= 15)
+      : sscanf(header.c_str(), "RR-CA1 %lx %zu %zu %c", &check, &urlBytes, &caBytes, &extra) == 3;
+  if (c != '\n' || !validHeader ||
       check != nonce || urlBytes == 0 || urlBytes > Opds::MAX_URL || caBytes > CA_LIMIT)
     return "USB setup expired or invalid.";
   Profile profile{std::string(urlBytes, '\0'), std::string(caBytes, '\0')};
+  profile.peer.resize(peerBytes);
   bool saved = readExact(profile.url.data(), urlBytes, deadline) &&
-               readExact(profile.ca.data(), caBytes, deadline) && !Opds::resolve(profile.url, "").empty() &&
+               readExact(profile.ca.data(), caBytes, deadline) && readExact(profile.peer.data(), peerBytes, deadline) &&
+               (!draft.native || (overlayPeer(profile.peer) && !nativeHostname(profile.url, "").empty())) &&
+               !Opds::resolve(profile.url, "").empty() &&
                validCa(profile.ca);
   if (saved) {
     draft.url = std::move(profile.url);
     draft.ca = std::move(profile.ca);
+    draft.peer = std::move(profile.peer);
   }
-  printf("\nRR-CA1 %s %08lx\n", saved ? "RECEIVED" : "FAILED", (unsigned long)nonce);
+  printf("\n%s %s %08lx\n", protocol, saved ? "RECEIVED" : "FAILED", (unsigned long)nonce);
   fflush(stdout);
   return saved ? nullptr : "Cannot receive the private address or CA.";
 }

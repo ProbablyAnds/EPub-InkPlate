@@ -27,6 +27,7 @@ set(components
     pictures
     esp_http_server
     esp_http_client
+    tcp_transport
     esp-tls
     mbedtls
     fatfs
@@ -46,6 +47,7 @@ set(components
 )
 
 idf_component_register(SRCS ${app_sources} INCLUDE_DIRS "." REQUIRES ${components})
+idf_component_optional_requires(PRIVATE microlink espressif__mdns)
 
 target_add_binary_data(${COMPONENT_TARGET} "embed/favicon.ico" BINARY)
 target_add_binary_data(${COMPONENT_TARGET} "embed/upload_script.html" TEXT)

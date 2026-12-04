@@ -61,6 +61,8 @@ public:
   std::string temporaryApPassword() const;
 #if INKPLATE_6PLUS
   bool fixtureStationMatches(const char *ssid, const char *password);
+  bool configureNativeFixtureEgress(const char *nasAddress);
+  bool verifyNativeFixtureEgress() const;
 #endif
   bool saveStation(const std::string &ssid, const std::string &password);
   auto startSta(const std::function<bool()> &cancel = {}) -> bool;

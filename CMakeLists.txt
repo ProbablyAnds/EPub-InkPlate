@@ -111,6 +111,34 @@ list(APPEND EXTRA_COMPONENT_DIRS
     # ../ESP-IDF-InkPlate
 )
 
+set(RR_MICROLINK_ROOT "" CACHE PATH "Local MicroLink source tree for the original 6PLUS")
+if(RR_MICROLINK_ROOT)
+    if(NOT DEVICE STREQUAL "INKPLATE_6PLUS")
+        message(FATAL_ERROR "The reader native transport requires INKPLATE_6PLUS")
+    endif()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(stage_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/stage_microlink.py")
+    set(native_component "${CMAKE_CURRENT_BINARY_DIR}/rr-native/microlink")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${stage_tool}" "${RR_MICROLINK_ROOT}" "${native_component}"
+                    RESULT_VARIABLE stage_status)
+    if(NOT stage_status EQUAL 0)
+        message(FATAL_ERROR "Could not prepare the pinned MicroLink component")
+    endif()
+    file(GLOB native_adapter_inputs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/microlink/*")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${stage_tool}" ${native_adapter_inputs})
+    list(APPEND EXTRA_COMPONENT_DIRS "${native_component}")
+    if(NOT SDKCONFIG_DEFAULTS)
+        set(SDKCONFIG_DEFAULTS sdkconfig.defaults)
+    endif()
+    list(APPEND SDKCONFIG_DEFAULTS sdkconfig.native)
+    add_compile_definitions(RR_HAS_MICROLINK=1)
+endif()
+
+# Offline builds use the already-resolved mDNS component when IDF's registry is disabled.
+if("$ENV{IDF_COMPONENT_MANAGER}" STREQUAL "0" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/managed_components/espressif__mdns/CMakeLists.txt")
+    list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/managed_components/espressif__mdns")
+endif()
+
 string(TIMESTAMP THE_TIME "%Y%m%d-%H%MZ" UTC)
 
 set(PROJECT_VER "${APP_VERSION}-${DEVICE_NAME}-${THE_TIME}") 
@@ -121,6 +149,13 @@ add_compile_definitions(
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(EPub-InkPlate)
+
+if(RR_MICROLINK_ROOT AND (NOT CONFIG_ML_PACKET_FILTER_ENFORCE OR NOT CONFIG_ML_DERP_VERIFY_CERT OR
+   NOT CONFIG_ML_CTRL_TLS_VERIFY_CERT OR NOT CONFIG_MBEDTLS_HAVE_TIME_DATE OR
+   NOT CONFIG_ESP_HTTP_CLIENT_ENABLE_CUSTOM_TRANSPORT OR NOT CONFIG_ML_MAX_PEERS EQUAL 1 OR
+   CONFIG_ML_ENABLE_CONFIG_HTTPD OR CONFIG_ML_SUBNET_ROUTER OR CONFIG_ML_ENABLE_CELLULAR))
+    message(FATAL_ERROR "Native catalog settings differ from sdkconfig.native. Use a fresh native build directory.")
+endif()
 
 if(DEVICE STREQUAL "INKPLATE_6PLUS")
     # Build the original-board power sequence against the pinned vendor source.

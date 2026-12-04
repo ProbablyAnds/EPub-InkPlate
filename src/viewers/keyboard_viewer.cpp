@@ -285,9 +285,7 @@ void KeyboardViewer::nativeView() const {
   for(int r=0;r<3;++r) {
     int n=keyCount(r),left=keyLeft(n),top=(compact?583:464)+r*(compact?84:76);
     for(int i=0;i<n;++i) {
-      auto label=key(r,i);
-      if(layout==Layout::LOWER && label.size()==1) label[0]=char(std::toupper((unsigned char)label[0]));
-      button(*p,label,left+i*pitch,top,pitch-4,compact?76:68);
+      button(*p,key(r,i),left+i*pitch,top,pitch-4,compact?76:68);
     }
   }
   if(compact) {

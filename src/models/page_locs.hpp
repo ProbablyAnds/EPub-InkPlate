@@ -81,7 +81,7 @@ public:
 #if EPUB_LINUX_BUILD
     return mq_send(mgrQueue, (const char *)&data, sizeof(data), 1);
 #else
-    return xQueueSendToBack(mgrQueue, &data, timeout);
+    return xQueueSendToBack(mgrQueue, &data, timeout) == pdPASS ? 0 : -1;
 #endif
   }
 
@@ -182,7 +182,7 @@ private:
 #endif
   }
 
-  auto setupPagesComputation(EPubPtr &epub) -> void;
+  auto setupPagesComputation(EPubPtr &epub) -> bool;
 
 public:
   PageLocs() = default;

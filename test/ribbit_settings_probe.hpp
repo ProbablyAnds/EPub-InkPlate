@@ -1,19 +1,5 @@
 #pragma once
-// Used by the isolated USB sleep/wake fixture in the installed reader application.
-namespace {
-inline constexpr char fixturePublicCa[] = R"PEM(-----BEGIN CERTIFICATE-----
-MIIBqDCCAU+gAwIBAgIUDhQMVtuLwWg5uhdCXBALbNpF9/gwCgYIKoZIzj0EAwIw
-KjEoMCYGA1UEAwwfUmliYml0UmVhZGVyIFJUQyByZXRlbnRpb24gdGVzdDAeFw0y
-NjEyMDIxNTU3MThaFw0zNjExMjkxNTU3MThaMCoxKDAmBgNVBAMMH1JpYmJpdFJl
-YWRlciBSVEMgcmV0ZW50aW9uIHRlc3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNC
-AAR1nAv4HjuysYFC0SjSZbX6dz5Nd48P0oom7l1nA3TDP1r7j86/dxwmRclTuwuL
-1juq4EKgVuUrc4z5r8wbyqHno1MwUTAdBgNVHQ4EFgQUfBK/wQfRTdbnfNPSzCUr
-Qf32GNowHwYDVR0jBBgwFoAUfBK/wQfRTdbnfNPSzCUrQf32GNowDwYDVR0TAQH/
-BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiA9fhcstxZxR6m9hBFblQn9qj4IJk/L
-FC7r8tHAljUHAQIgPKv0dUua3t8Skjw2WufPDCCQ/8keTocJG8rIsGmsCfw=
------END CERTIFICATE-----
-)PEM";
-}
+#include "ribbit_fixture_ca.hpp"
 
 const char *CatalogController::settingsProbe(bool beforeSleep) {
   constexpr char station[]="rr", password[]="bookpond";

@@ -4,6 +4,8 @@
 #include "models/upload_http.hpp"
 #include "models/card_writer.hpp"
 #include "models/private_route.hpp"
+#include "controllers/native_catalog_target.hpp"
+#include "epub_zip_reader.h"
 #include <curl/curl.h>
 #include <cassert>
 #include <cstring>
@@ -56,9 +58,34 @@ void check(bool result, const char *step) {
   if (!result) { std::cerr << "FAIL " << step << std::endl; std::exit(1); }
   std::cout << "PASS " << step << '\n';
 }
+void verifyInflaterWorkspace() {
+  std::ifstream input("test/fixtures/minimal.epub", std::ios::binary);
+  std::string data((std::istreambuf_iterator<char>(input)), {});
+  mz_zip_archive zip{};
+  check(mz_zip_reader_init_mem(&zip, data.data(), data.size(), 0), "open compressed EPUB for workspace checks");
+  auto index = mz_zip_reader_locate_file(&zip, "META-INF/container.xml", nullptr, 0);
+  mz_zip_archive_file_stat entry{};
+  assert(index >= 0 && mz_zip_reader_file_stat(&zip, index, &entry) && entry.m_method == 8);
+  auto accept = [](void *, mz_uint64, const void *, size_t count) { return count; };
+  tinfl_decompressor inflater{};
+  auto alloc = zip.m_pAlloc;
+  zip.m_pAlloc = [](void *, size_t, size_t) -> void * { return nullptr; };
+  check(!mz_zip_reader_extract_to_callback_with_inflater(&zip, index, accept, nullptr, 0, nullptr) &&
+        !mz_zip_reader_extract_to_callback_with_inflater(&zip, index, accept, nullptr, 0, &inflater),
+        "missing inflater or transfer workspace fails without an internal stack fallback");
+  std::string output(entry.m_uncomp_size, 0);
+  check(mz_zip_reader_extract_to_mem_no_alloc(&zip, index, output.data(), output.size(), 0, nullptr, 0),
+        "original no-allocation ZIP extraction works with allocation disabled");
+  zip.m_pAlloc = alloc;
+  check(mz_zip_reader_extract_to_callback_with_inflater(&zip, index, accept, nullptr, 0, &inflater),
+        "same archive and inflater recover after refused allocation");
+  mz_zip_reader_end(&zip);
+}
+
 }
 int main(int argc, char **argv) {
   assert(argc == 5);
+  verifyInflaterWorkspace();
   std::string url = argv[1], digest = argv[3], root = argv[4];
   auto get = curlGet(argv[2]);
   const auto none = []{ return false; };
@@ -206,6 +233,24 @@ int main(int argc, char **argv) {
         Opds::resolve("https://catalog.test:99999/","").empty() &&
         Opds::resolve("https://catalog.test:bad/","").empty() && Opds::resolve("https://key@host.test/","").empty(),
         "HTTPS authority validates userinfo and port and canonicalizes default TLS port");
+  check(Catalog::overlayPeer("100.64.0.1") && Catalog::overlayPeer("100.127.255.255") &&
+        !Catalog::overlayPeer("100.63.255.255") && !Catalog::overlayPeer("100.128.0.1") &&
+        !Catalog::overlayPeer("192.168.1.1") && !Catalog::overlayPeer("100.64.0.256") &&
+        !Catalog::overlayPeer("100.064.0.1") && !Catalog::overlayPeer("100.100.100.100") &&
+        !Catalog::overlayPeer("100.64.1") &&
+        !Catalog::overlayPeer("100.64.1.2.") && !Catalog::overlayPeer("100.64.-1.1"),
+        "native transport requires an unambiguous overlay IPv4");
+  const std::string privateBase = "https://catalog.example.ts.net/fixture";
+  check(Catalog::nativeHostname(privateBase, "https://CATALOG.example.ts.net:443/book") == "catalog.example.ts.net" &&
+        Catalog::nativeHostname(privateBase, "/next") == "catalog.example.ts.net" &&
+        Catalog::nativeHostname(privateBase, "//other.example.ts.net/key").empty() &&
+        Catalog::nativeHostname(privateBase, "http://catalog.example.ts.net/book").empty() &&
+        Catalog::nativeHostname("https://catalog.example.ts.net:8443/", "").empty() &&
+        Catalog::nativeHostname("https://100.64.0.1/", "").empty() &&
+        Catalog::nativeHostname("https://catalog/", "").empty() &&
+        Catalog::nativeHostname("https://-invalid.example/", "").empty() &&
+        Catalog::nativeHostname("https://name.example-/book", "").empty(),
+        "native SNI and Host use the configured full name, HTTPS origin and port 443");
   std::string catalogRoot="https://catalog.test/private/root",profileId=Opds::digestText("logical-profile");
   auto doc=[](const std::string &rows){return "<feed xmlns='http://www.w3.org/2005/Atom'>"+rows+"</feed>";};
   std::string folder="<entry><id>books</id><title>Books</title><link rel='subsection' type='application/atom+xml' href='shelf'/></entry>";

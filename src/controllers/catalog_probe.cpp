@@ -211,4 +211,22 @@ const char *ribbitNetworkCleanup() {
     return "network.cleanup.marker";
   return rmdir(dir.c_str()) ? "network.cleanup.rmdir" : nullptr;
 }
+
+const char *ribbitDiscardFixtureDownload(const std::string &name, const std::string &digest) {
+  // A fresh acquisition must exercise HTTPS on every connect. Remove only
+  // the exact fixture EPUB just read back and its own generated receipt/sidecars.
+  if (!ReaderPaths::fixtureProfile || !name.ends_with(".epub") ||
+      !isImportStem(name.substr(0, name.size() - 5)) || !EditionState::validDigest(digest))
+    return "native.cleanup.scope";
+  const std::string root = ReaderPaths::root(), books = ReaderPaths::books();
+  const auto stem = name.substr(0, name.size() - 5);
+  if (!Opds::ownsStorage(root) || Opds::fileDigest(books + "/" + name) != digest)
+    return "native.cleanup.digest";
+  for (auto ext : {".epub", ".toc", ".toc.new", ".toc.bak", ".pars", ".locs", ".locs.new", ".locs.bak"})
+    if (unlink((books + "/" + stem + ext).c_str()) && errno != ENOENT) return "native.cleanup.file";
+  if (unlink((root + "/rr-import-v1/" + stem + ".ok").c_str())) return "native.cleanup.receipt";
+  int16_t ignored = -1;
+  return booksDir.refresh(nullptr, ignored) && booksDir.findByFilename(name.c_str()) < 0
+           ? nullptr : "native.cleanup.index";
+}
 #endif

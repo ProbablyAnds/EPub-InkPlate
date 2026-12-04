@@ -2,6 +2,7 @@
 #if INKPLATE_6PLUS && EPUB_INKPLATE_BUILD
 #include "controllers/app_controller.hpp"
 #include "controllers/device_pages.hpp"
+#include "controllers/native_catalog_target.hpp"
 #include "controllers/books_dir_controller.hpp"
 #include "controllers/book_controller.hpp"
 #include "controllers/web_server.hpp"
@@ -30,12 +31,14 @@ void wipe(std::string &s) {
 }
 } // namespace
 void CatalogController::scan() {
+  if (!stopTunnel())
+    return message(stoppingNotice, View::HOME);
   rowPage = 0;
   view = View::NETWORKS;
   auto error =
       run("Scanning for compatible Wi-Fi", [&](Opds::Transfer &, const Opds::Cancel &c) -> const char * {
         return wifi.scan(networks, c) ? nullptr : c() ? "Scan cancelled." : "Wi-Fi scan failed.";
-      });
+      }, false);
   if (error)
     return message(error, View::NETWORKS, Action::Scan);
   draw();
@@ -68,10 +71,14 @@ void CatalogController::edit(Field f) {
 void CatalogController::verify(bool save) {
   if (!save)
     draft = profile;
+  else if (!stopTunnel())
+    return message(stoppingNotice, View::PROFILE);
   if (draft.url.empty()) {
     entryView = view;
     return show(View::PROFILE);
   }
+  if (draft.native && (!Catalog::overlayPeer(draft.peer) || Catalog::nativeHostname(draft.url, "").empty()))
+    return message("Receive the private reader profile and catalog peer via USB.", View::PROFILE);
   if (Opds::resolve(draft.url, "").empty() || draft.label.empty())
     return message("Enter a name and valid private HTTPS URL.", View::PROFILE);
   auto base = draft.url;
@@ -105,10 +112,12 @@ void CatalogController::verify(bool save) {
     verified = verifiedAccess = false;
     return message(err, save ? View::PROFILE : view, Action::Verify);
   }
-  if (save && !Catalog::saveHome(draft))
-    return message("Verified, but the profile could not be saved.", View::PROFILE);
-  if (save)
-    profile = Catalog::homeProfile();
+  if (save) {
+    if (!(draft.native ? Catalog::saveNative(draft) : Catalog::saveHome(draft)) ||
+        !Catalog::selectNative(draft.native))
+      return message("Verified, but the profile could not be saved.", View::PROFILE);
+    profile = Catalog::selectedProfile();
+  }
   verified = true;
   verifiedAccess = accessible;
   current = {base};
@@ -217,7 +226,13 @@ void CatalogController::download(bool checkEdition, bool refreshEntry) {
                      }
                      return Opds::importBook(
                          Catalog::storage(), get, identity(), entry, saved, cancel, {}, checkEdition,
-                         &duplicate, true, [] { Catalog::phase(Catalog::Phase::Checking); }, &savedChecksum);
+                         &duplicate, true, [&] {
+                           Catalog::phase(Catalog::Phase::Checking);
+#if RR_HAS_MICROLINK
+                           if (!demo && profile.native && ReaderPaths::fixtureProfile)
+                             ReaderSelfTest::nativeResourceSample("validate");
+#endif
+                         }, &savedChecksum);
                    });
   if (CardWriter::powerPaused())
     return message("Battery critically low. Transfer interrupted.", View::DETAIL);
@@ -228,7 +243,8 @@ void CatalogController::download(bool checkEdition, bool refreshEntry) {
       error = nullptr;
     }
   }
-  wifi.stop();
+  if (!stopNetwork())
+    return message(stoppingNotice, view);
   wifi.useDemo(false);
   verified = verifiedAccess = false;
   if (error && queued) {
@@ -244,6 +260,10 @@ void CatalogController::download(bool checkEdition, bool refreshEntry) {
   }
   duplicate |= existing && checkEdition && saved == sessionKey;
   lastIndexed = refreshBook(saved);
+#if RR_HAS_MICROLINK
+  if (!demo && profile.native && ReaderPaths::fixtureProfile)
+    ReaderSelfTest::nativeResourceSample("index");
+#endif
   if (queued) {
     queued->state = !lastIndexed ? CatalogQueue::State::IndexPending
                     : duplicate  ? CatalogQueue::State::Duplicate
@@ -310,12 +330,14 @@ void CatalogController::resume(bool single) {
     if (!queue.save(ReaderPaths::root()))
       return message("Cannot save queue progress. Check the receipt on retry.", View::QUEUE);
     if (error || item.state == CatalogQueue::State::IndexPending) {
-      wifi.stop();
+      if (!stopNetwork())
+        return message(stoppingNotice, View::QUEUE);
       return message(error ? error : "Saved. Retry the Library index.", View::QUEUE,
                      single ? Action::StartOne : Action::Resume);
     }
   }
-  wifi.stop();
+  if (!stopNetwork())
+    return message(stoppingNotice, view);
   wifi.useDemo(false);
   verified = verifiedAccess = false;
   showQueueActions = false;
@@ -401,6 +423,8 @@ void CatalogController::press(Action a, int i) {
     remember = !remember;
     return draw();
   case Action::Join: {
+    if (!stopTunnel())
+      return message(stoppingNotice, View::JOIN);
     bool useSaved = !ssid.empty() && ssid == wifi.savedName() && pass.empty();
     if (ssid.empty() || (!useSaved && (pass.size() < 8 || pass.size() > 63)))
       return message("Use a network name and an 8 to 63 byte password.", View::JOIN);
@@ -418,7 +442,7 @@ void CatalogController::press(Action a, int i) {
       if (stage == "wifi_save")
         return "Could not save the selected network.";
       return "Wi-Fi association failed. Check signal and network.";
-    });
+    }, false);
     if (err)
       return message(err, View::JOIN, Action::Join);
     wipe(pass);
@@ -429,6 +453,10 @@ void CatalogController::press(Action a, int i) {
     return show(View::CONNECTION);
   case Action::Disconnect:
     return confirm(a, "Disconnect Wi-Fi?");
+  case Action::FinishDisconnect:
+    if (!stopTunnel())
+      return message(stoppingNotice, View::HOME);
+    return finishDisconnect();
   case Action::Profile:
     if (view == View::MESSAGE) {
       entryView = returnTo;
@@ -503,13 +531,25 @@ void CatalogController::press(Action a, int i) {
       draft = profile;
     return show(View::PRIVATE);
   case Action::Direct:
+    if (draft.native) {
+      if (!stopTunnel())
+        return message(stoppingNotice, View::PRIVATE);
+      draft = Catalog::homeProfile();
+    }
     draft.gateway.clear();
     if (privateBack != View::PROFILE)
       entryView = privateBack;
     return show(View::PROFILE);
   case Action::Gateway:
+    if (draft.native) {
+      if (!stopTunnel())
+        return message(stoppingNotice, View::PRIVATE);
+      draft = Catalog::homeProfile();
+    }
     return edit(Field::Gateway);
   case Action::TestGateway: {
+    if (!stopTunnel())
+      return message(stoppingNotice, View::PRIVATE);
     bool service = false;
     auto err =
         run("Testing private route", [&](Opds::Transfer &get, const Opds::Cancel &cancel) -> const char * {
@@ -532,6 +572,17 @@ void CatalogController::press(Action a, int i) {
                    View::PRIVATE);
   }
   case Action::Native:
+#if RR_HAS_MICROLINK
+    if (ReaderPaths::fixtureProfile || Catalog::nativeQualified()) {
+      if (!stopTunnel())
+        return message(stoppingNotice, View::PRIVATE);
+      if (!draft.native)
+        draft = Catalog::nativeProfile();
+      if (privateBack != View::PROFILE)
+        entryView = privateBack;
+      return show(View::PROFILE);
+    }
+#endif
     return message("Native Tailscale is awaiting device qualification.", View::PRIVATE);
   case Action::Handoff:
   case Action::Receive:
@@ -543,6 +594,8 @@ void CatalogController::press(Action a, int i) {
     ap = a == Action::Ap;
     return draw();
   case Action::StartServer: {
+    if (!stopTunnel())
+      return message(stoppingNotice, View::RECEIVE);
     auto s = Catalog::storage();
     if (s.available() <= Opds::CARD_RESERVE)
       return message("Card unavailable or insufficient free space.", View::RECEIVE);
@@ -552,20 +605,20 @@ void CatalogController::press(Action a, int i) {
     pageLocs.stopControlTask();
     auto err = run("Starting local intake", [&](Opds::Transfer &, const Opds::Cancel &cancel) -> const char * {
       Catalog::phase(Catalog::Phase::Joining);
-      if (ap)
-        wifi.stop();
+      if (ap && !stopNetwork())
+        return stoppingNotice;
       bool joined = ap ? wifi.startAp() : wifi.startSta(cancel);
       if (cancel()) {
-        wifi.stop();
-        return "Cancelled.";
+        return stopNetwork() ? "Cancelled." : stoppingNotice;
       }
       return joined ? nullptr : "Cannot start local Wi-Fi.";
-    });
+    }, false);
     if (err)
       return message(err, View::RECEIVE, Action::StartServer);
     // Start the intake worker after releasing the radio setup worker's stack.
     if (!startWebServerHeadless(ap ? WebServerMode::AP : WebServerMode::STA)) {
-      wifi.stop();
+      if (!stopNetwork())
+        return message(stoppingNotice, View::RECEIVE);
       return message("Cannot start the local upload session.", View::RECEIVE, Action::StartServer);
     }
     eventMgr.setStayOn(true);
@@ -691,24 +744,32 @@ void CatalogController::press(Action a, int i) {
     switch (confirmation) {
     case Action::EndServer: {
       ReaderBusy::Scope work(ReaderBusy::Action::Network);
+      if (!stopTunnel())
+        return message(stoppingNotice, View::RECEIVE);
       stopWebServer();
       eventMgr.setStayOn(false);
       return show(View::RECEIVE);
     }
     case Action::Disconnect:
-      wifi.stop();
+      if (!stopNetwork())
+        return message(stoppingNotice, returnTo);
       verified = verifiedAccess = false;
       return show(returnTo);
     case Action::ForgetWifi:
+      if (!stopNetwork())
+        return message(stoppingNotice, View::SETTINGS);
       if (!wifi.forgetStation())
         return message("Could not forget the saved network.", View::SETTINGS);
       verified = verifiedAccess = false;
       return show(View::SETTINGS);
     case Action::ForgetCatalog:
-      if (!Catalog::saveHome({}))
+      if (!stopNetwork())
+        return message(stoppingNotice, View::SETTINGS);
+      if (!(profile.native ? Catalog::saveNative({}) : Catalog::saveHome({})) ||
+          (profile.native && !Catalog::selectNative(false)))
         return message("Could not forget the catalog.", View::SETTINGS);
-      profile = {};
-      draft = {};
+      profile = Catalog::selectedProfile();
+      draft = profile;
       verified = verifiedAccess = false;
       history.clear();
       feed = {};
@@ -779,8 +840,11 @@ void CatalogController::inputEvent(const EventMgr::Event &e) {
       auto url = Opds::resolve(value, "");
       if (url.empty())
         return message("Enter a valid HTTPS address.", view);
-      if (Opds::resolve(draft.url, url).empty())
+      if (Opds::resolve(draft.url, url).empty()) {
         draft.ca.clear();
+        if (draft.native)
+          draft.peer.clear();
+      }
       draft.url = std::move(url);
       break;
     }
@@ -858,5 +922,77 @@ const char *CatalogController::saveFixtureTitle(std::string &basename) {
   if (appController.current() != AppController::Ctrl::DIR || !booksDirController.showingShelf())
     return "network.ui_library_return";
   return nullptr;
+}
+
+const char *CatalogController::selectNativeFixtureTitle(bool relayOnly) {
+#if RR_HAS_MICROLINK
+  if (!ReaderPaths::fixtureProfile || appController.current() != AppController::Ctrl::DIR ||
+      !booksDirController.showingShelf())
+    return "native.ui_entry";
+  if (Catalog::nativeProfile().url.empty())
+    return "native.ui_profile";
+  appController.inputEvent({EventMgr::EventKind::TAP, uint16_t(ReaderShell::x(284)), uint16_t(ReaderShell::y(975)), 0});
+  appController.finishTransitions();
+  if (appController.current() != AppController::Ctrl::CATALOG || view != View::HOME)
+    return "native.ui_online";
+  fixtureRelay = relayOnly;
+  if (!tapFixture(Action::Private) || view != View::PRIVATE || !tapFixture(Action::Native) || view != View::PROFILE)
+    return "native.ui_route";
+  if (!tapFixture(Action::Verify) || view != View::VERIFY)
+    return Catalog::diagnostic("native.ui_verify", notice.c_str());
+  if (!tapFixture(Action::Browse) || view != View::FEED)
+    return "native.ui_browse";
+  // These are the four feeds measured by the deployed Kavita check. Select
+  // advertised rows through the same hit targets used by a finger on glass.
+  for (const char *folder : {"All Libraries", "RibbitReader Check", "Test Book Title", ""}) {
+    bool opened = false;
+    for (unsigned page = 0; page < 16; ++page) {
+      int target = -1;
+      for (size_t i = 0; i < feed.rows.size(); ++i) {
+        const auto &entry = feed.rows[i];
+        const bool matches = *folder ? entry.title == folder && !entry.navigation.empty()
+                                     : !entry.acquisition.empty();
+        if (matches) {
+          if (target >= 0)
+            return "native.ui_ambiguous";
+          target = static_cast<int>(i);
+        }
+      }
+      if (target >= 0) {
+        if (!tapFixture(Action::Book, target) || view != (*folder ? View::FEED : View::DETAIL))
+          return Catalog::diagnostic("native.ui_publication", notice.c_str());
+        opened = true;
+        break;
+      }
+      if (!feed.more && feed.next.empty())
+        break;
+      if (!tapFixture(Action::Next) || view != View::FEED)
+        return Catalog::diagnostic("native.ui_next", notice.c_str());
+    }
+    if (!opened)
+      return "native.ui_missing";
+  }
+  return nullptr;
+#else
+  return "native.unavailable";
+#endif
+}
+
+const char *CatalogController::saveNativeFixtureTitle(std::string &name, bool &existingFile) {
+  if (!ReaderPaths::fixtureProfile || !profile.native || view != View::DETAIL)
+    return "native.ui_detail";
+  existingFile = existing;
+  if (existingFile) {
+    name = sessionKey;
+    return "native.ui_already_imported";
+  }
+  if (!tapFixture(Action::Download) || view != View::SAVED || !lastIndexed || saved.empty())
+    return Catalog::diagnostic("native.ui_download", notice.c_str());
+  name = saved;
+  if (!tapFixture(Action::Library))
+    return "native.ui_receipt_library";
+  appController.finishTransitions();
+  return appController.current() == AppController::Ctrl::DIR && booksDirController.showingShelf() ?
+      nullptr : "native.ui_library_return";
 }
 #endif

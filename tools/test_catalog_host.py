@@ -12,6 +12,9 @@ with tempfile.TemporaryDirectory() as tmp:
     out = Path(tmp)
     def run(*args):
         subprocess.run(args, cwd=ROOT, check=True)
+    run("c++", "-O1", "-std=c++23", "-pthread", "-DRIBBIT_CATALOG_TEST", "-Isrc",
+        "test/catalog_worker_host.cpp", "-o", out/"catalog_worker_test")
+    run(out/"catalog_worker_test")
     run("cc", "-O1", "-c", "components/zip/src/miniz.c", "-o", out/"miniz.o")
     run("c++", "-O1", "-std=c++23", "-DRIBBIT_CATALOG_TEST", "-Isrc", "-Icomponents/zip/src",
         "-Icomponents/pugixml/src", "test/catalog_host.cpp", "src/models/opds.cpp",

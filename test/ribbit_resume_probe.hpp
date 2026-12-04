@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -152,12 +153,19 @@ inline const char *tick(bool &done) {
   const auto saved=EditionState::lookup(ReaderPaths::root(),edition);
   if (!saved || !(saved->anchor==EditionState::Anchor{source.itemrefIndex,source.offset}) ||
       saved->bookmarks!=std::vector<EditionState::Anchor>{saved->anchor}) return "resumeui-saved";
-  appController.setController(AppController::Ctrl::DIR);appController.finishTransitions();bookController.leave(true);
+  std::printf("RRTRACE resume-cleanup 1\n");
+  appController.setController(AppController::Ctrl::DIR);appController.finishTransitions();
+  std::printf("RRTRACE resume-cleanup 2\n");
+  bookController.leave(true);
+  std::printf("RRTRACE resume-cleanup 3\n");
   if (Opds::fileDigest(filename())!=edition || unlink(filename().c_str())!=0) return "resumeui-remove";
+  std::printf("RRTRACE resume-cleanup 4\n");
   int16_t index=-1;
-  if (!booksDir.refresh(nullptr,index) || booksDir.findByFilename(name)>=0 ||
-      (nvsMgr.idExists(bookId) && !nvsMgr.erase(bookId)) || !ShelfContext::save(ReaderPaths::root(),priorShelf))
+  if (!booksDir.refresh(nullptr,index) || booksDir.findByFilename(name)>=0) return "resumeui-restore";
+  std::printf("RRTRACE resume-cleanup 5\n");
+  if ((nvsMgr.idExists(bookId) && !nvsMgr.erase(bookId)) || !ShelfContext::save(ReaderPaths::root(),priorShelf))
     return "resumeui-restore";
+  std::printf("RRTRACE resume-cleanup 6\n");
   done=true;return nullptr;
 }
 }

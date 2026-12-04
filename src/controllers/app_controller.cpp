@@ -109,7 +109,8 @@ auto AppController::launch() -> void {
       break;
 #if INKPLATE_6PLUS && EPUB_INKPLATE_BUILD
     case Ctrl::CATALOG:
-      catalogController.leave();
+      if (!catalogController.leave(false, theCtrl))
+        return;
       break;
 #endif
 #if INKPLATE_6PLUS || TOUCH_TRIAL

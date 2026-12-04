@@ -69,7 +69,11 @@ auto PageLocsRetriever::setup(const HimemString &epubFilename, const EPub *sourc
       return false;
     }
 
-    retrieverThread = std::thread(&PageLocsRetriever::task, this);
+    try {
+      retrieverThread = std::thread(&PageLocsRetriever::task, this);
+    } catch (const std::system_error &) {
+      return false;
+    }
   #else
     if (retrieverQueue == nullptr) {
       retrieverQueue = xQueueCreate(5, sizeof(PageLocsRetriever::QueueData));
@@ -81,18 +85,17 @@ auto PageLocsRetriever::setup(const HimemString &epubFilename, const EPub *sourc
       xQueueReset(retrieverQueue);
     }
 
-    if (pdPASS != xTaskCreatePinnedToCore(
-          [](void *param) {
-    auto *self = static_cast<PageLocsRetriever *>(param);
-    self->task();
-    vTaskDelete(nullptr);
-  }, "retrieverTask", 25 * 1024, this, (configMAX_PRIORITIES - 2) | portPRIVILEGE_BIT, nullptr,
-          1)) {
+    workerExited.store(false);
+    if (pdPASS != xTaskCreatePinnedToCore([](void *param) {
+          auto *self = static_cast<PageLocsRetriever *>(param);
+          self->task();
+          self->workerExited.store(true, std::memory_order_release); // Last access to this instance.
+          vTaskDelete(nullptr);
+        }, "retrieverTask", 25 * 1024, this, (configMAX_PRIORITIES - 2) | portPRIVILEGE_BIT, nullptr, 1)) {
+      workerExited.store(true);
       LOG_E("Unable to create retriever task");
       return false;
     }
-
-    retrieverTaskHandle = xTaskGetHandle("retrieverTask");
 
   #endif
 
@@ -106,11 +109,7 @@ auto PageLocsRetriever::waitForExit() -> void {
   #if EPUB_LINUX_BUILD
     if (retrieverThread.joinable()) { retrieverThread.join(); }
   #else
-    // Signal the retriever task to stop and wait for it to exit before returning.
-    requestStop();
-    while (eTaskGetState(retrieverTaskHandle) != eDeleted) {
-      vTaskDelay(pdMS_TO_TICKS(10));
-    }
+    while (!workerExited.load(std::memory_order_acquire)) vTaskDelay(1);
   #endif
 }
 
@@ -198,6 +197,10 @@ auto PageLocsRetriever::task() -> void {
     if (receive(queueData) == -1) {
       SHOW_IT("{:40c} ----> Error: {}: {}", ' ', errno, strerror(errno));
     } else {
+      #if EPUB_INKPLATE_BUILD
+        // STOP also latches out of band. A full queue already wakes this receive.
+        if (stopRequested.load(std::memory_order_relaxed)) return;
+      #endif
       switch (queueData.req) {
       case Req::NONE:
         SHOW_IT("{:40c} ----> NONE", ' ');
@@ -251,10 +254,9 @@ auto PageLocsRetriever::retrieve_item(Req req, int16_t itemrefIndex, uint32_t co
 
   // SHOW_IT("Retrieving itemref --> {} <--", itemrefIndex);
 
-  stopRequested.store(false, std::memory_order_relaxed);
-
   // Clear any stale abort signal before starting this item.
-  abortCurrentItem.store(false, std::memory_order_relaxed);
+  abortCurrentItem.store(false);
+  if (stopRequested.load()) return;
 
   bool                       done = buildPageLocs(itemrefIndex);
   if (done) pageLocs.itemComplete(itemrefIndex);

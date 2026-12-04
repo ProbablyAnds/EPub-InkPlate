@@ -530,6 +530,18 @@ int main(int argc, char **argv) {
     KeyboardViewer key;key.begin("Wi-Fi password","",2,true);
     check(ink(605,718,34,19)>150,"full keyboard paints its backspace artwork");
     auto press=[&](int x,int y){return key.inputEvent({EventMgr::EventKind::TAP,uint16_t(x),uint16_t(y),0});};
+    auto qLabelInk = [] { return ink(43, 468, 56, 60); };
+    const int lowerInk = qLabelInk();
+    capture("keyboard-shift-off");
+    press(72,500);
+    press(60,727);
+    const int upperInk = qLabelInk();
+    check(lowerInk > 0 && upperInk > 0 && upperInk != lowerInk, "Shift redraws the Q key label");
+    capture("keyboard-shift-on");
+    press(72,500);
+    press(60,727);
+    check(qLabelInk() == lowerInk && key.text() == "qQ", "Shift off restores the lowercase key after typing qQ");
+    press(695,727);
     press(620,412);press(72,500);press(141,500);
     check(key.text()=="á","accented key respects UTF-8 byte cap without truncation");
     capture("masked-keyboard");press(625,723);

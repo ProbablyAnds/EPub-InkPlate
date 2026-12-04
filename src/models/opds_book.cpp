@@ -3,6 +3,9 @@
 #include <climits>
 #include "epub_zip_reader.h"
 #include "pugixml.hpp"
+#if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+#include "esp_heap_caps.h"
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -13,10 +16,20 @@
 namespace {
 constexpr unsigned maxAllocation = 256 * 1024;
 void *allocate(void *, size_t n, size_t bytes) {
-  return bytes && n <= maxAllocation / bytes ? calloc(n, bytes) : nullptr;
+  if (!bytes || n > maxAllocation / bytes) return nullptr;
+#if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+  return heap_caps_calloc(n, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+  return calloc(n, bytes);
+#endif
 }
 void *resize(void *, void *p, size_t n, size_t bytes) {
-  return bytes && n <= maxAllocation / bytes ? realloc(p, n * bytes) : nullptr;
+  if (!bytes || n > maxAllocation / bytes) return nullptr;
+#if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
+  return heap_caps_realloc(p, n * bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+  return realloc(p, n * bytes);
+#endif
 }
 size_t readAt(void *arg, mz_uint64 at, void *buf, size_t len) {
   FILE *f = static_cast<FILE *>(arg);
@@ -25,6 +38,12 @@ size_t readAt(void *arg, mz_uint64 at, void *buf, size_t len) {
 size_t discard(void *, mz_uint64, const void *, size_t n) { return n; }
 struct Archive {
   mz_zip_archive zip{};
+  std::unique_ptr<tinfl_decompressor, decltype(&free)> inflater{nullptr, free};
+  bool extractTo(unsigned index, mz_file_write_func write, void *context) {
+    if (!inflater)
+      inflater.reset(static_cast<tinfl_decompressor *>(allocate(nullptr, 1, sizeof(tinfl_decompressor))));
+    return inflater && mz_zip_reader_extract_to_callback_with_inflater(&zip, index, write, context, 0, inflater.get());
+  }
   ~Archive() { if (zip.m_pState) mz_zip_reader_end(&zip); }
   bool open(FILE *file,long size) {
     zip.m_pRead=readAt;zip.m_pIO_opaque=file;
@@ -37,7 +56,12 @@ struct Archive {
     mz_zip_archive_file_stat stat{};
     if (idx < 0 || !mz_zip_reader_file_stat(&zip, idx, &stat) || !stat.m_uncomp_size || stat.m_uncomp_size > limit) return false;
     out.resize(static_cast<size_t>(stat.m_uncomp_size));
-    return mz_zip_reader_extract_to_mem(&zip, idx, out.data(), out.size(), 0);
+    return extractTo(idx, [](void *arg, mz_uint64 offset, const void *bytes, size_t count) -> size_t {
+      auto &destination = *static_cast<std::string *>(arg);
+      if (offset > destination.size() || count > destination.size() - offset) return 0;
+      memcpy(destination.data() + static_cast<size_t>(offset), bytes, count);
+      return count;
+    }, &out);
   }
 };
 pugi::xml_node child(pugi::xml_node p, const std::string &local) {
@@ -114,7 +138,7 @@ bool Opds::validateBook(const char *path) {
         (stat.m_method != 0 && stat.m_method != 8) || stat.m_uncomp_size > 4 * 1024 * 1024 ||
         mz_zip_reader_get_filename(&zip, i, nullptr, 0) > 240) return false;
     total += stat.m_uncomp_size;
-    if (total > 48 * 1024 * 1024 || !mz_zip_reader_extract_to_callback(&zip, i, discard, nullptr, 0)) return false;
+    if (total > 48 * 1024 * 1024 || !archive.extractTo(i, discard, nullptr)) return false;
   }
   std::string buf;
   if (!archive.extract("mimetype",20,buf) || buf!="application/epub+zip") return false;

@@ -1,6 +1,8 @@
 #pragma once
 #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
 #include <cstdint>
+#include <cstddef>
+#include <functional>
 namespace ReaderSelfTest {
   void selectBootProfile();
   bool fixtureProfile();
@@ -10,6 +12,13 @@ namespace ReaderSelfTest {
   void configureDisplay();
   void beforeLibrary();
   void catalogStage(const char *phase);
+  const char *nativeFixtureAuthKey();
+  bool nativeRouteProbe();
+  void nativeFixtureLogin(const char *url);
+  size_t nativeFixtureReadSize(size_t delivered, size_t capacity);
+  void nativeFixtureBody(const std::function<bool()> &cancelled);
+  void nativeSleepPrepared();
+  void nativeResourceSample(const char *stage);
   void ready();
   void loopIteration();
   void busyPresented();

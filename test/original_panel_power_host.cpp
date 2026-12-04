@@ -169,12 +169,15 @@ static void exercise(Scenario &test) {
 
 static void testLamp() {
   auto check=[](bool ok,const char *name) { require(ok,name);std::cout<<"PASS "<<name<<'\n'; };
-  for (const unsigned selected : {0,1,32,46,55,63}) {
+  for (unsigned selected = 0; selected <= 63; ++selected) {
     selectPhysical(selected);
     const auto before=nowUs;
-    check(PanelFrontlight::request(selected) && PanelFrontlight::matchesSelected() && lamp.writes.empty() &&
-          !lamp.enableRepairs && !lamp.disableRepairs && nowUs==before,"matching selection verifies without a lamp write or delay");
+    require(PanelFrontlight::request(selected) && PanelFrontlight::matchesSelected() &&
+            PanelFrontlight::afterFrame([]{ require(false,"matching selection blocked input"); }) &&
+            lamp.writes.empty() && !lamp.enableRepairs && !lamp.disableRepairs && nowUs==before,
+            "matching selection changed during a completed menu frame");
   }
+  std::cout << "PASS all 64 selected levels survive a menu frame without a lamp write or delay\n";
   selectPhysical(55);
   check(PanelFrontlight::request(46) && lamp.enabled && lamp.raw==17 && lamp.writes==std::vector<unsigned>{46},
         "user preview applies the exact new wiper directly");

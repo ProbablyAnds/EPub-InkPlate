@@ -27,7 +27,7 @@ The fixture replays contact reports through the real touch worker and controller
 | Level 55, grayscale | Display → drawer → Library → drawer → Display |
 | Level 63, monochrome | Display → drawer → Library → drawer → Display |
 
-The release checks also cover the first redraw after lowering the Display slider to 32 and the reader Light slider to 20. Repeated stationary contact samples must produce zero redraws until release, followed by one update. A separate Resume test verifies that input during the busy notice cannot navigate away from the restored passage. [Physical USB results](qualification.json)
+The host test exercises all 64 brightness selections through a completed menu frame and checks for a lamp write, repair or delay. On the reader, the release checks also cover the first redraw after lowering the Display slider to 32 and the reader Light slider to 20. Repeated stationary contact samples must produce zero redraws until release, followed by one update. A separate Resume test verifies that input during the busy notice cannot navigate away from the restored passage. [Physical USB results](qualification.json)
 
 The extended offline run `b6caa9dfda8038deb62f8a3f` passed all 14 menu transitions with 2,017 lamp readings and a longest gap of 13.417 ms. The first draw after each slider release held the new selection. The run restored the saved passage after sleep, checked eleven reading positions, and woke from the ten-minute timeout with the radio off. The final owner profile retained level 46. [Offline device verdict](qualification.json)
 

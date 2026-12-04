@@ -150,6 +150,34 @@
         "download-source": "7349c4843a867e6aac8e8b84cc0975c5139958708a9085dd1d35ca6428b11d25",
         "download-restored": "7349c4843a867e6aac8e8b84cc0975c5139958708a9085dd1d35ca6428b11d25"
       }
+    },
+    {
+      "report": "device/51adc92ba5127725ac10ee7c.json",
+      "sha256": "b26e85f1207053469c724dba19640710f7e004f6f85ef86c9f84fb224d42b0ae",
+      "build": "3.1.2-rrui-I6P-20261204-0833Z",
+      "scope": "repeat of complete controls, feedback, menu brightness and ten reconnects; both unchanged passage captures retained",
+      "status": "PASS",
+      "owner_restored": true,
+      "owner_brightness": 46,
+      "owner_stable_seconds": 60,
+      "cleanup": "PASS",
+      "wifi_reconnects": 10,
+      "catalog_assertions": 17,
+      "menu_transitions": 14,
+      "menu_reads": 2012,
+      "maximum_menu_interval_us": 32525,
+      "captured_passages": {
+        "download-source": {
+          "fnv1a": "fd78ab3b",
+          "sha256": "7349c4843a867e6aac8e8b84cc0975c5139958708a9085dd1d35ca6428b11d25",
+          "page": "1,0,fd78ab3b"
+        },
+        "download-restored": {
+          "fnv1a": "fd78ab3b",
+          "sha256": "7349c4843a867e6aac8e8b84cc0975c5139958708a9085dd1d35ca6428b11d25",
+          "page": "1,0,fd78ab3b"
+        }
+      }
     }
   ]
 }

@@ -1,13 +1,13 @@
 # Steady frontlight on the original Inkplate 6PLUS
 
-The registered original blue reader runs `3.1.2-rrui-I6P-20261204-0708Z`. Its saved frontlight is 46 of 63. The firmware restores the selection after the first physical display update at boot and keeps it through subsequent menu changes. The three brightness sliders retain their native 0–63 range and apply the chosen level during the drag.
+The registered original blue reader runs `3.1.2-rrui-I6P-20261204-0833Z`. Its saved frontlight is 46 of 63. The firmware restores the selection after the first physical display update at boot and keeps it through subsequent menu changes. The three brightness sliders retain their native 0–63 range and apply the chosen level during the drag.
 
-| Owner Library at level 46 | Previous 2346Z | Installed 0708Z |
-| --- | ---: | ---: |
-| Full redraw after 10 seconds idle | 3,099 ms | 1,358 ms |
-| Next partial redraw | 2,345 ms | 665 ms |
+| Owner Library at level 46 | Previous 2346Z | Initial repair 0708Z | Installed 0833Z |
+| --- | ---: | ---: | ---: |
+| Full redraw after 10 seconds idle | 3,099 ms | 1,358 ms | 1,354 ms |
+| Next partial redraw | 2,345 ms | 665 ms | 665 ms |
 
-Across six full and partial owner Library refreshes at 46, 55 and 63, the bench collected 621 enable-pin and DAC readings. Each matched the selected level. The largest gap was 13.093 ms. The maximum-brightness full refresh followed a 60-second idle. The test verified the same Library, saved reading state, card preference and physical brightness upon return. [Before and after measurements](owner-panel.json)
+Across six full and partial owner Library refreshes at 46, 55 and 63, the initial repair recorded 621 enable-pin and DAC readings. Each matched the selected level. The largest gap was 13.093 ms. The maximum-brightness full refresh followed a 60-second idle. The installed build repeated the six refreshes and restored the Library, saved reading state, card preference and physical lamp setting. [Before and after measurements](owner-panel.json) · [Installed build test](passage-investigation.json)
 
 ## Reproducing the brightness dip
 
@@ -39,9 +39,11 @@ The capture-enabled fixture saves both untouched pages after checking the nonce-
 
 Two instrumented runs stopped after a single invalid lamp reading, one at 55 and one at 63. All completed readings on those two transitions matched the selection. The original monitor collapsed a hardware error or invalid wiper value into a single counter. It also imposed separate 20 ms transfer timeouts. The revised monitor uses the remaining time in the same 50 ms observation window and retains the failing I²C register, status and timing. An unsuccessful read or excessive actual gap still fails qualification. A separate diagnostic boot lost acknowledgements from the internal I/O expander after display setup. The RTC continued to respond, and cleanup and owner restoration both succeeded. [Diagnostic runs](passage-investigation.json)
 
+On 0833Z, full private run `51adc92ba5127725ac10ee7c` repeated the original sequence and passed. All 14 menu transitions held their selected levels across 2,012 independent readings. The longest interval was 32.525 ms. After all 17 catalog checks, ten reconnects and a paired browser upload, the captured pages before and after reboot each matched the independent Chapter Two reference in all 776,192 pixels. The earlier 0708Z discrepancy did not recur in this sequence. Its cause remains unknown. [Physical comparison](passage-investigation.json)
+
 ## Reproduce the qualification
 
-The app SHA-256 is `7e4aaf2b593d11a26b7af63f192dee899a164903b6fce0503dfeef694e9ff086`. It was built from firmware commit `76eceb0` with ESP-IDF 5.5.4 and the original `INKPLATE_6PLUS` target. The pinned vendor revision is `7eed505`. CMake applies the original-board power changes to a build-local copy. The image, ELF, SDK configuration and partition map are archived at `firmware/.phase1/images/7e4aaf2b593d11a2/` in the outer workspace.
+The app SHA-256 is `e7b6b7f5ccdd5a52e2fe4587a644d68c4a1173160936164fb8a79b24d02da2e8`. It was built from firmware commit `85bd549` with ESP-IDF 5.5.4 and the original `INKPLATE_6PLUS` target. The pinned vendor revision is `7eed505`. CMake applies the original-board power changes to a build-local copy. The image, ELF, SDK configuration and partition map are archived at `firmware/.phase1/images/e7b6b7f5ccdd5a52/` in the outer workspace. The initial repair used commit `76eceb0` and is archived separately at `firmware/.phase1/images/7e4aaf2b593d11a2/`.
 
 Use the registered board and backup arguments from the previous handoff with this archive. Run `--test-only --offline-only --extended --interaction-checks --publisher-font --idle-sample --idle-timers` for the offline gate. The private acquisition run uses `--test-only --reconnects --interaction-checks` and the private station and temporary HTTPS fixture. Logs and framebuffer captures are under `reports/ui-v1-frontlight/device/`. [USB setup and command](../2026-12-03-reader-feedback/README.md#repeat-the-hardware-qualification)
 

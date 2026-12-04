@@ -16,6 +16,7 @@ struct Scenario {
   bool accepted;
   unsigned shutdowns;
   bool lampMatches{true};
+  bool firstFrame{};
 };
 
 static Scenario *script;
@@ -29,6 +30,8 @@ FrontLight front_light;
 struct Lamp {
   bool enabled{}, vendorEnabled{}, readFault{};
   uint8_t raw{63};
+  uint8_t gpioA{}, pg{};
+  bool pgFault{};
   unsigned droppedWrites{}, enableRepairs{}, disableRepairs{};
   std::vector<unsigned> writes;
 } lamp;
@@ -48,15 +51,23 @@ int i2c_master_get_bus_handle(int index,i2c_master_bus_handle_t *bus) {
   return ESP_OK;
 }
 int i2c_master_bus_add_device(i2c_master_bus_handle_t bus,const i2c_device_config_t *cfg,i2c_master_dev_handle_t *dev) {
-  static constexpr uint8_t mcp=0x20, dac=0x2e;
-  require(locked && bus && (cfg->device_address==mcp || cfg->device_address==dac),"incorrect lamp address");
-  *dev=cfg->device_address==mcp ? &mcp : &dac;
+  static constexpr uint8_t mcp=0x20, dac=0x2e, pmic=0x48;
+  require(locked && bus,"incorrect lamp bus");
+  if (cfg->device_address==mcp) *dev=&mcp;
+  else if (cfg->device_address==dac) *dev=&dac;
+  else if (cfg->device_address==pmic) *dev=&pmic;
+  else throw std::runtime_error("incorrect lamp address");
   return ESP_OK;
 }
 int i2c_master_transmit_receive(i2c_master_dev_handle_t dev,const uint8_t *reg,size_t tx,uint8_t *out,size_t rx,int) {
   require(locked && tx==1 && rx==1,"invalid lamp read");
   if (lamp.readFault) return -1;
-  if (*dev==0x20 && *reg==0x13) *out=lamp.enabled ? 8 : 0;
+  if (*dev==0x20 && *reg==0x12) *out=lamp.gpioA;
+  else if (*dev==0x20 && *reg==0x13) *out=lamp.enabled ? 8 : 0;
+  else if (*dev==0x48 && *reg==0x0f) {
+    if (lamp.pgFault) return -1;
+    *out=lamp.pg;
+  }
   else if (*dev==0x2e && *reg==0) {
     require(lamp.enabled,"read disabled DAC");
     *out=lamp.raw;
@@ -84,6 +95,8 @@ static void selectPhysical(unsigned level) {
   lamp=Lamp{};
   lamp.enabled=lamp.vendorEnabled=level!=0;
   lamp.raw=63-level;
+  PanelFrontlight::onSelectionVerified=nullptr;
+  PanelFrontlight::firstFrameOff=true;
   PanelFrontlight::selected=level;
 }
 
@@ -135,7 +148,11 @@ static void exercise(Scenario &test) {
   starts = stops = inputBlocks = 0;
   locked = readingInterrupts = false;
   e_ink.state = EInk::PanelState::OFF;
-  selectPhysical(55);
+  selectPhysical(test.firstFrame ? 0 : 55);
+  if (test.firstFrame) {
+    PanelFrontlight::firstFrameOff=false;
+    require(PanelFrontlight::request(63),"could not stage a saved high lamp");
+  }
   if (!test.lampMatches) lamp.raw=9;
   OriginalPanelPower::lastShutdownUs = 0;
   const unsigned expectedBlocks = test.powerGood.front() ? 0 : 1;
@@ -146,6 +163,8 @@ static void exercise(Scenario &test) {
   require(!locked && !readingInterrupts && stops == test.shutdowns && inputBlocks == expectedBlocks,
           "incorrect cleanup or input barrier");
   require(lamp.writes.empty() && !lamp.enableRepairs && !lamp.disableRepairs,"PMIC recovery rewrote the selected lamp");
+  if (test.firstFrame) require(!PanelFrontlight::firstFrameOff && !lamp.enabled && PanelFrontlight::selected==63,
+                               "starting or failing to start the PMIC consumed the dark-frame gate");
 }
 
 static void testLamp() {
@@ -188,6 +207,73 @@ static void testLamp() {
         "explicit off request disables the selected lamp");
 }
 
+static unsigned reconciled{}, reconciledLevel{};
+static void recordSelection(uint8_t level) { ++reconciled;reconciledLevel=level; }
+
+static void testBootLamp() {
+  auto check=[](bool ok,const char *name) { require(ok,name);std::cout<<"PASS "<<name<<'\n'; };
+  auto cold=[](unsigned physical) {
+    selectPhysical(physical);
+    PanelFrontlight::firstFrameOff=false;
+    PanelFrontlight::selected=0;
+    e_ink.state=EInk::PanelState::OFF;
+    reconciled=0;
+  };
+  auto finish=[] { return PanelFrontlight::afterFrame([]{}); };
+  cold(0);
+  check(PanelFrontlight::request(63) && PanelFrontlight::selected==63 && PanelFrontlight::frameLevel()==0 &&
+        !lamp.enabled && lamp.writes.empty(),"max preference staged with the physical lamp disabled");
+  PanelFrontlight::onSelectionVerified=recordSelection;
+  e_ink.state=EInk::PanelState::ON;
+  check(!finish() && !lamp.enabled && !reconciled,"driver still active cannot release the startup lamp");
+  e_ink.state=EInk::PanelState::OFF;
+  for (const uint8_t output : {0x10,0x01}) {
+    lamp.gpioA=output;
+    check(!finish() && !lamp.enabled && !PanelFrontlight::firstFrameOff && !reconciled,
+          "physical panel control still asserted despite the driver reporting OFF");
+  }
+  lamp.gpioA=0;
+  lamp.pg=0x08;
+  check(!finish() && !lamp.enabled,"residual physical PG rejects early lighting");
+  lamp.pg=0;lamp.pgFault=true;
+  check(!finish() && !lamp.enabled && !reconciled,"unknown physical PG rejects early lighting");
+  lamp.pgFault=false;
+  check(finish() && PanelFrontlight::firstFrameOff && lamp.enabled && lamp.raw==0 && lamp.writes==std::vector<unsigned>{63} &&
+        reconciled==1 && reconciledLevel==63,"verified dark waveform and OFF restore the exact max and reconcile only the saved value");
+  lamp.pgFault=true;
+  check(PanelFrontlight::frameLevel()==63 && finish() && finish() && lamp.writes==std::vector<unsigned>{63} &&
+        reconciled==1,"later completed menu frames leave the selected max untouched");
+
+  cold(0);
+  check(finish() && !lamp.enabled && lamp.writes.empty() && PanelFrontlight::request(46) && lamp.raw==17,
+        "a cold splash or early error frame can finish before settings load");
+  cold(55);
+  lamp.vendorEnabled=false;
+  check(PanelFrontlight::request(63) && !lamp.enabled && lamp.disableRepairs==1 && !lamp.enableRepairs &&
+        PanelFrontlight::selected==63,"stale raw enable at boot is repaired to off while preserving the requested max");
+  lamp.enabled=true;
+  check(!finish() && !lamp.enabled && !PanelFrontlight::firstFrameOff && !lamp.enableRepairs,
+        "unexpected lamp state at the end rejects the dark waveform and repairs off");
+  check(finish() && lamp.enabled && lamp.raw==0,"a later successfully completed dark frame releases the pending choice");
+
+  cold(0);
+  PanelFrontlight::request(55);
+  PanelFrontlight::onSelectionVerified=recordSelection;
+  lamp.droppedWrites=2;
+  check(!finish() && PanelFrontlight::firstFrameOff && !reconciled && lamp.writes==std::vector<unsigned>{55,55},
+        "failed selected DAC confirmation leaves the first frame unacknowledged and RTC untouched");
+  check(finish() && reconciled==1 && reconciledLevel==55 && lamp.writes==std::vector<unsigned>{55,55,55},
+        "a later verified target succeeds without a second forced-off interval");
+  cold(0);
+  PanelFrontlight::request(55);
+  PanelFrontlight::onSelectionVerified=recordSelection;
+  check(PanelFrontlight::request(46) && !lamp.enabled && finish() && lamp.raw==17 && !reconciled,
+        "superseded staged selection cannot overwrite RTC");
+  cold(0);
+  check(PanelFrontlight::request(0) && finish() && finish() && !lamp.enabled && lamp.writes.empty(),
+        "a saved zero stays physically disabled during and after the first waveform");
+}
+
 int main() {
   const Sample vcom{false,0,0x0004}, clear{false,0,0}, live{true,0xfa,0};
   Scenario cases[]{
@@ -210,6 +296,8 @@ int main() {
     {"active PG bus read fails",{false,true},{vcom,clear,{true,-1,0}},false,1},
     {"active interrupt bus read fails",{false,true},{vcom,clear,{true,0xfa,-1}},false,1},
     {"lamp no longer matches after PMIC fault",{false},{vcom},false,0,false},
+    {"first waveform startup fault keeps selected max staged",{false},{{false,0,0x2000}},false,0,true,true},
+    {"PMIC retry checks the physical dark lamp on the first waveform",{false,true},{vcom,clear,live},true,0,true,true},
   };
   for (auto &test : cases) {
     try { exercise(test); }
@@ -220,4 +308,5 @@ int main() {
     std::cout << "PASS " << test.name << '\n';
   }
   testLamp();
+  testBootLamp();
 }

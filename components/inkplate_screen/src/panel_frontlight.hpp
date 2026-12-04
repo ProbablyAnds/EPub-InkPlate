@@ -6,6 +6,9 @@
 
 namespace PanelFrontlight {
 inline uint8_t selected{};
+inline bool firstFrameOff{};
+using SelectionAction = void (*)(uint8_t);
+inline SelectionAction onSelectionVerified{};
 
 inline bool readRegister(i2c_master_dev_handle_t &device, uint8_t address, uint8_t reg, uint8_t &value) {
   if (!device) {
@@ -34,11 +37,10 @@ inline bool matches(uint8_t level) {
 }
 
 inline bool matchesSelected() { return matches(selected); }
+inline uint8_t frameLevel() { return firstFrameOff ? selected : 0; }
 
-// Called only for a requested change or after physical readback failed. The
-// first vendor write and the single repair both target the exact selection.
-inline bool writeSelected() {
-  const auto level = selected;
+// Both the first vendor write and the single repair use the same physical target.
+inline bool writeLevel(uint8_t level) {
   for (unsigned attempt = 0; attempt < 2; ++attempt) {
     if (attempt) {
       // The vendor caches enable and discards write errors. Repair the physical
@@ -56,10 +58,57 @@ inline bool writeSelected() {
   return false;
 }
 
+template <class BlockInput>
+bool verifyLevel(uint8_t level, BlockInput blockInput) {
+  if (matches(level)) return true;
+  blockInput();
+  return writeLevel(level);
+}
+
+template <class BlockInput>
+bool confirmSelection(BlockInput blockInput) {
+  if (!verifyLevel(selected,blockInput)) return false;
+  if (onSelectionVerified) {
+    auto notify=onSelectionVerified;
+    onSelectionVerified=nullptr;
+    notify(selected);
+  }
+  return true;
+}
+
 inline bool request(uint8_t level) {
   if (level > 63) return false;
+  if (selected!=level) onSelectionVerified=nullptr;
   selected = level;
-  return matchesSelected() || writeSelected();
+  return firstFrameOff ? confirmSelection([]{}) : verifyLevel(0,[]{});
+}
+
+inline bool panelIsOff() {
+  if (e_ink.get_panel_state()!=EInk::PanelState::OFF) return false;
+  static i2c_master_dev_handle_t mcp{}, pmic{};
+  uint8_t pins{}, pg{};
+  Wire::enter();
+  // MCP GPIOA PA4=PWRUP and PA0=OE. PG is a live register, with no fault-clear side effect.
+  const bool off = readRegister(mcp,0x20,0x12,pins) && !(pins & 0x11) &&
+                   readRegister(pmic,0x48,0x0f,pg) && pg==0;
+  Wire::leave();
+  return off;
+}
+
+// Called only after the production waveform returns. Keep this gate across mode,
+// orientation and menu changes. A reset, including deep-sleep wake, starts it anew.
+template <class BlockInput>
+bool afterFrame(BlockInput blockInput) {
+  if (!firstFrameOff) {
+    if (!panelIsOff()) return false;
+    if (!matches(0)) {
+      blockInput();
+      writeLevel(0);
+      return false; // The first completed dark waveform still needs confirmation.
+    }
+    firstFrameOff=true;
+  }
+  return confirmSelection(blockInput);
 }
 }
 #endif

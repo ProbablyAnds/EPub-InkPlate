@@ -30,7 +30,7 @@
 
       bool applyLevel(uint8_t level) {
         #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
-          return PanelFrontlight::request(level);
+          return PanelFrontlight::request(level) && (PanelFrontlight::firstFrameOff || level==0);
         #else
           if (level) front_light.set_level(level);
           else front_light.disable();
@@ -42,7 +42,7 @@
       // void    saveLitLevel(uint8_t level) { saved_lit_level = level; }
 
       #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
-        uint8_t fixtureLevel = 20;
+        inline static uint8_t fixtureLevel = 20;
       #endif
       auto getLitLevel() -> uint8_t {
         #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
@@ -57,7 +57,7 @@
           return rtc.get_ram();
         #endif
       }
-      auto saveLitLevel(uint8_t level) -> void {
+      static auto saveLitLevel(uint8_t level) -> void {
         #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
           if (ReaderPaths::fixtureProfile) { fixtureLevel = level; return; }
         #endif
@@ -78,7 +78,7 @@
         if (saved==1 && stored>=0 && stored<=MAX_LIT_LEVEL) litLevel=stored;
         if (litLevel > MAX_LIT_LEVEL) { litLevel = DEFAULT_LIT_LEVEL; }
         #if EPUB_INKPLATE_BUILD && INKPLATE_6PLUS
-          const bool verified = applyLevel(litLevel);
+          const bool initialized = PanelFrontlight::request(litLevel);
           currentLevel = litLevel;
           pinchDistance = litLevel * 4;
           if (!ReaderPaths::fixtureProfile)
@@ -86,9 +86,11 @@
                         priorRtc == UINT8_MAX ? -1 : int(priorRtc), unsigned(litLevel));
           // Do not replace an unreadable legacy byte with a fallback. A committed card setting
           // may correct a different, readable RTC value.
-          if (verified && saved == 1 && stored == litLevel && priorRtc != litLevel && priorRtc != UINT8_MAX)
-            saveLitLevel(litLevel);
-          return verified;
+          if (saved == 1 && stored == litLevel && priorRtc != litLevel && priorRtc != UINT8_MAX) {
+            if (initialized && PanelFrontlight::firstFrameOff) saveLitLevel(litLevel);
+            else PanelFrontlight::onSelectionVerified=&BackLit::saveLitLevel;
+          }
+          return initialized;
         #else
           setLevel(litLevel);
           saveLitLevel(litLevel);

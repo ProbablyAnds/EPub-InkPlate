@@ -628,13 +628,8 @@ void Screen::update(bool noFull) {
   };
   // Preserve queued-input suppression during long refreshes at high brightness.
   if (!partial || PanelFrontlight::selected > 32) blockInput();
-  auto verifyLamp = [&] {
-    if (PanelFrontlight::matchesSelected()) return true;
-    blockInput();
-    return PanelFrontlight::writeSelected();
-  };
   ReaderTrace::mark(ReaderTrace::Point::Refresh, mode, -1);
-  bool ready = verifyLamp();
+  bool ready = PanelFrontlight::verifyLevel(PanelFrontlight::frameLevel(),blockInput);
   updateFailure = ready ? UpdateFailure::None : UpdateFailure::LampBefore;
   if (ready) {
     ready = OriginalPanelPower::start(blockInput);
@@ -645,7 +640,7 @@ void Screen::update(bool noFull) {
     else if (mono) e_ink.update(*frameBuffer1Bit);
     else e_ink.update(*frameBuffer3Bit);
     OriginalPanelPower::finished();
-    ready = verifyLamp();
+    ready = PanelFrontlight::afterFrame(blockInput);
     if (!ready) updateFailure = UpdateFailure::LampAfter;
   }
   if (!ready) {

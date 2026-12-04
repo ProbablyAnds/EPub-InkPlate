@@ -1,0 +1,223 @@
+{
+  "board": "original Inkplate 6PLUS",
+  "reference_image": "3.1.1-rrui-I6P-20261203-2346Z",
+  "owner_brightness": 46,
+  "data_source": "App-only engineering runs against the owner Library, with temporary brightness changes, on the connected USB power path. Raw DAC is 63 minus the selected brightness. A null entry means the DAC was unpowered. The active PG mask is 0xfa. These diagnostics sample at startup; only the separate release fixture measures during the actual menu redraws.",
+  "raw_evidence_directory": "reports/ui-v1-frontlight/device",
+  "trials": [
+    {
+      "level": 46,
+      "method": "Existing rail startup at constant brightness",
+      "cpu_mhz": 240,
+      "test_image": "1af8d81b22bb88b91c698a5c94bbee30afd4fa77b5ead7fbe23ad967d6edc69d",
+      "elf": "f1c521d1a78cc2c0cc3c59ca9887504e4fd00e44a03bd36482d589087f7c59aa",
+      "raw_dac_before_power": [
+        17,
+        17,
+        17,
+        17
+      ],
+      "active_pg_confirmations": 3,
+      "completed_extra_waves": [
+        0,
+        1
+      ],
+      "returned_to_dispatcher": false,
+      "resets": [
+        "POWERON_RESET"
+      ],
+      "device_evidence": "owner-display-46-33-1796367236.json",
+      "raw_evidence_sha256": "875d2ddd8ff3ea8061c598000655cb2c4c83f02ce50611e2a7961d6f701b0ded"
+    },
+    {
+      "level": 46,
+      "method": "Original board sequencer, logic lead and 55 ms processor light sleep at startup",
+      "cpu_mhz": 240,
+      "test_image": "1af8d81b22bb88b91c698a5c94bbee30afd4fa77b5ead7fbe23ad967d6edc69d",
+      "elf": "f1c521d1a78cc2c0cc3c59ca9887504e4fd00e44a03bd36482d589087f7c59aa",
+      "raw_dac_before_power": [
+        17,
+        17,
+        17,
+        17,
+        17
+      ],
+      "active_pg_confirmations": 5,
+      "completed_extra_waves": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "returned_to_dispatcher": true,
+      "resets": [],
+      "device_evidence": "owner-display-46-38-1796367284.json",
+      "raw_evidence_sha256": "8941999b01221451a644a349db2165c009541e536576f7419323eabf4edb4da7"
+    },
+    {
+      "level": 63,
+      "method": "Original board sequencer, logic lead and 55 ms processor light sleep at startup",
+      "cpu_mhz": 240,
+      "test_image": "30835593af4d34b44d999bf963133fdf8a1af32c268dcd5f32e620358969c905",
+      "elf": "76a487ef0e3a8f0924651f4bf171644b99b3d0270cff9085b350c98650b5a066",
+      "raw_dac_before_power": [
+        0
+      ],
+      "active_pg_confirmations": 0,
+      "completed_extra_waves": [],
+      "returned_to_dispatcher": false,
+      "resets": [
+        "POWERON_RESET"
+      ],
+      "device_evidence": "owner-display-63-38-1796367398.json",
+      "raw_evidence_sha256": "378c8d3d077b0fd7798cf1781dd87c69e036a9ef5a77f2ecd7c0dd91a770f0fb"
+    },
+    {
+      "level": 63,
+      "method": "Original board sequencer, 1.7 s processor light sleep before PWRUP and 55 ms after",
+      "cpu_mhz": 240,
+      "test_image": "30835593af4d34b44d999bf963133fdf8a1af32c268dcd5f32e620358969c905",
+      "elf": "76a487ef0e3a8f0924651f4bf171644b99b3d0270cff9085b350c98650b5a066",
+      "raw_dac_before_power": [
+        0
+      ],
+      "active_pg_confirmations": 0,
+      "completed_extra_waves": [],
+      "returned_to_dispatcher": false,
+      "resets": [
+        "POWERON_RESET"
+      ],
+      "device_evidence": "owner-display-63-40-1796367429.json",
+      "raw_evidence_sha256": "a98e830afd7637559b514a6f99e449a4b5953961476d2b11eade4f4fa347424d"
+    },
+    {
+      "level": 46,
+      "method": "Original board sequencer and 100 ms logic supply lead",
+      "cpu_mhz": 240,
+      "test_image": "30835593af4d34b44d999bf963133fdf8a1af32c268dcd5f32e620358969c905",
+      "elf": "76a487ef0e3a8f0924651f4bf171644b99b3d0270cff9085b350c98650b5a066",
+      "raw_dac_before_power": [
+        17,
+        17,
+        17,
+        17,
+        17
+      ],
+      "active_pg_confirmations": 5,
+      "completed_extra_waves": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "returned_to_dispatcher": true,
+      "resets": [],
+      "device_evidence": "owner-display-46-37-1796367469.json",
+      "raw_evidence_sha256": "0f01576215b0d54d3380d8506c383d0ec0cc2895183d79dad302a93d7f14dd14"
+    },
+    {
+      "level": 63,
+      "method": "Original board sequencer, logic lead and 250 ms processor light sleep at startup",
+      "cpu_mhz": 240,
+      "test_image": "fd2e347325ffad9999481454012347ea1349e5a36a62ab4306030c051664c8cc",
+      "elf": "681a8eb6f38770baa680b5a562aeeb7c36481beeb0cb1cb0456f36ce52f847f9",
+      "raw_dac_before_power": [
+        0
+      ],
+      "active_pg_confirmations": 0,
+      "completed_extra_waves": [],
+      "returned_to_dispatcher": false,
+      "resets": [
+        "POWERON_RESET"
+      ],
+      "device_evidence": "owner-display-63-43-1796367572.json",
+      "raw_evidence_sha256": "1a9b906f56f6652fd0ff30870040e00ac4d6dfecbe63874d2b8a99c3c4137c1e"
+    },
+    {
+      "level": 55,
+      "method": "Original board sequencer and 100 ms logic supply lead",
+      "cpu_mhz": 240,
+      "test_image": "fd2e347325ffad9999481454012347ea1349e5a36a62ab4306030c051664c8cc",
+      "elf": "681a8eb6f38770baa680b5a562aeeb7c36481beeb0cb1cb0456f36ce52f847f9",
+      "raw_dac_before_power": [
+        8
+      ],
+      "active_pg_confirmations": 0,
+      "completed_extra_waves": [],
+      "returned_to_dispatcher": false,
+      "resets": [
+        "POWERON_RESET"
+      ],
+      "device_evidence": "owner-display-55-37-1796367635.json",
+      "raw_evidence_sha256": "f3ac53a0e9b96bb72bf897892f975d0723356600256e4175221575e08e5dc778"
+    },
+    {
+      "level": 63,
+      "method": "250 ms sleep plus neutral output priming before enabling the panel output",
+      "cpu_mhz": 240,
+      "test_image": "a7a8ea58f262a6d0cf6e477f328dc5224c221102721e87c07f459fe1b4dbc588",
+      "elf": "4a65fc1f2877a87d339406d519e68849c2841e9ac465892fae05f91eb0fe738b",
+      "raw_dac_before_power": [
+        0
+      ],
+      "active_pg_confirmations": 0,
+      "completed_extra_waves": [],
+      "returned_to_dispatcher": false,
+      "resets": [
+        "POWERON_RESET"
+      ],
+      "device_evidence": "owner-display-63-46-1796367764.json",
+      "raw_evidence_sha256": "ec42045a613d70574fa85eb4b0d6cf488293f16445bdaf3e7bc5cbe3328f8cfc"
+    },
+    {
+      "level": 63,
+      "method": "First owner Library waveform with lamp off, then selected brightness; 10 s idle",
+      "cpu_mhz": 240,
+      "test_image": "bcae52dffe3f6135b48d219b4bb84e36345c39089d2aab3e80ebb4c5bc2198fd",
+      "elf": "df9970bb6bf88ece0c568bf7a0ffd74f371ac08bf49aeea2e198a89fd9d3e9c9",
+      "raw_dac_before_power": [
+        null,
+        0,
+        0,
+        0,
+        0
+      ],
+      "active_pg_confirmations": 5,
+      "completed_extra_waves": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "returned_to_dispatcher": true,
+      "resets": [],
+      "device_evidence": "owner-display-63-47-1796367855.json",
+      "raw_evidence_sha256": "591a5b3bdb609e3d4e1071fe3283e019ff6dce99296a0be4f81b2d21b7a005d2"
+    },
+    {
+      "level": 63,
+      "method": "First owner Library waveform with lamp off, then selected brightness; 90 s idle",
+      "cpu_mhz": 240,
+      "test_image": "40af554658992f2cbe789d175d848f264d91beec5cb85ae48d854d0e68f85b21",
+      "elf": "911d807c29663869b6c883ecd93ebf5bfec5639071173f47afcca6be9289746e",
+      "raw_dac_before_power": [
+        null,
+        0,
+        0,
+        0,
+        0
+      ],
+      "active_pg_confirmations": 5,
+      "completed_extra_waves": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "returned_to_dispatcher": true,
+      "resets": [],
+      "device_evidence": "owner-display-63-49-1796368018.json",
+      "raw_evidence_sha256": "e601101564fae039f8c62d34d1172c80a28c4864bbef7c63ac6091f6bd68181b"
+    }
+  ]
+}

@@ -29,7 +29,9 @@ The fixture replays contact reports through the real touch worker and controller
 
 The host test exercises all 64 brightness selections through a completed menu frame and checks for a lamp write, repair or delay. On the reader, the release checks also cover the first redraw after lowering the Display slider to 32 and the reader Light slider to 20. Repeated stationary contact samples must produce zero redraws until release, followed by one update. A separate Resume test verifies that input during the busy notice cannot navigate away from the restored passage. [Physical USB results](qualification.json)
 
-The extended offline run `b6caa9dfda8038deb62f8a3f` passed all 14 menu transitions with 2,017 lamp readings and a longest gap of 13.417 ms. The first draw after each slider release held the new selection. The run restored the saved passage after sleep, checked eleven reading positions, and woke from the ten-minute timeout with the radio off. The final owner profile retained level 46. [Offline device verdict](qualification.json)
+Both complete runs passed on the installed 0833Z image. The extended offline run `d67b05b7bc4eaafa13b163c7` collected 2,011 lamp readings across 14 menu transitions. The private run collected 2,012 across the same transitions. All 4,023 readings matched the selection, with zero read errors and a longest interval of 32.525 ms. The first redraw after each slider release held the newly selected level. The earlier 0708Z offline run independently measured the same routes at 2,017 points. [Physical verdicts and sampling intervals](qualification.json)
+
+The offline run recovered eleven reading positions and a publisher-font passage, verified the Library at 199, 200 and 201 books, and timed automatic sleep at 600,000 ms. It woke with the radio off and also verified an external wake with the “Never” timeout. Both final runs restored the owner's Library, saved position and brightness of 46, then observed the dispatcher for 60 seconds. The final offline run handed its existing USB connection to the passive listener at `reports/ui-v1-frontlight/hands-on-trace.jsonl`. [Offline and owner results](qualification.json)
 
 ## Investigating the downloaded passage
 
@@ -41,10 +43,22 @@ Two instrumented runs stopped after a single invalid lamp reading, one at 55 and
 
 On 0833Z, full private run `51adc92ba5127725ac10ee7c` repeated the original sequence and passed. All 14 menu transitions held their selected levels across 2,012 independent readings. The longest interval was 32.525 ms. After all 17 catalog checks, ten reconnects and a paired browser upload, the captured pages before and after reboot each matched the independent Chapter Two reference in all 776,192 pixels. The earlier 0708Z discrepancy did not recur in this sequence. Its cause remains unknown. [Physical comparison](passage-investigation.json)
 
+## Git history
+
+| Commit on `ribbitreader/catalog` | Reason for the change |
+| --- | --- |
+| `b2d65ab` | Observe the enabled lamp and its actual wiper during menu updates, including a deliberately introduced dip between matching endpoints. |
+| `bf2f534` | Send the original board's power-sequence register bytes and verify the selected lamp level through a panel refresh. |
+| `49e97b7` | Wait for the first completed physical frame and confirmed rail shutdown before turning on the saved lamp. |
+| `76eceb0` | Test the owner's level-46 navigation route and the first full redraw after one minute at maximum brightness. |
+| `bef9f26` | Capture both acquired test pages across reboot so a future discrepancy can be located on screen. |
+| `85bd549` | Keep the real 50 ms sampling limit and identify the endpoint if a hardware read fails. This is the source of the installed application. |
+| `8fea7aa` | Exercise all 64 steady menu settings in the host test. |
+
 ## Reproduce the qualification
 
 The app SHA-256 is `e7b6b7f5ccdd5a52e2fe4587a644d68c4a1173160936164fb8a79b24d02da2e8`. It was built from firmware commit `85bd549` with ESP-IDF 5.5.4 and the original `INKPLATE_6PLUS` target. The pinned vendor revision is `7eed505`. CMake applies the original-board power changes to a build-local copy. The image, ELF, SDK configuration and partition map are archived at `firmware/.phase1/images/e7b6b7f5ccdd5a52/` in the outer workspace. The initial repair used commit `76eceb0` and is archived separately at `firmware/.phase1/images/7e4aaf2b593d11a2/`.
 
-Use the registered board and backup arguments from the previous handoff with this archive. Run `--test-only --offline-only --extended --interaction-checks --publisher-font --idle-sample --idle-timers` for the offline gate. The private acquisition run uses `--test-only --reconnects --interaction-checks` and the private station and temporary HTTPS fixture. Logs and framebuffer captures are under `reports/ui-v1-frontlight/device/`. [USB setup and command](../2026-12-03-reader-feedback/README.md#repeat-the-hardware-qualification)
+The handoff image, SHA-256 file and source manifest are under `firmware/candidates/ui-v1/3.1.2-rrui-I6P-20261204-0833Z/` in the outer workspace. Use the registered board and backup arguments from the previous handoff with the build archive. Run `--test-only --offline-only --extended --interaction-checks --publisher-font --idle-sample --idle-timers` for the offline gate. The private acquisition run uses `--test-only --reconnects --interaction-checks` and the private station and temporary HTTPS fixture. For the last run, supply a fresh path to `--review-log` to retain the live USB connection. Raw reports and fixture framebuffer captures are under `reports/ui-v1-frontlight/device/`. [USB setup and command](../2026-12-03-reader-feedback/README.md#repeat-the-hardware-qualification)
 
 For visual acceptance, leave the lamp at 46, open All Settings, choose Power, go Back, and open Display. Watch the illuminated margin during those changes. The bench measures the lamp’s electrical setting. This on-glass check covers perceived brightness.

@@ -1,14 +1,14 @@
 {
-  "build": "3.1.2-rrui-I6P-20261204-0708Z",
-  "source_commit": "76eceb0a928e34bc69a073520e700ab3970b6280",
+  "build": "3.1.2-rrui-I6P-20261204-0833Z",
+  "source_commit": "85bd54901756acdd8b83e08208fcedcd40f16ba0",
   "original_driver": "7eed5055b6d1cf1a09d98431665865e51240910e",
-  "app_sha256": "7e4aaf2b593d11a26b7af63f192dee899a164903b6fce0503dfeef694e9ff086",
-  "elf_sha256": "5ff9d5796c099c1d662a69a3a4dc243a23d76a885779dae527197faac6fa94e5",
-  "app_bytes": 2850720,
+  "app_sha256": "e7b6b7f5ccdd5a52e2fe4587a644d68c4a1173160936164fb8a79b24d02da2e8",
+  "elf_sha256": "34a52bad57ea92b23c855cba639cb32f9dbf8eb99ac0d12b86aec8e593e76f29",
+  "app_bytes": 2852080,
   "runs": [
     {
-      "run": "b6caa9dfda8038deb62f8a3f",
-      "report_sha256": "7089e99faa95af54d410e2b53abd186312ae90b2e5747ae70dd9102855b3179a",
+      "run": "d67b05b7bc4eaafa13b163c7",
+      "report_sha256": "64179b82773e1388fa2bb1eab44d5068ccd5fbed48d491da58a13043255467b8",
       "scope": "extended offline",
       "status": "PASS",
       "normal_navigation": {
@@ -18,7 +18,7 @@
           "max": 46,
           "reads": 90,
           "rail_windows": 1,
-          "max_gap_us": 13392,
+          "max_gap_us": 13390,
           "full": 0,
           "partial": 1
         },
@@ -28,7 +28,7 @@
           "max": 46,
           "reads": 109,
           "rail_windows": 1,
-          "max_gap_us": 13393,
+          "max_gap_us": 13389,
           "full": 0,
           "partial": 1
         },
@@ -36,9 +36,9 @@
           "target": 46,
           "min": 46,
           "max": 46,
-          "reads": 71,
+          "reads": 72,
           "rail_windows": 1,
-          "max_gap_us": 13357,
+          "max_gap_us": 13347,
           "full": 0,
           "partial": 1
         },
@@ -46,9 +46,9 @@
           "target": 46,
           "min": 46,
           "max": 46,
-          "reads": 78,
+          "reads": 79,
           "rail_windows": 1,
-          "max_gap_us": 13388,
+          "max_gap_us": 13382,
           "full": 0,
           "partial": 1
         },
@@ -58,7 +58,7 @@
           "max": 46,
           "reads": 72,
           "rail_windows": 1,
-          "max_gap_us": 12985,
+          "max_gap_us": 13006,
           "full": 0,
           "partial": 1
         },
@@ -68,7 +68,7 @@
           "max": 46,
           "reads": 104,
           "rail_windows": 1,
-          "max_gap_us": 13385,
+          "max_gap_us": 13389,
           "full": 0,
           "partial": 1
         },
@@ -76,9 +76,9 @@
           "target": 55,
           "min": 55,
           "max": 55,
-          "reads": 446,
+          "reads": 443,
           "rail_windows": 2,
-          "max_gap_us": 13417,
+          "max_gap_us": 13459,
           "full": 2,
           "partial": 0
         },
@@ -86,9 +86,9 @@
           "target": 55,
           "min": 55,
           "max": 55,
-          "reads": 197,
+          "reads": 196,
           "rail_windows": 1,
-          "max_gap_us": 13409,
+          "max_gap_us": 13433,
           "full": 1,
           "partial": 0
         },
@@ -96,9 +96,9 @@
           "target": 55,
           "min": 55,
           "max": 55,
-          "reads": 175,
+          "reads": 173,
           "rail_windows": 1,
-          "max_gap_us": 12173,
+          "max_gap_us": 32502,
           "full": 1,
           "partial": 0
         },
@@ -106,9 +106,9 @@
           "target": 55,
           "min": 55,
           "max": 55,
-          "reads": 201,
+          "reads": 200,
           "rail_windows": 1,
-          "max_gap_us": 13391,
+          "max_gap_us": 13435,
           "full": 1,
           "partial": 0
         },
@@ -116,9 +116,9 @@
           "target": 63,
           "min": 63,
           "max": 63,
-          "reads": 227,
+          "reads": 226,
           "rail_windows": 2,
-          "max_gap_us": 12920,
+          "max_gap_us": 13469,
           "full": 0,
           "partial": 2
         },
@@ -126,9 +126,9 @@
           "target": 63,
           "min": 63,
           "max": 63,
-          "reads": 78,
+          "reads": 79,
           "rail_windows": 1,
-          "max_gap_us": 13394,
+          "max_gap_us": 13471,
           "full": 0,
           "partial": 1
         },
@@ -136,9 +136,9 @@
           "target": 63,
           "min": 63,
           "max": 63,
-          "reads": 73,
+          "reads": 72,
           "rail_windows": 1,
-          "max_gap_us": 12916,
+          "max_gap_us": 12930,
           "full": 0,
           "partial": 1
         },
@@ -148,13 +148,13 @@
           "max": 63,
           "reads": 96,
           "rail_windows": 1,
-          "max_gap_us": 13033,
+          "max_gap_us": 13032,
           "full": 0,
           "partial": 1
         }
       },
-      "menu_reads": 2017,
-      "max_menu_gap_us": 13417,
+      "menu_reads": 2011,
+      "max_menu_gap_us": 32502,
       "positive_control": {
         "status": "PASS",
         "requested": 55,
@@ -168,7 +168,7 @@
         "powered_reads": 0,
         "rail_windows": 0,
         "shortest_window_reads": 0,
-        "max_gap_us": 11848,
+        "max_gap_us": 11901,
         "read_errors": 0,
         "disabled_reads": 0,
         "full": 0,
@@ -184,10 +184,10 @@
           "min": 32,
           "max": 32,
           "reads": 174,
-          "powered_reads": 130,
+          "powered_reads": 129,
           "rail_windows": 1,
-          "shortest_window_reads": 130,
-          "max_gap_us": 12810,
+          "shortest_window_reads": 129,
+          "max_gap_us": 13431,
           "read_errors": 0,
           "disabled_reads": 0,
           "full": 1,
@@ -205,7 +205,7 @@
           "powered_reads": 30,
           "rail_windows": 1,
           "shortest_window_reads": 30,
-          "max_gap_us": 12899,
+          "max_gap_us": 12874,
           "read_errors": 0,
           "disabled_reads": 0,
           "full": 0,
@@ -223,61 +223,433 @@
           "light": 46,
           "start": "cold",
           "idle_ms": 10007,
-          "waveform_ms": 1358
+          "waveform_ms": 1354,
+          "measured_lamp": {
+            "min": 46,
+            "max": 46,
+            "reads": 138,
+            "max_gap_us": 13862,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "rail_windows": 1
+          }
         },
         {
           "setting": "saved",
           "light": 46,
           "start": "warm",
-          "idle_ms": 17,
-          "waveform_ms": 665
+          "idle_ms": 21,
+          "waveform_ms": 665,
+          "measured_lamp": {
+            "min": 46,
+            "max": 46,
+            "reads": 69,
+            "max_gap_us": 13460,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "rail_windows": 1
+          }
         },
         {
           "setting": "review",
           "light": 55,
           "start": "cold",
           "idle_ms": 10001,
-          "waveform_ms": 1358
+          "waveform_ms": 1354,
+          "measured_lamp": {
+            "min": 55,
+            "max": 55,
+            "reads": 138,
+            "max_gap_us": 13862,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "rail_windows": 1
+          }
         },
         {
           "setting": "review",
           "light": 55,
           "start": "warm",
-          "idle_ms": 18,
-          "waveform_ms": 665
+          "idle_ms": 21,
+          "waveform_ms": 666,
+          "measured_lamp": {
+            "min": 55,
+            "max": 55,
+            "reads": 69,
+            "max_gap_us": 13460,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "rail_windows": 1
+          }
         },
         {
           "setting": "max",
           "light": 63,
           "start": "cold",
           "idle_ms": 60001,
-          "waveform_ms": 1358
+          "waveform_ms": 1354,
+          "measured_lamp": {
+            "min": 63,
+            "max": 63,
+            "reads": 138,
+            "max_gap_us": 13862,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "rail_windows": 1
+          }
         },
         {
           "setting": "max",
           "light": 63,
           "start": "warm",
-          "idle_ms": 17,
-          "waveform_ms": 666
+          "idle_ms": 21,
+          "waveform_ms": 666,
+          "measured_lamp": {
+            "min": 63,
+            "max": 63,
+            "reads": 69,
+            "max_gap_us": 13460,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "rail_windows": 1
+          }
         }
       ],
       "owner_restored": true,
       "owner_brightness": 46,
       "owner_stable_seconds": 60,
-      "private_network": "NOT RUN"
+      "private_network": "NOT RUN",
+      "owner_caller": "library",
+      "owner_position_verified": true
+    },
+    {
+      "run": "51adc92ba5127725ac10ee7c",
+      "report_sha256": "b26e85f1207053469c724dba19640710f7e004f6f85ef86c9f84fb224d42b0ae",
+      "scope": "private acquisition plus offline controls",
+      "status": "PASS",
+      "normal_navigation": {
+        "menu-light-46-all": {
+          "target": 46,
+          "min": 46,
+          "max": 46,
+          "reads": 90,
+          "rail_windows": 1,
+          "max_gap_us": 13390,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-46-power": {
+          "target": 46,
+          "min": 46,
+          "max": 46,
+          "reads": 109,
+          "rail_windows": 1,
+          "max_gap_us": 13389,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-46-power-back": {
+          "target": 46,
+          "min": 46,
+          "max": 46,
+          "reads": 72,
+          "rail_windows": 1,
+          "max_gap_us": 13344,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-46-library": {
+          "target": 46,
+          "min": 46,
+          "max": 46,
+          "reads": 79,
+          "rail_windows": 1,
+          "max_gap_us": 13381,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-46-drawer": {
+          "target": 46,
+          "min": 46,
+          "max": 46,
+          "reads": 73,
+          "rail_windows": 1,
+          "max_gap_us": 12994,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-46-display": {
+          "target": 46,
+          "min": 46,
+          "max": 46,
+          "reads": 104,
+          "rail_windows": 1,
+          "max_gap_us": 13389,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-gray-back": {
+          "target": 55,
+          "min": 55,
+          "max": 55,
+          "reads": 442,
+          "rail_windows": 2,
+          "max_gap_us": 32525,
+          "full": 2,
+          "partial": 0
+        },
+        "menu-light-gray-library": {
+          "target": 55,
+          "min": 55,
+          "max": 55,
+          "reads": 196,
+          "rail_windows": 1,
+          "max_gap_us": 13433,
+          "full": 1,
+          "partial": 0
+        },
+        "menu-light-gray-drawer": {
+          "target": 55,
+          "min": 55,
+          "max": 55,
+          "reads": 173,
+          "rail_windows": 1,
+          "max_gap_us": 32449,
+          "full": 1,
+          "partial": 0
+        },
+        "menu-light-gray-display": {
+          "target": 55,
+          "min": 55,
+          "max": 55,
+          "reads": 200,
+          "rail_windows": 1,
+          "max_gap_us": 13435,
+          "full": 1,
+          "partial": 0
+        },
+        "menu-light-mono-back": {
+          "target": 63,
+          "min": 63,
+          "max": 63,
+          "reads": 227,
+          "rail_windows": 2,
+          "max_gap_us": 13469,
+          "full": 0,
+          "partial": 2
+        },
+        "menu-light-mono-library": {
+          "target": 63,
+          "min": 63,
+          "max": 63,
+          "reads": 78,
+          "rail_windows": 1,
+          "max_gap_us": 13471,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-mono-drawer": {
+          "target": 63,
+          "min": 63,
+          "max": 63,
+          "reads": 73,
+          "rail_windows": 1,
+          "max_gap_us": 12890,
+          "full": 0,
+          "partial": 1
+        },
+        "menu-light-mono-display": {
+          "target": 63,
+          "min": 63,
+          "max": 63,
+          "reads": 96,
+          "rail_windows": 1,
+          "max_gap_us": 13027,
+          "full": 0,
+          "partial": 1
+        }
+      },
+      "menu_reads": 2012,
+      "max_menu_gap_us": 32525,
+      "positive_control": {
+        "status": "PASS",
+        "requested": 55,
+        "expected_idle_dip": 20,
+        "target": 55,
+        "first": 55,
+        "last": 55,
+        "min": 20,
+        "max": 55,
+        "reads": 17,
+        "powered_reads": 0,
+        "rail_windows": 0,
+        "shortest_window_reads": 0,
+        "max_gap_us": 11901,
+        "read_errors": 0,
+        "disabled_reads": 0,
+        "full": 0,
+        "partial": 0
+      },
+      "slider_releases": {
+        "guard-gray-drop": {
+          "status": "PASS",
+          "requested": 32,
+          "target": 32,
+          "first": 32,
+          "last": 32,
+          "min": 32,
+          "max": 32,
+          "reads": 174,
+          "powered_reads": 129,
+          "rail_windows": 1,
+          "shortest_window_reads": 129,
+          "max_gap_us": 13431,
+          "read_errors": 0,
+          "disabled_reads": 0,
+          "full": 1,
+          "partial": 0
+        },
+        "guard-mono-drop": {
+          "status": "PASS",
+          "requested": 20,
+          "target": 20,
+          "first": 20,
+          "last": 20,
+          "min": 20,
+          "max": 20,
+          "reads": 70,
+          "powered_reads": 30,
+          "rail_windows": 1,
+          "shortest_window_reads": 30,
+          "max_gap_us": 12914,
+          "read_errors": 0,
+          "disabled_reads": 0,
+          "full": 0,
+          "partial": 1
+        }
+      },
+      "resume_ui": "18,2,1,eb133497",
+      "display_mode_cycles": {
+        "recovered_allocation_failure": true,
+        "completed_mode_changes": 4
+      },
+      "owner_waveforms": [
+        {
+          "setting": "saved",
+          "light": 46,
+          "start": "cold",
+          "idle_ms": 10007,
+          "waveform_ms": 1354,
+          "measured_lamp": {
+            "min": 46,
+            "max": 46,
+            "reads": 138,
+            "max_gap_us": 13863,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "rail_windows": 1
+          }
+        },
+        {
+          "setting": "saved",
+          "light": 46,
+          "start": "warm",
+          "idle_ms": 21,
+          "waveform_ms": 665,
+          "measured_lamp": {
+            "min": 46,
+            "max": 46,
+            "reads": 69,
+            "max_gap_us": 13460,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "rail_windows": 1
+          }
+        },
+        {
+          "setting": "review",
+          "light": 55,
+          "start": "cold",
+          "idle_ms": 10001,
+          "waveform_ms": 1355,
+          "measured_lamp": {
+            "min": 55,
+            "max": 55,
+            "reads": 138,
+            "max_gap_us": 13462,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "rail_windows": 1
+          }
+        },
+        {
+          "setting": "review",
+          "light": 55,
+          "start": "warm",
+          "idle_ms": 20,
+          "waveform_ms": 665,
+          "measured_lamp": {
+            "min": 55,
+            "max": 55,
+            "reads": 69,
+            "max_gap_us": 13460,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "rail_windows": 1
+          }
+        },
+        {
+          "setting": "max",
+          "light": 63,
+          "start": "cold",
+          "idle_ms": 60001,
+          "waveform_ms": 1355,
+          "measured_lamp": {
+            "min": 63,
+            "max": 63,
+            "reads": 138,
+            "max_gap_us": 13462,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "rail_windows": 1
+          }
+        },
+        {
+          "setting": "max",
+          "light": 63,
+          "start": "warm",
+          "idle_ms": 20,
+          "waveform_ms": 665,
+          "measured_lamp": {
+            "min": 63,
+            "max": 63,
+            "reads": 69,
+            "max_gap_us": 13460,
+            "read_errors": 0,
+            "disabled_reads": 0,
+            "rail_windows": 1
+          }
+        }
+      ],
+      "owner_restored": true,
+      "owner_brightness": 46,
+      "owner_stable_seconds": 60,
+      "private_network": "PASS",
+      "owner_caller": "library",
+      "owner_position_verified": true
     }
   ],
   "offline_checks": {
     "timer": {
       "ten_minute_elapsed_ms": 600000,
-      "host_elapsed_ms": 594104,
-      "ten_dispatch_idle_ms": 15009,
-      "never_dispatch_idle_ms": 15008,
+      "host_elapsed_ms": 593897,
+      "ten_dispatch_idle_ms": 15010,
+      "never_dispatch_idle_ms": 15007,
       "automatic_deep_sleep_wake": "timer",
       "radio_off_after_wake": true,
       "never_timer_armed_us": 0,
       "never_wake_source": "uart0",
-      "never_usb_wake_ms": 12054
+      "never_usb_wake_ms": 12047
     },
     "publisher_font": "PASS",
     "recent_capacity": "PASS",
@@ -286,5 +658,65 @@
       "exact_matches": 2,
       "backed_up": 2
     }
-  }
+  },
+  "network_checks": {
+    "reconnects": 10,
+    "catalog_assertions": 17,
+    "browser_route": "added",
+    "review_listener_run": "d67b05b7bc4eaafa13b163c7",
+    "downloaded_passage": {
+      "epub_sha256": "53d90e6f403e34d398d2b2f1358282c4ae01abc3b08e3564ec4132674e3ec527",
+      "position_and_body_before": "1,0,fd78ab3b",
+      "position_and_body_after": "1,0,fd78ab3b"
+    },
+    "passage_frames": {
+      "download-source": {
+        "fnv1a": "fd78ab3b",
+        "sha256": "7349c4843a867e6aac8e8b84cc0975c5139958708a9085dd1d35ca6428b11d25",
+        "page": "1,0,fd78ab3b"
+      },
+      "download-restored": {
+        "fnv1a": "fd78ab3b",
+        "sha256": "7349c4843a867e6aac8e8b84cc0975c5139958708a9085dd1d35ca6428b11d25",
+        "page": "1,0,fd78ab3b"
+      }
+    }
+  },
+  "initial_extended_offline": {
+    "run": "b6caa9dfda8038deb62f8a3f",
+    "report_sha256": "7089e99faa95af54d410e2b53abd186312ae90b2e5747ae70dd9102855b3179a",
+    "status": "PASS",
+    "app_sha256": "7e4aaf2b593d11a26b7af63f192dee899a164903b6fce0503dfeef694e9ff086",
+    "navigation_count": 14,
+    "menu_reads": 2017,
+    "max_menu_gap_us": 13417
+  },
+  "prior_private_attempts": [
+    {
+      "run": "623a0d64a37e788fdd5352f4",
+      "app_sha256": "7e4aaf2b593d11a26b7af63f192dee899a164903b6fce0503dfeef694e9ff086",
+      "report_sha256": "0c50cc21ef1a9d5ea51b25bc634325b98e55b80a1e85a684ce04bafbdbca9772",
+      "status": "FAIL",
+      "first_failing_step": "download-resume",
+      "owner_restored": true,
+      "downloaded_passage": {
+        "epub_sha256": "53d90e6f403e34d398d2b2f1358282c4ae01abc3b08e3564ec4132674e3ec527",
+        "position_and_body_before": "1,0,90074b8b",
+        "position_and_body_after": "1,0,fd78ab3b"
+      }
+    },
+    {
+      "run": "6af6980fa3125a2e011362c0",
+      "app_sha256": "7e4aaf2b593d11a26b7af63f192dee899a164903b6fce0503dfeef694e9ff086",
+      "report_sha256": "a8dcf51cd88618053b929d3f27d389e47da72b1cd3946fb0e009b877ed69e90e",
+      "status": "FAIL",
+      "first_failing_step": "download-resume",
+      "owner_restored": true,
+      "downloaded_passage": {
+        "epub_sha256": "53d90e6f403e34d398d2b2f1358282c4ae01abc3b08e3564ec4132674e3ec527",
+        "position_and_body_before": "1,0,90074b8b",
+        "position_and_body_after": "1,0,fd78ab3b"
+      }
+    }
+  ]
 }

@@ -26,6 +26,23 @@ void check(bool result, const char *name) {
 }
 
 int main() {
+  constexpr int64_t previous = 1000;
+  check(FixtureLampObservation::transferTimeoutMs(previous, previous + 10000, 10) == 40,
+        "next MCP read can use time left in the 50 ms interval");
+  check(FixtureLampObservation::transferTimeoutMs(previous, previous + 31450, 10) == 20,
+        "later DAC read uses only the remaining tick-rounded budget");
+  check(FixtureLampObservation::transferTimeoutMs(previous, previous + 50001, 10) == 10,
+        "an already late interval still attempts a real bounded read");
+  for (int late = 0; late <= 1; ++late) {
+    FixtureLampObservation waited;
+    waited.sample(previous, previous + 18000, true, 0, 8, 8);
+    waited.sample(previous + 20000, previous + 50000 + late, true, 0x11, 8, 8);
+    waited.sample(53000, 53750, true, 0x11, 8, 8);
+    waited.sample(63000, 63750, true, 0x11, 8, 8);
+    waited.sample(73000, 73750, true, 0, 8, 8);
+    check(waited.gapUs == 50000 + late && waited.stable(55,1,0) == !late,
+          "actual previous start through current completion controls the inclusive limit");
+  }
   Trace steady;
   steady.read(55);steady.wave(55);steady.read(55);
   check(steady.stable() && steady.observation.shortest==4 && steady.observation.powered==4,

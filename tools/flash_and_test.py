@@ -196,10 +196,27 @@ class Link:
             self.delay_match = False
         self.send(f"MATCH {self.run} {elf}{suffix}")
 
-    def diagnostic(self, raw, stage=None):
+    def diagnostic(self, raw, stage=None, step=None):
         # Extract only ESP32 exception class, PC, backtrace program counters and ROM reset code.
         # Omit registers, stack/memory dumps, serial payloads and any text that follows these fields.
         sample = {}
+        # A sampler emits the first failed addressed transfer per endpoint after
+        # it stops. Only these fixture registers and numeric timing data are public.
+        lamp_read = re.fullmatch(rb"RRTRACE lamp-read (32,18|46,0),([1-9]\d{0,9}),([1-9]\d?),(\d{1,12}),(\d{1,12})", raw.strip())
+        if lamp_read and (stage or self.stage) in ("feedback", "ownerpanel"):
+            address, register = map(int, lamp_read[1].split(b","))
+            status, timeout, transfer, coverage = map(int, lamp_read.groups()[1:])
+            if status <= 0xffffffff and timeout <= 50 and transfer <= coverage:
+                failure = dict(boot=stage or self.stage, address=address, register=register,
+                               esp_err_t=status if status < 0x80000000 else status - 0x100000000,
+                               timeout_ms=timeout, transfer_us=transfer, coverage_us=coverage)
+                if step:
+                    failure["step"] = step
+                failures = self.report.setdefault("lamp_read_failures", [])
+                if len(failures) < 16:
+                    failures.append(failure)
+                    if self.live:
+                        print(f"{stage or self.stage}: {failure}", flush=True)
         for label, fields in (("display-quality", ("requested", "active", "phase", "detail")),
                               ("display-buffer", ("requested", "active", "bytes", "error")),
                               ("display-panel", ("mode", "detail")),
@@ -330,7 +347,7 @@ class Link:
                     raise Failure(frame_step, "fixture framebuffer interrupted before its verified end")
             elif self.stage in FRAME_LABELS and line.startswith(f"RRFRAME {self.run} ".encode()):
                 raise Failure(frame_step, "fixture framebuffer destination unavailable")
-            self.diagnostic(raw, parked_from)
+            self.diagnostic(raw, parked_from, step)
             if step == "dispatcher" and (mark := re.fullmatch(rb"RRTRACE app ([0-9]{1,12}),10,([13]),0", line)):
                 self.report.setdefault("dispatcher_ready", []).append({"boot": self.stage, "boot_ms": int(mark[1]),
                     "controller": "library" if mark[2] == b"1" else "book"})

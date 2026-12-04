@@ -6,6 +6,15 @@
 // GPIO pins and the frontlight DAC. A gap includes both adjacent transaction times.
 struct FixtureLampObservation {
   static constexpr int64_t limitUs = 50000;
+  // IDF takes a whole-tick wait for each transfer. Both registers share the
+  // previous sample's start as their coverage deadline. A late successful read
+  // is still rejected by the measured gap in covered().
+  static int transferTimeoutMs(int64_t previousBegin, int64_t transferBegin, int tickMs) {
+    const auto remaining = limitUs - (transferBegin - previousBegin);
+    const int64_t tickUs = int64_t(tickMs) * 1000;
+    return remaining > 0 ? int((remaining + tickUs - 1) / tickUs) * tickMs : tickMs;
+  }
+
   unsigned reads{}, powered{}, windows{}, shortest{}, errors{}, disabled{};
   int first{-1}, last{-1}, minimum{-1}, maximum{-1};
   int64_t gapUs{};

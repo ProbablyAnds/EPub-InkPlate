@@ -388,6 +388,37 @@ class PostFlashProtocol(unittest.TestCase):
             self.assertEqual((sample["status"], sample["min"]), ("UNQUALIFIED", minimum))
             self.assertNotIn("menu-light-gray-library", result["results"])
 
+    def test_sampler_retains_the_driver_error_and_elapsed_coverage_without_accepting_the_frame(self):
+        serial = SimulatedSerial()
+        link = runner.Link(serial, RUN, {"events": []})
+        link.stage = "feedback"
+        step = "menu-light-mono-drawer"
+        serial.lines.append(b"RRTRACE lamp-read 32,18,263,40,29991,43518\n")
+        serial.offer(step + " FAIL " + lamp_record(63, full=0, partial=1, read_errors=1, max_gap_us=43518))
+        record = {}
+        with self.assertRaises(runner.Failure) as error:
+            runner.qualify_lamp_observation(link, step, record, 63)
+        self.assertEqual(error.exception.step, step)
+        self.assertEqual((record["status"], record["read_errors"], record["min"]), ("UNQUALIFIED", 1, 63))
+        self.assertEqual(link.report["lamp_read_failures"], [dict(boot="feedback", step=step,
+                         address=32, register=18, esp_err_t=263, timeout_ms=40,
+                         transfer_us=29991, coverage_us=43518)])
+
+    def test_sampler_diagnostics_only_allow_failed_fixture_registers_and_numeric_timings(self):
+        link = runner.Link(SimulatedSerial(), RUN, {"events": []})
+        valid = b"RRTRACE lamp-read 46,0,259,20,87,38140"
+        link.stage = "owner"
+        link.diagnostic(valid)
+        link.stage = "ownerpanel"
+        for invalid in (valid + b" private", valid.replace(b"46,0", b"46,18"),
+                        valid.replace(b"259", b"0"), valid.replace(b"259", b"4294967296"),
+                        valid.replace(b",20,", b",51,"), valid.replace(b"87,38140", b"38141,38140")):
+            link.diagnostic(invalid)
+        self.assertNotIn("lamp_read_failures", link.report)
+        link.diagnostic(valid)
+        self.assertEqual(link.report["lamp_read_failures"], [dict(boot="ownerpanel", address=46,
+                         register=0, esp_err_t=259, timeout_ms=20, transfer_us=87, coverage_us=38140)])
+
     def test_feedback_modes_wait_for_park_before_issuing_the_next_reset(self):
         for stage, step in (("feedback", "feedback-fresh-back"), ("resumeui", "resumeui-complete")):
             with self.subTest(stage=stage):

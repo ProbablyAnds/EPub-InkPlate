@@ -4,22 +4,52 @@
 class FixtureLampMonitor {
   std::atomic_bool ready{}, stop{}, done{};
 
+  struct FailedRead {
+    unsigned address{}, reg{}, status{}, timeoutMs{};
+    int64_t transferUs{}, coverageUs{};
+  };
+  FailedRead mcpFailure{}, dacFailure{};
+
+  static i2c_master_dev_handle_t device(uint8_t address) {
+    i2c_master_dev_handle_t handle{};
+    wire.init_device(address, &handle); // Same 100 kHz timing and ACK checks as the reader.
+    return handle;
+  }
+
+  static bool read(i2c_master_dev_handle_t handle, uint8_t address, uint8_t reg,
+                   uint8_t *data, size_t count, int64_t previousBegin, FailedRead &firstFailure) {
+    const auto began = esp_timer_get_time();
+    const int timeout = FixtureLampObservation::transferTimeoutMs(previousBegin, began, portTICK_PERIOD_MS);
+    const auto status = i2c_master_transmit_receive(handle, &reg, 1, data, count, timeout);
+    if (status == ESP_OK) return true;
+    const auto ended = esp_timer_get_time();
+    if (!firstFailure.address)
+      firstFailure = {address, reg, unsigned(status), unsigned(timeout), ended - began, ended - previousBegin};
+    return false;
+  }
+
   static void poll(void *arg) {
     auto &monitor = *static_cast<FixtureLampMonitor *>(arg);
-    static WireDevice mcp(0x20), dac(0x2e);
+    static const auto mcp = device(0x20), dac = device(0x2e);
+    int64_t previousBegin = -1;
     for (;;) {
       const bool final = monitor.stop.load();
       uint8_t pins[2]{}, wiper{};
+      auto tick = xTaskGetTickCount();
       const auto begin = esp_timer_get_time();
+      const auto coverageStart = previousBegin < 0 ? begin : previousBegin;
       // The vendor holds Wire::mutex throughout the raster. These independent,
       // read-only, addressed transactions use the IDF master's own bus lock.
       // GPIOA/B are consecutive; never read the PMIC's clear-on-read faults.
-      const bool valid = mcp.cmd_read(0x12, pins, 2, 20) &&
-                         (!(pins[1] & 0x08) || dac.cmd_read(0, &wiper, 1, 20));
+      const bool valid = read(mcp, 0x20, 0x12, pins, 2, coverageStart, monitor.mcpFailure) &&
+                         (!(pins[1] & 0x08) || read(dac, 0x2e, 0, &wiper, 1, coverageStart, monitor.dacFailure));
       monitor.observed.sample(begin, esp_timer_get_time(), valid, pins[0], pins[1], wiper);
+      previousBegin = begin;
       monitor.ready.store(true);
       if (final) break;
-      vTaskDelay(1); // 10 ms on this board; actual longest gap is verified independently.
+      // A slow transaction consumes its period. Rebase on this actual start
+      // each time so missed ticks never produce a backlog of catch-up reads.
+      xTaskDelayUntil(&tick, 1);
     }
     monitor.done.store(true);
     vTaskDelete(nullptr);
@@ -42,6 +72,14 @@ public:
 
   void report(const char *step, bool pass, unsigned target, unsigned full, unsigned partial) const {
     const auto &v = observed;
+    // Printing on the polling task could disturb the very interval being measured.
+    // Keep the first real driver error per endpoint. Every invalid sample fails the verdict.
+    for (const auto &failure : {mcpFailure, dacFailure}) {
+      if (failure.address)
+        std::printf("\nRRTRACE lamp-read %u,%u,%u,%u,%lld,%lld\n", failure.address, failure.reg,
+                    failure.status, failure.timeoutMs, static_cast<long long>(failure.transferUs),
+                    static_cast<long long>(failure.coverageUs));
+    }
     char values[80];
     snprintf(values, sizeof(values), "%u,%d,%d,%d,%d,%u,%u,%u,%u,%lld,%u,%u,%u,%u",
              target, v.first, v.last, v.minimum, v.maximum, v.reads, v.powered, v.windows,

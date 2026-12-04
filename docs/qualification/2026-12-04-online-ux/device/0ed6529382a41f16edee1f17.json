@@ -1,0 +1,177 @@
+{
+  "run": "0ed6529382a41f16edee1f17",
+  "operation": "owner-check",
+  "offline": "NOT RUN",
+  "network": "NOT RUN",
+  "native": "NOT RUN",
+  "owner_restored": true,
+  "events": [
+    {
+      "boot": "owner",
+      "step": "identity",
+      "status": "PASS",
+      "value": "a21b5a1e69fe3138308ba66f0f14b140bf5fcd5cd38ba31d0efd27fa75fccebf"
+    },
+    {
+      "boot": "owner",
+      "step": "card-fonts",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "ready-resources",
+      "status": "METRIC",
+      "value": "165775,159775,63488,3395656,3340224,3342336,20872,6787"
+    },
+    {
+      "boot": "owner",
+      "step": "app-ready",
+      "status": "PASS",
+      "value": "-"
+    },
+    {
+      "boot": "owner",
+      "step": "owner-context",
+      "status": "PASS",
+      "value": "1a383da8"
+    }
+  ],
+  "build": "3.2.1-rrp2-I6P-20261204-1749Z",
+  "app_sha256": "cb92434b57a2be11ad1d98d9560e34731eceb464de5b952bf7f1bb1f41a13d54",
+  "elf_sha256": "a21b5a1e69fe3138308ba66f0f14b140bf5fcd5cd38ba31d0efd27fa75fccebf",
+  "app_bytes": 3040256,
+  "factory_slot_bytes": 4128768,
+  "factory_free_bytes": 1088512,
+  "flash_verified": true,
+  "owner_reference": {
+    "status": "PASS",
+    "reference_build": "3.2.0-rrp2-I6P-20261204-1513Z",
+    "reference_run": "d4c374d2f5b43708189a7bcd",
+    "expected_context": "1a383da8",
+    "boots": [
+      {
+        "boot": "owner",
+        "context_matches": true,
+        "observed_context": "1a383da8",
+        "dispatcher": "library",
+        "boot_ms": 6797
+      }
+    ]
+  },
+  "diagnostics": [
+    {
+      "boot": "owner",
+      "reset_code": "0x1"
+    },
+    {
+      "boot": "owner",
+      "reset_code": "0x10"
+    },
+    {
+      "boot": "owner",
+      "esp_reset_reason": 7
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "boot",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "wire",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "boot",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "display",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "display",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c": {
+        "stage": "battery",
+        "sda": 1,
+        "scl": 1,
+        "observed_edges": 0,
+        "clear_pulses": 0
+      }
+    },
+    {
+      "boot": "owner",
+      "i2c_ack": {
+        "stage": "battery",
+        "attempt": 1,
+        "mcp_status": 0,
+        "rtc_status": 0,
+        "elapsed_ms": 0
+      }
+    }
+  ],
+  "owner_light_boots": [
+    {
+      "boot": "owner",
+      "saved_flag": 1,
+      "card_level": 47,
+      "rtc_before_setup": 47,
+      "selected": 47
+    }
+  ],
+  "resources": [
+    {
+      "boot": "owner",
+      "sample": "ready-resources",
+      "internal_free": 165775,
+      "internal_low_water": 159775,
+      "internal_largest": 63488,
+      "psram_free": 3395656,
+      "psram_low_water": 3340224,
+      "psram_largest": 3342336,
+      "stack_low_water": 20872,
+      "boot_ms": 6787
+    }
+  ],
+  "dispatcher_ready": [
+    {
+      "boot": "owner",
+      "boot_ms": 6797,
+      "controller": "library"
+    }
+  ],
+  "status": "PASS"
+}

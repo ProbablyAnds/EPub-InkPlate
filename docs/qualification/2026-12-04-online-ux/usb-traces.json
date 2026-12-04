@@ -1,4 +1,10 @@
 {
+  "hands-on-online-cb92434b57a2be11-20261204T200012Z.jsonl": {
+    "event_counts": {
+      "listen-start": 1
+    },
+    "events": 1
+  },
   "online-ux-accepted-standby-20261204T184109Z.jsonl": {
     "event_counts": {
       "app": 3,

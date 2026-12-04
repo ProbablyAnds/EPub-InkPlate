@@ -187,7 +187,7 @@ class SimulatedSerial:
 
 
 class PostFlashProtocol(unittest.TestCase):
-    def run_download_captures(self, directory, captures, pages=None, labels=None, bad_crc=False):
+    def run_download_captures(self, directory, captures, pages=None, labels=None, bad_crc=False, stress=False):
         pages = pages or {}
         labels = labels or {}
         class CapturedSerial(SimulatedSerial):
@@ -217,7 +217,7 @@ class PostFlashProtocol(unittest.TestCase):
 
         self.report = {"events": []}
         link = runner.Link(CapturedSerial(), RUN, self.report, frame_dir=directory)
-        args = SimpleNamespace(lan_profile=Path(directory) / "profile", extended=False, reconnects=False)
+        args = SimpleNamespace(lan_profile=Path(directory) / "profile", extended=False, reconnects=stress)
         fixture = SimpleNamespace(url="https://192.168.1.1:111", sha256=ELF, ca_pem="fixture")
         with (patch.object(runner.time,"sleep"), patch.object(runner,"load_fixture",return_value=fixture),
               patch.object(runner,"upload",return_value={"sha256": ELF})):
@@ -229,7 +229,7 @@ class PostFlashProtocol(unittest.TestCase):
         after = first.copy()
         after[-1] = 255
         with tempfile.TemporaryDirectory() as tmp:
-            self.run_download_captures(tmp, {"download-save": first, "download-resume": after})
+            self.run_download_captures(tmp, {"download-save": first, "download-resume": after}, stress=True)
             proofs = self.report["download_verification"]["passage_frames"]
             self.assertEqual(proofs["download-source"], proofs["download-restored"])
             self.assertEqual(proofs["download-source"]["fnv1a"], "1862a91d")

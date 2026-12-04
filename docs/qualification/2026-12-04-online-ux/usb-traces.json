@@ -1,6 +1,15 @@
 {
   "online-ux-accepted-standby-20261204T184109Z.jsonl": {
     "event_counts": {
+      "app": 3,
+      "light-enter": 1,
+      "light-wake": 1,
+      "listen-start": 1
+    },
+    "events": 6
+  },
+  "online-ux-accepted-standby-20261204T194146Z.jsonl": {
+    "event_counts": {
       "listen-start": 1
     },
     "events": 1

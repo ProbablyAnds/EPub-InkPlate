@@ -1,9 +1,25 @@
 {
   "hands-on-online-cb92434b57a2be11-20261204T200012Z.jsonl": {
     "event_counts": {
-      "listen-start": 1
+      "abort": 1,
+      "ack": 3,
+      "app": 46,
+      "app-start": 2,
+      "backtrace": 1,
+      "i2c": 5,
+      "lamp-config": 1,
+      "lamp-source": 1,
+      "light-enter": 1,
+      "light-wake": 1,
+      "listen-start": 1,
+      "prior": 1,
+      "rom-reset": 3,
+      "touch-event": 9,
+      "touch-nonreport": 2,
+      "touch-ready": 1,
+      "touch-worker": 4
     },
-    "events": 1
+    "events": 83
   },
   "online-ux-accepted-standby-20261204T184109Z.jsonl": {
     "event_counts": {

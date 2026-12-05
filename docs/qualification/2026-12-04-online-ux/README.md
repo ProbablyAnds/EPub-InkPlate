@@ -1,6 +1,6 @@
 # Online browsing and loading feedback on the Inkplate 6PLUS
 
-**Installed on the registered reader.** `3.2.1-rrp2-I6P-20261204-1749Z` passed the complete offline, LAN and native suites. The owner Library and saved passage matched the pre-upgrade reference. The USB reader is back on passive tracing. [Final owner activation](device/3a600e478c8cda6d8f5f7a2b.json) · [Passive USB trace event counts](usb-traces.json)
+**The owner approved the installed firmware on 5 December 2026.** `3.2.1-rrp2-I6P-20261204-1749Z` passed the complete offline, LAN and native suites. The owner's Library and saved passage matched the pre-upgrade reference, and passive USB tracing resumed. [Final owner activation](device/3a600e478c8cda6d8f5f7a2b.json) · [Passive USB trace event counts](usb-traces.json)
 
 The owner asked for fewer steps between opening Online and saving an EPUB, and for each wait to explain what the reader is doing. The previously accepted Phase 2 firmware was `3.2.0-rrp2-I6P-20261204-1513Z`. The reader's Library and passage were captured again after the owner's hands-on session. That capture is the reading-state reference for this upgrade. [Previous qualification](../2026-12-04-native-catalog/README.md) · [Reading-state reference](device/d4c374d2f5b43708189a7bcd.json)
 
@@ -65,3 +65,5 @@ At 19:35 UTC the bench verified the reinstalled 17:49 image and the owner's read
 The freshly approved disposable reader reached the HTTPS catalog. After expiry, Tailscale rejected the same keys. The primary reader fetched a fresh EPUB over a direct connection after that rejection, verified the SD checksum and shut off the radio. The owner activation matched all three suites to this exact app and started the passive USB trace. [Disposable node result](device/51f1e67d736e59af930bd77f.json) · [Primary reader after expiry](device/02ea3eb846a21c110a146b6b.json) · [Owner Library and saved passage](device/3a600e478c8cda6d8f5f7a2b.json) · [Passive USB trace event counts](usb-traces.json)
 
 For the on-screen check, tap **Online → RibbitReader Check** and pick **Open existing** for the saved copy of *Test Book Title*. For a fresh copy, tap **Download → Open book**. Turn a page, return to **Library**, and reopen the book with Wi-Fi off. The same passage should appear.
+
+During a power-on after handoff, the USB trace recorded one abort. In the matching ELF, the stack frame at `0x401ae835` resolves to `Wire::setup()` at the call to `i2c_new_master_bus`. The reader restarted automatically, reached Library and processed touch input. The underlying cause of the bus initialization failure is undetermined. [Post-handoff USB trace event counts](usb-traces.json)
